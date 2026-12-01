@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = ["crates/fullrepo-core", "crates/fullrepo-remote", "crates/fullrepo-cli", "crates/fullrepo-server"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3

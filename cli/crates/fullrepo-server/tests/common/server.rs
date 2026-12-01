@@ -1,0 +1,130 @@
+use fullrepo_server::{config::Config, AppState, MIGRATOR};
+use sqlx::{
+    postgres::{PgConnectOptions, PgPoolOptions},
+    ConnectOptions,
+};
+use std::{
+    net::SocketAddr,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+};
+use tracing::{instrument::WithSubscriber, Dispatch, Event};
+use tracing_subscriber::{
+    layer::{Context, SubscriberExt},
+    Layer, Registry,
+};
+
+#[derive(Clone, Default)]
+pub struct Queries(Arc<AtomicUsize>);
+
+impl Queries {
+    pub fn count(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl Layer<Registry> for Queries {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, Registry>) {
+        if event.metadata().target() == "sqlx::query" {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+const DATABASE: &str = "postgres://fullrepo_user@localhost:55432/fullrepo_rs_test";
+
+pub struct Server {
+    pub address: SocketAddr,
+    pub state: AppState,
+    schema: String,
+    admin: sqlx::PgPool,
+    _directory: tempfile::TempDir,
+    worker: tokio::task::JoinHandle<()>,
+}
+
+impl Server {
+    pub async fn start() -> Self {
+        Self::start_with(None).await
+    }
+
+    pub async fn start_measured() -> (Self, Queries) {
+        let queries = Queries::default();
+        let subscriber = Dispatch::new(Registry::default().with(queries.clone()));
+        // Register a global dispatcher so SQLx's callsites can enable scoped query events.
+        static INIT: std::sync::Once = std::sync::Once::new();
+        INIT.call_once(|| tracing::subscriber::set_global_default(Registry::default()).unwrap());
+        (Self::start_with(Some(subscriber)).await, queries)
+    }
+
+    async fn start_with(subscriber: Option<Dispatch>) -> Self {
+        let admin = PgPoolOptions::new().connect(DATABASE).await.unwrap();
+        let schema = format!("fullrepo_tests_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let mut options = DATABASE
+            .parse::<PgConnectOptions>()
+            .unwrap()
+            .options([("search_path", schema.as_str())]);
+        if subscriber.is_some() {
+            options = options
+                .log_statements("info".parse().unwrap())
+                .log_slow_statements("info".parse().unwrap(), std::time::Duration::from_secs(1));
+        }
+        let pool = PgPoolOptions::new()
+            .min_connections(2)
+            .max_connections(8)
+            .connect_with(options)
+            .await
+            .unwrap();
+        MIGRATOR.run(&pool).await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.fullrepo.storage.local.base_path = directory.path().to_owned();
+        let state = AppState::new(pool, config).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut router = state.router().unwrap();
+        if let Some(subscriber) = subscriber {
+            router = router.layer(axum::middleware::from_fn(
+                move |request: axum::extract::Request, next: axum::middleware::Next| {
+                    next.run(request).with_subscriber(subscriber.clone())
+                },
+            ));
+        }
+        let worker = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        Self {
+            address,
+            state,
+            schema,
+            admin,
+            _directory: directory,
+            worker,
+        }
+    }
+
+    pub fn base(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
+    pub async fn close(self) {
+        self.worker.abort();
+        sqlx::query("SELECT lo_unlink(files_json) FROM (SELECT DISTINCT files_json FROM fullrepo_commits) files")
+            .execute(&self.state.pool).await.unwrap();
+        self.state.pool.close().await;
+        sqlx::query(&format!("DROP SCHEMA {} CASCADE", self.schema))
+            .execute(&self.admin)
+            .await
+            .unwrap();
+    }
+}

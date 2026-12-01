@@ -1,0 +1,22 @@
+c
+a
+e
+x
+d
+b
+c
+<<<<<<< HEAD
+b
+x
+=======
+d
+>>>>>>> feature
+e
+<<<<<<< HEAD
+x
+=======
+>>>>>>> feature
+c
+e
+
+x

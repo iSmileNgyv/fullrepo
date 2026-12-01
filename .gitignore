@@ -1,0 +1,23 @@
+# Rust
+target/
+
+# VS Code extension build output
+node_modules/
+vscode/out/
+*.vsix
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# OS
+.DS_Store
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log

@@ -1,0 +1,26 @@
+[package]
+name = "fullrepo-remote"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = ["os-keyring"]
+# OS keychain support (macOS Keychain, Windows Credential Manager, Linux Secret Service).
+# Without it the token is stored in ~/.fullrepo/credentials.json (0600).
+os-keyring = ["dep:keyring"]
+
+[dependencies]
+fullrepo-core = { path = "../fullrepo-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+sha2 = "0.10"
+zstd = { version = "0.13", default-features = false }
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
+base64 = "0.22"
+tempfile = "3"
+keyring = { version = "3", optional = true, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+
+[dev-dependencies]
+proptest = "1"
+tiny_http = "0.12"

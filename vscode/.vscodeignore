@@ -1,0 +1,7 @@
+src/**
+tsconfig.json
+**/*.map
+**/*.ts
+out/test/**
+*.vsix
+!node_modules/**

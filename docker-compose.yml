@@ -1,0 +1,62 @@
+# Lokal FullRepo (Rust server + PostgreSQL).
+#   cp .env.example .env   # FULLREPO_JWT_SECRET doldur: openssl rand -base64 48
+#   docker compose up -d --build
+# Server: http://127.0.0.1:8081
+name: fullrepo
+
+services:
+  postgres:
+    image: postgres:15
+    container_name: fullrepo-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USERNAME:-fullrepo_user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-fullrepo_password}
+      POSTGRES_DB: ${DB_DATABASE:-fullrepo_db}
+    ports:
+      - "127.0.0.1:${DB_PORT:-5436}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME:-fullrepo_user} -d ${DB_DATABASE:-fullrepo_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  server:
+    build:
+      context: cli
+      dockerfile: ../deploy/Dockerfile.server
+    image: fullrepo-rs:latest
+    container_name: fullrepo-server
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      FULLREPO_DB_URL: postgres://postgres:5432/${DB_DATABASE:-fullrepo_db}
+      FULLREPO_DB_USERNAME: ${DB_USERNAME:-fullrepo_user}
+      FULLREPO_DB_PASSWORD: ${DB_PASSWORD:-fullrepo_password}
+      FULLREPO_BLOB_PATH: /app/data/blobs
+      FULLREPO_JWT_SECRET: ${FULLREPO_JWT_SECRET:?FULLREPO_JWT_SECRET must be set}
+      # Login/register/refresh üçün IP başına limitlər (dəqiqədə/saatda).
+      FULLREPO_RATE_LIMITS_LOGIN: ${FULLREPO_RATE_LIMITS_LOGIN:-120}
+      FULLREPO_RATE_LIMITS_REGISTER: ${FULLREPO_RATE_LIMITS_REGISTER:-60}
+      FULLREPO_RATE_LIMITS_REFRESH: ${FULLREPO_RATE_LIMITS_REFRESH:-120}
+    ports:
+      - "127.0.0.1:${SERVER_PORT:-8081}:8081"
+    volumes:
+      - blobs:/app/data/blobs
+    networks:
+      - internal
+
+networks:
+  internal:
+
+volumes:
+  pg_data:
+    name: fullrepo_pg_data
+  blobs:
+    name: fullrepo_blobs

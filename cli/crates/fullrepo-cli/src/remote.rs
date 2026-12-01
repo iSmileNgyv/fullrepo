@@ -1,0 +1,521 @@
+//! Network commands (DESIGN §6), on top of `fullrepo-remote`.
+//!
+//! Output: results on stdout, progress on stderr. Errors bubble up as `anyhow` errors and
+//! are reported by `main` (exit 1; 128 for "not a repository"/corruption).
+
+use std::io::{IsTerminal, Write};
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context};
+use clap::Args;
+use fullrepo_core::merge;
+use fullrepo_core::ops::{self, ResetMode};
+use fullrepo_core::{RepoLock, Repository};
+use fullrepo_remote::credentials::{login, normalize_server_url, Secret, TokenStorage, ENV_TOKEN};
+use fullrepo_remote::flows::{
+    clone_repository, fetch, fetch_release_snapshot, push, CloneOutcome, FetchReport, Progress,
+};
+use fullrepo_remote::{
+    BasicAuth, ClientConfig, CommitId, CoreRepo, CredentialStore, LockedRepo, RemoteClient,
+    RemoteConfig, RemoteError,
+};
+
+use crate::{cwd, open_repo, print_merge_outcome, print_switch, short};
+
+#[derive(Debug, Args)]
+pub struct LoginArgs {
+    /// Server base URL (e.g. http://localhost:8081)
+    #[arg(long)]
+    pub server: String,
+    /// Account email (HTTP Basic user name)
+    #[arg(long)]
+    pub email: String,
+}
+
+#[derive(Debug, Args)]
+pub struct RemoteConfigArgs {
+    /// Server base URL
+    #[arg(long)]
+    pub url: String,
+    /// Repository key on the server
+    #[arg(long)]
+    pub repo: String,
+}
+
+#[derive(Debug, Args)]
+pub struct CloneArgs {
+    /// Server base URL
+    pub url: String,
+    /// Repository key
+    pub repo_key: String,
+    /// Target directory (default: <repo_key>); must not exist or be empty
+    pub dir: Option<PathBuf>,
+    /// Check out a release snapshot (version or 'latest') instead of the default branch
+    #[arg(long)]
+    pub release: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct PullArgs {
+    /// Branch to update from origin (default: the current branch). A branch that is not
+    /// checked out is only fast-forwarded.
+    #[arg(long, conflicts_with = "release")]
+    pub branch: Option<String>,
+    /// Check out a release snapshot (version or 'latest'), detached
+    #[arg(long)]
+    pub release: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct RevertArgs {
+    /// Release version to check out (or 'latest')
+    #[arg(long, required = true)]
+    pub release: String,
+}
+
+// ---------------------------------------------------------------------------------------
+// helpers
+// ---------------------------------------------------------------------------------------
+
+fn progress_printer() -> impl Fn(Progress) + Sync {
+    let tty = std::io::stderr().is_terminal();
+    move |p: Progress| {
+        let mut e = std::io::stderr().lock();
+        let _ = match p {
+            Progress::CommitsReceived(n) if n > 0 => writeln!(e, "Received {n} commit(s)"),
+            Progress::BlobsToDownload(n) if n > 0 => writeln!(e, "Downloading {n} object(s)"),
+            Progress::BlobDownloaded { done, total } => {
+                if done == total {
+                    if tty {
+                        writeln!(e, "\rReceiving objects: 100% ({done}/{total}), done.")
+                    } else {
+                        writeln!(e, "Receiving objects: {done}/{total}, done.")
+                    }
+                } else if tty && done % 50 == 0 {
+                    write!(
+                        e,
+                        "\rReceiving objects: {}% ({done}/{total})",
+                        done * 100 / total
+                    )
+                } else {
+                    Ok(())
+                }
+            }
+            Progress::CommitsToPush(n) => writeln!(e, "Pushing {n} commit(s)"),
+            Progress::BlobsToUpload(n) => writeln!(e, "Uploading {n} object(s)"),
+            Progress::BlobsUploaded { done, total } => {
+                writeln!(e, "Uploaded {done}/{total} object(s)")
+            }
+            _ => Ok(()),
+        };
+    }
+}
+
+fn load_remote(repo: &Repository) -> anyhow::Result<RemoteConfig> {
+    match RemoteConfig::load(repo.vcs_dir()) {
+        Ok(c) => Ok(c),
+        Err(fullrepo_remote::remote_config::RemoteConfigError::NotFound) => bail!(
+            "no remote configured (.fullrepo/remote.json missing); run 'fullrepo remote-config --url <url> --repo <key>'"
+        ),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Credentials for `server` → authenticated client.
+fn client(server: &str, repo_key: &str) -> anyhow::Result<RemoteClient> {
+    let store = CredentialStore::system()?;
+    let cred = store.lookup(server)?.with_context(|| {
+        format!(
+            "no credentials found for {server}; run 'fullrepo login --server {server} --email <email>'"
+        )
+    })?;
+    let auth = BasicAuth::from_credential(&cred)?;
+    Ok(RemoteClient::new(
+        server,
+        repo_key,
+        Some(auth),
+        ClientConfig::default(),
+    )?)
+}
+
+fn client_for(repo: &Repository) -> anyhow::Result<(RemoteConfig, RemoteClient)> {
+    let cfg = load_remote(repo)?;
+    let c = client(&cfg.base_url, &cfg.repo_key)?;
+    Ok((cfg, c))
+}
+
+/// Turn a remote error into the user-facing error.
+fn explain(e: RemoteError) -> anyhow::Error {
+    match e {
+        RemoteError::NonFastForward { .. } => anyhow::anyhow!(
+            "{e}\nhint: the remote branch contains commits you do not have; fetch/pull first ('fullrepo pull'), then push again"
+        ),
+        other => other.into(),
+    }
+}
+
+fn print_fetch(out: &mut impl Write, r: &FetchReport) -> anyhow::Result<()> {
+    for u in &r.updated {
+        match &u.old {
+            Some(o) => writeln!(
+                out,
+                "   {}..{}  {} -> origin/{}",
+                short(o.as_str()),
+                short(u.new.as_str()),
+                u.branch,
+                u.branch
+            )?,
+            None => writeln!(
+                out,
+                " * [new branch]      {} -> origin/{}",
+                u.branch, u.branch
+            )?,
+        }
+    }
+    for b in &r.skipped_branches {
+        eprintln!("warning: ignoring remote branch with invalid name '{b}'");
+    }
+    Ok(())
+}
+
+fn read_token(email: &str) -> anyhow::Result<Secret> {
+    if let Ok(t) = std::env::var(ENV_TOKEN) {
+        if !t.trim().is_empty() {
+            return Ok(Secret::new(t.trim().to_string()));
+        }
+    }
+    let t = if std::io::stdin().is_terminal() {
+        rpassword::prompt_password(format!("Token for {email}: "))
+            .context("cannot read token from terminal")?
+    } else {
+        let mut line = String::new();
+        std::io::stdin()
+            .read_line(&mut line)
+            .context("cannot read token from stdin")?;
+        line
+    };
+    let t = t.trim().to_string();
+    if t.is_empty() {
+        bail!("no token given");
+    }
+    Ok(Secret::new(t))
+}
+
+// ---------------------------------------------------------------------------------------
+// commands
+// ---------------------------------------------------------------------------------------
+
+pub fn login_cmd(out: &mut impl Write, a: &LoginArgs) -> anyhow::Result<i32> {
+    let server = normalize_server_url(&a.server)?;
+    let token = read_token(&a.email)?;
+    let store = CredentialStore::system()?;
+    let o = login(&store, &server, &a.email, &token, &ClientConfig::default())?;
+    if let Some(w) = &o.save.warning {
+        eprintln!("{w}");
+    }
+    writeln!(out, "Login successful.")?;
+    writeln!(out, "  Server : {server}")?;
+    writeln!(out, "  User   : {}", o.credential.email)?;
+    let loc = match o.save.storage {
+        TokenStorage::Keyring => "OS keychain".to_string(),
+        TokenStorage::File => store.paths().store_file.display().to_string(),
+    };
+    writeln!(out, "  Token  : stored in {loc}")?;
+    Ok(0)
+}
+
+pub fn remote_config_cmd(out: &mut impl Write, a: &RemoteConfigArgs) -> anyhow::Result<i32> {
+    let repo = open_repo()?;
+    normalize_server_url(&a.url)?;
+    if a.repo.trim().is_empty() {
+        bail!("--repo must not be empty");
+    }
+    let _lock = repo.lock()?;
+    let mut cfg =
+        RemoteConfig::load(repo.vcs_dir()).unwrap_or_else(|_| RemoteConfig::new("x", "x"));
+    cfg.base_url = a.url.trim().trim_end_matches('/').to_string();
+    cfg.repo_key = a.repo.trim().to_string();
+    cfg.save(repo.vcs_dir())?;
+    writeln!(out, "Remote configuration saved to .fullrepo/remote.json")?;
+    writeln!(out, "  baseUrl : {}", cfg.base_url)?;
+    writeln!(out, "  repoKey : {}", cfg.repo_key)?;
+    Ok(0)
+}
+
+pub fn handshake_cmd(out: &mut impl Write) -> anyhow::Result<i32> {
+    let repo = open_repo()?;
+    let (cfg, client) = client_for(&repo)?;
+    let h = client.handshake()?;
+    writeln!(
+        out,
+        "Connected to {} (repository '{}')",
+        cfg.base_url, cfg.repo_key
+    )?;
+    if let Some(u) = &h.user {
+        writeln!(
+            out,
+            "  User        : {} ({})",
+            u.email.as_deref().unwrap_or("?"),
+            u.user_uid.as_deref().unwrap_or("?")
+        )?;
+    }
+    if let Some(r) = &h.repository {
+        writeln!(
+            out,
+            "  Repository  : {} [{}], default branch {}",
+            r.name.as_deref().or(r.repo_key.as_deref()).unwrap_or("?"),
+            r.versioning_mode.as_deref().unwrap_or("?"),
+            r.default_branch.as_deref().unwrap_or("?")
+        )?;
+    }
+    if let Some(p) = &h.permissions {
+        writeln!(
+            out,
+            "  Permissions : read={} pull={} push={} merge={}",
+            p.can_read, p.can_pull, p.can_push, p.can_merge
+        )?;
+    }
+    Ok(if h.success { 0 } else { 1 })
+}
+
+pub fn clone_cmd(out: &mut impl Write, a: &CloneArgs) -> anyhow::Result<i32> {
+    let dir = a.dir.clone().unwrap_or_else(|| PathBuf::from(&a.repo_key));
+    let dir = if dir.is_absolute() {
+        dir
+    } else {
+        cwd()?.join(dir)
+    };
+    let base = a.url.trim().trim_end_matches('/').to_string();
+    let client = client(&base, &a.repo_key)?;
+    let cfg = RemoteConfig::new(&base, &a.repo_key);
+    eprintln!(
+        "Cloning '{}' from {base} into {}...",
+        a.repo_key,
+        dir.display()
+    );
+    let pp = progress_printer();
+    let init = |d: &Path, branch: &str| -> Result<LockedRepo, fullrepo_remote::LocalError> {
+        let repo = Repository::init(d)?;
+        if branch != fullrepo_core::repo::DEFAULT_BRANCH {
+            repo.refs().set_branch(branch, None)?;
+            repo.refs().set_head_branch(branch)?;
+            repo.refs()
+                .delete_branch(fullrepo_core::repo::DEFAULT_BRANCH)?;
+        }
+        Ok(LockedRepo::new(repo)?)
+    };
+    let CloneOutcome {
+        local,
+        default_branch,
+        head,
+        fetch,
+        guard,
+    } = clone_repository(&dir, &cfg, &client, init, Some(&pp)).map_err(explain)?;
+    print_fetch(out, &fetch)?;
+    // Any error from here on drops `guard`, which removes the partial clone.
+    if let Some(v) = &a.release {
+        let snap = fetch_release_snapshot(&client, &local, v, Some(&pp)).map_err(explain)?;
+        let o = fullrepo_core::checkout::checkout_detached(
+            &local.repo,
+            &local.lock,
+            snap.commit.as_str(),
+            false,
+        )?;
+        print_switch(out, &o.report)?;
+        writeln!(
+            out,
+            "Checked out release {} at {} (detached)",
+            snap.release.version.as_deref().unwrap_or(v),
+            short(snap.commit.as_str())
+        )?;
+    } else if let Some(head) = &head {
+        ops::reset(&local.repo, &local.lock, head.as_str(), ResetMode::Hard)?;
+        writeln!(
+            out,
+            "Checked out '{default_branch}' at {}",
+            short(head.as_str())
+        )?;
+    } else {
+        eprintln!("warning: you appear to have cloned an empty repository.");
+    }
+    let root = local.repo.root().to_path_buf();
+    drop(local); // releases .fullrepo/index.lock
+    guard.keep();
+    writeln!(out, "Cloned into {}", root.display())?;
+    Ok(0)
+}
+
+pub fn fetch_cmd(out: &mut impl Write) -> anyhow::Result<i32> {
+    let repo = open_repo()?;
+    let (_, client) = client_for(&repo)?;
+    let lock = repo.lock()?;
+    let pp = progress_printer();
+    let r = fetch(&client, &CoreRepo::new(&repo, &lock), Some(&pp)).map_err(explain)?;
+    print_fetch(out, &r)?;
+    if r.updated.is_empty() {
+        writeln!(out, "Already up to date.")?;
+    }
+    Ok(0)
+}
+
+pub fn pull_cmd(out: &mut impl Write, a: &PullArgs) -> anyhow::Result<i32> {
+    let repo = open_repo()?;
+    let (_, client) = client_for(&repo)?;
+    let lock = repo.lock()?;
+    if let Some(v) = &a.release {
+        return checkout_release(out, &repo, &lock, &client, v);
+    }
+    let pp = progress_printer();
+    let r = fetch(&client, &CoreRepo::new(&repo, &lock), Some(&pp)).map_err(explain)?;
+    print_fetch(out, &r)?;
+    let current = repo.current_branch()?;
+    let branch = match (&a.branch, &current) {
+        (Some(b), _) => b.clone(),
+        (None, Some(c)) => c.clone(),
+        (None, None) => {
+            bail!("HEAD is detached; use 'pull --branch <name>' or check out a branch")
+        }
+    };
+    let Some(theirs) = repo.refs().remote_tip(&branch)? else {
+        bail!("remote branch '{branch}' does not exist (origin/{branch} unknown)");
+    };
+    if current.as_deref() != Some(branch.as_str()) {
+        return update_other_branch(out, &repo, &lock, &branch, &theirs);
+    }
+    let label = format!("origin/{branch}");
+    let o = merge::merge(&repo, &lock, &theirs, &label)?;
+    print_merge_outcome(out, o)
+}
+
+/// Update a branch that is not checked out: fast-forward only, no work-tree change.
+fn update_other_branch(
+    out: &mut impl Write,
+    repo: &Repository,
+    _lock: &RepoLock,
+    branch: &str,
+    theirs: &str,
+) -> anyhow::Result<i32> {
+    let old = repo.refs().branch_tip(branch)?.flatten();
+    if let Some(t) = &old {
+        if t == theirs {
+            writeln!(out, "Branch '{branch}' is already up to date.")?;
+            return Ok(0);
+        }
+        if !fullrepo_core::Graph::new(repo).is_ancestor(t, theirs)? {
+            bail!(
+                "branch '{branch}' has diverged from origin/{branch}; check it out and run 'fullrepo pull' to merge"
+            );
+        }
+    }
+    repo.refs().set_branch(branch, Some(theirs))?;
+    repo.reflog().record_branch_only(
+        branch,
+        old.as_deref(),
+        theirs,
+        "pull",
+        &format!("fast-forward to origin/{branch}"),
+    )?;
+    writeln!(
+        out,
+        "Updated branch '{branch}' to {} (fast-forward)",
+        short(theirs)
+    )?;
+    Ok(0)
+}
+
+fn checkout_release(
+    out: &mut impl Write,
+    repo: &Repository,
+    lock: &RepoLock,
+    client: &RemoteClient,
+    version: &str,
+) -> anyhow::Result<i32> {
+    let pp = progress_printer();
+    let local = CoreRepo::new(repo, lock);
+    let snap = fetch_release_snapshot(client, &local, version, Some(&pp)).map_err(explain)?;
+    let o = fullrepo_core::checkout::checkout_detached(repo, lock, snap.commit.as_str(), false)?;
+    print_switch(out, &o.report)?;
+    writeln!(
+        out,
+        "HEAD is now at {} (release {}, detached)",
+        short(snap.commit.as_str()),
+        snap.release.version.as_deref().unwrap_or(version)
+    )?;
+    Ok(0)
+}
+
+pub fn push_cmd(out: &mut impl Write) -> anyhow::Result<i32> {
+    let repo = open_repo()?;
+    let (cfg, client) = client_for(&repo)?;
+    let Some(branch) = repo.current_branch()? else {
+        bail!("HEAD is detached; check out a branch to push");
+    };
+    let Some(head) = repo.head_commit_id()? else {
+        bail!("branch '{branch}' has no commits yet; nothing to push");
+    };
+    if merge::MergeState::load(&repo)?.is_some() {
+        bail!("a merge is in progress; finish it ('merge --continue') before pushing");
+    }
+    let head = CommitId::new(head)?;
+    let lock = repo.lock()?;
+    let pp = progress_printer();
+    let r = push(
+        &client,
+        &CoreRepo::new(&repo, &lock),
+        &branch,
+        &head,
+        Some(&pp),
+    )
+    .map_err(explain)?;
+    if r.up_to_date {
+        writeln!(out, "Everything up-to-date")?;
+        writeln!(out, "New HEAD commit: {}", r.new_head)?;
+        return Ok(0);
+    }
+    writeln!(out, "To {}/{}", cfg.base_url, cfg.repo_key)?;
+    match &r.old_head {
+        Some(o) => writeln!(
+            out,
+            "   {}..{}  {branch} -> {branch}",
+            short(o.as_str()),
+            short(r.new_head.as_str())
+        )?,
+        None => writeln!(out, " * [new branch]      {branch} -> {branch}")?,
+    }
+    writeln!(
+        out,
+        "{} commit(s), {} object(s) uploaded",
+        r.commits_sent, r.blobs_uploaded
+    )?;
+    writeln!(out, "New HEAD commit: {}", r.new_head)?;
+    Ok(0)
+}
+
+pub fn tag_cmd(
+    out: &mut impl Write,
+    name: &str,
+    message: Option<&str>,
+    delete: bool,
+) -> anyhow::Result<i32> {
+    if let Some(reason) = fullrepo_core::paths::remote_branch_error(name) {
+        bail!("invalid tag name '{name}': {reason}");
+    }
+    let repo = open_repo()?;
+    let (_, client) = client_for(&repo)?;
+    if delete {
+        client.delete_tag(name)?;
+        writeln!(out, "Deleted tag {name}")?;
+    } else {
+        let head = repo.head_commit_id()?.context("HEAD has no commits")?;
+        client.create_tag(name, &head, message)?;
+        writeln!(out, "Created tag {name} at {head}")?;
+    }
+    Ok(0)
+}
+
+pub fn revert_cmd(out: &mut impl Write, a: &RevertArgs) -> anyhow::Result<i32> {
+    let repo = open_repo()?;
+    let (_, client) = client_for(&repo)?;
+    let lock = repo.lock()?;
+    checkout_release(out, &repo, &lock, &client, &a.release)
+}

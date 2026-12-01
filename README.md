@@ -1,0 +1,52 @@
+# FullRepo
+
+A self-hosted version control system: a Rust server, a Rust CLI and a VS Code extension.
+
+```
+cli/                 Rust workspace (cargo)
+  crates/fullrepo-core     repository format, index, commit, branch, merge, stash (no network)
+  crates/fullrepo-remote   HTTP client, pack codec, credentials, protocol v2
+  crates/fullrepo-cli      the `fullrepo` binary (short alias: `fr`)
+  crates/fullrepo-server   the server (axum + sqlx + PostgreSQL), binary `fullrepo-server`
+  DESIGN.md                format and protocol contract shared by server and CLI
+contract-tests/      black-box HTTP contract tests for the server (API.md)
+vscode/              VS Code extension (works through the CLI)
+deploy/              server Dockerfile and deployment notes
+docker-compose.yml   local server + PostgreSQL
+ROADMAP.md           planned work
+```
+
+## Server
+
+```bash
+cp .env.example .env              # set FULLREPO_JWT_SECRET: openssl rand -base64 48
+docker compose up -d --build      # http://127.0.0.1:8081
+```
+
+## CLI
+
+```bash
+cd cli && cargo build --release   # target/release/fullrepo and target/release/fr
+cargo install --locked --path cli/crates/fullrepo-cli
+```
+
+```bash
+fullrepo init
+fullrepo add .
+fullrepo commit -m "first commit"
+fullrepo login --server http://127.0.0.1:8081 --email you@example.com
+fullrepo push
+```
+
+Repository data lives in `.fullrepo/`; ignore rules in `.fullrepoignore`.
+
+## Tests
+
+PostgreSQL for the server tests runs in Docker (`fullrepo-test-pg`, port 55432).
+
+```bash
+cd cli && cargo test                          # core, remote, CLI and server tests
+cd cli && bash e2e/run.sh                     # end-to-end: real server + CLI
+contract-tests/run.sh                         # HTTP contract suite against the release server
+cd vscode && npm run compile && npm test      # extension
+```

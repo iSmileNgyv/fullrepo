@@ -1,0 +1,7 @@
+alpha
+<<<<<<< HEAD
+local-change
+=======
+remote-change
+>>>>>>> feature
+omega

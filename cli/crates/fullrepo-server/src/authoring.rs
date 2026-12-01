@@ -1,0 +1,226 @@
+//! Server-side authoring: one atomic multi-file commit without a client checkout.
+//!
+//! `POST /api/repositories/{key}/commits` applies upserts/deletes on top of a branch head with
+//! optimistic concurrency (`expectedParentCommit`). File content at a ref is already served by
+//! `GET /api/repositories/{key}/content/{path}?ref=`.
+use crate::{
+    auth::User,
+    branches::{self, missing},
+    commits::{self, Snapshot},
+    error::{ApiError, Input, Result},
+    repositories::{authorized, check_key, lock, Access},
+    v1::{branch_name, ensure_writable, load_commit, path_name, save_blob},
+    AppState,
+};
+use axum::{
+    extract::{Extension, Path, State},
+    http::StatusCode,
+    routing::post,
+    Json, Router,
+};
+use base64::Engine;
+use fullrepo_core::ObjectId;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+
+const MAX_CHANGES: usize = 5000;
+
+pub fn routes() -> Router<AppState> {
+    Router::new().route("/api/repositories/{key}/commits", post(create))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Request {
+    branch: Option<String>,
+    /// Required key semantics: absent or null means "the branch must still be empty".
+    #[serde(alias = "expected_parent_commit")]
+    expected_parent_commit: Option<String>,
+    message: Option<String>,
+    author: Option<String>,
+    changes: Option<Vec<Change>>,
+}
+
+#[derive(Deserialize)]
+struct Change {
+    path: Option<String>,
+    action: Option<String>,
+    content: Option<String>,
+}
+
+enum Op {
+    Upsert(Vec<u8>),
+    Delete,
+}
+
+fn decode(content: &str) -> Result<Vec<u8>> {
+    base64::engine::GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        base64::engine::general_purpose::GeneralPurposeConfig::new()
+            .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
+    )
+    .decode(content)
+    .map_err(|error| ApiError::validation("changes.content", &error.to_string()))
+}
+
+fn parse(changes: Vec<Change>) -> Result<Vec<(String, Op)>> {
+    if changes.is_empty() {
+        return Err(ApiError::validation(
+            "changes",
+            "At least one change is required",
+        ));
+    }
+    if changes.len() > MAX_CHANGES {
+        return Err(ApiError::validation(
+            "changes",
+            "A commit may contain at most 5000 changes",
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    let mut result = Vec::with_capacity(changes.len());
+    for change in changes {
+        let path = change
+            .path
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| ApiError::validation("changes.path", "Path is required"))?;
+        path_name(&path)?;
+        if !seen.insert(path.clone()) {
+            return Err(ApiError::bad(format!("Duplicate path in changes: {path}")));
+        }
+        let op = match change.action.as_deref() {
+            Some("upsert") => Op::Upsert(decode(change.content.as_deref().ok_or_else(|| {
+                ApiError::validation("changes.content", "Content is required for upsert")
+            })?)?),
+            Some("delete") => Op::Delete,
+            _ => {
+                return Err(ApiError::validation(
+                    "changes.action",
+                    "Action must be 'upsert' or 'delete'",
+                ))
+            }
+        };
+        result.push((path, op));
+    }
+    Ok(result)
+}
+
+async fn create(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(key): Path<String>,
+    Input(input): Input<Request>,
+) -> Result<(StatusCode, Json<Value>)> {
+    check_key(&key)?;
+    let branch = input
+        .branch
+        .filter(|name| !name.trim().is_empty())
+        .ok_or_else(|| ApiError::validation("branch", "Branch is required"))?;
+    branch_name(&branch)?;
+    let message = input
+        .message
+        .filter(|message| !message.trim().is_empty())
+        .ok_or_else(|| ApiError::validation("message", "Message is required"))?;
+    if message.encode_utf16().count() > 10_000 {
+        return Err(ApiError::validation(
+            "message",
+            "Message must not exceed 10000 characters",
+        ));
+    }
+    if input
+        .author
+        .as_ref()
+        .is_some_and(|author| author.encode_utf16().count() > 255)
+    {
+        return Err(ApiError::validation(
+            "author",
+            "Author must not exceed 255 characters",
+        ));
+    }
+    let expected = input
+        .expected_parent_commit
+        .filter(|id| !id.trim().is_empty());
+    let changes = parse(
+        input
+            .changes
+            .ok_or_else(|| ApiError::validation("changes", "Changes are required"))?,
+    )?;
+    let repo = authorized(&state.pool, &user, &key, Access::Push).await?;
+    let mut tx = state.pool.begin().await?;
+    lock(&mut tx, repo.id).await?;
+    branches::read(&mut *tx, repo.id, &branch)
+        .await?
+        .ok_or_else(|| missing(&branch))?;
+    ensure_writable(&mut tx, repo.id, &branch).await?;
+    let current = commits::head(&mut tx, repo.id, &branch).await?;
+    if expected != current {
+        return Err(ApiError::new(
+            409,
+            "BRANCH_HEAD_MISMATCH",
+            format!(
+                "Branch '{branch}' head is {} but expected {}",
+                current.as_deref().unwrap_or("<empty>"),
+                expected.as_deref().unwrap_or("<empty>")
+            ),
+        )
+        .with_extra(json!({"currentHead": current, "expectedParentCommit": expected})));
+    }
+    let mut files = match current.as_deref() {
+        Some(head) => {
+            load_commit(&mut *tx, repo.id, head)
+                .await?
+                .ok_or_else(|| ApiError::internal("branch head commit is missing"))?
+                .files
+        }
+        None => Default::default(),
+    };
+    let mut report = Vec::with_capacity(changes.len());
+    let mut effective = false;
+    for (path, op) in changes {
+        match op {
+            Op::Upsert(content) => {
+                let id = ObjectId::hash_bytes(&content);
+                let hash = id.to_hex();
+                if files.get(&path).and_then(Option::as_deref) != Some(hash.as_str()) {
+                    effective = true;
+                }
+                save_blob(&state, &mut tx, &repo, &id, content).await?;
+                files.insert(path.clone(), Some(hash.clone()));
+                report.push(json!({"path":path,"action":"upsert","blobHash":hash}));
+            }
+            Op::Delete => {
+                if files.remove(&path).is_none() {
+                    return Err(ApiError::bad(format!(
+                        "Cannot delete a file that does not exist: {path}"
+                    )));
+                }
+                effective = true;
+                report.push(json!({"path":path,"action":"delete","blobHash":null}));
+            }
+        }
+    }
+    if !effective {
+        return Err(ApiError::bad("Commit would not change any file"));
+    }
+    let commit = Snapshot {
+        id: uuid::Uuid::new_v4().simple().to_string(),
+        parent: current,
+        message: Some(message),
+        timestamp: Some(fullrepo_core::commit::now_timestamp()),
+        author_uid: Some(input.author.unwrap_or_else(|| user.user_uid.clone())),
+        branch: Some(branch.clone()),
+        files,
+        ..Snapshot::default()
+    };
+    commits::save(&mut tx, repo.id, &branch, std::slice::from_ref(&commit)).await?;
+    commits::set_head(&mut tx, repo.id, &branch, Some(&commit.id)).await?;
+    tx.commit().await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(
+            json!({"id":commit.id,"parent":commit.parent,"branch":branch,"message":commit.message,
+            "authorUid":commit.author_uid,"timestamp":commit.timestamp,"headCommitId":commit.id,
+            "fileCount":commit.files.len(),"changes":report}),
+        ),
+    ))
+}

@@ -1,0 +1,531 @@
+{
+  "name": "fullrepo-vscode",
+  "displayName": "FullRepo",
+  "description": "FullRepo source control for VS Code: changes, staging, diffs, history, branches, push/pull (all through the fullrepo CLI)",
+  "version": "0.4.1",
+  "publisher": "iSmileSoft",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/iSmileSoft/fullrepo"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "SCM Providers"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "workspaceContains:.fullrepo/HEAD"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "configuration": {
+      "title": "FullRepo",
+      "properties": {
+        "fullrepo.cliPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the fullrepo CLI. Empty: `fullrepo` on your login-shell PATH, then ~/.local/bin, /opt/homebrew/bin, /usr/local/bin."
+        },
+        "fullrepo.commitMessageLanguage": {
+          "type": "string",
+          "default": "English",
+          "description": "Language of AI-generated commit messages (e.g. English, Azerbaijani)."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "fullrepo.refresh",
+        "title": "Refresh",
+        "category": "FullRepo",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "fullrepo.init",
+        "title": "Initialize Repository",
+        "category": "FullRepo"
+      },
+      {
+        "command": "fullrepo.commit",
+        "title": "Commit",
+        "category": "FullRepo",
+        "icon": "$(check)",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.commitAll",
+        "title": "Commit All",
+        "category": "FullRepo",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.stage",
+        "title": "Stage Changes",
+        "category": "FullRepo",
+        "icon": "$(add)",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.stageAll",
+        "title": "Stage All Changes",
+        "category": "FullRepo",
+        "icon": "$(add)",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.unstage",
+        "title": "Unstage Changes",
+        "category": "FullRepo",
+        "icon": "$(remove)",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.unstageAll",
+        "title": "Unstage All Changes",
+        "category": "FullRepo",
+        "icon": "$(remove)",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.discard",
+        "title": "Discard Changes",
+        "category": "FullRepo",
+        "icon": "$(discard)",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.discardAll",
+        "title": "Discard All Changes",
+        "category": "FullRepo",
+        "icon": "$(discard)",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.openFile",
+        "title": "Open File",
+        "category": "FullRepo",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "fullrepo.openChange",
+        "title": "Open Changes",
+        "category": "FullRepo",
+        "icon": "$(compare-changes)"
+      },
+      {
+        "command": "fullrepo.push",
+        "title": "Push",
+        "category": "FullRepo",
+        "icon": "$(cloud-upload)",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.pull",
+        "title": "Pull",
+        "category": "FullRepo",
+        "icon": "$(cloud-download)",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.fetch",
+        "title": "Fetch",
+        "category": "FullRepo",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.sync",
+        "title": "Sync (Pull + Push)",
+        "category": "FullRepo",
+        "icon": "$(sync)",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.checkout",
+        "title": "Checkout to…",
+        "category": "FullRepo",
+        "icon": "$(git-branch)",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.createBranch",
+        "title": "Create Branch…",
+        "category": "FullRepo",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.deleteBranch",
+        "title": "Delete Branch…",
+        "category": "FullRepo",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.merge",
+        "title": "Merge Branch…",
+        "category": "FullRepo",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.mergeContinue",
+        "title": "Merge: Continue",
+        "category": "FullRepo",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.mergeAbort",
+        "title": "Merge: Abort",
+        "category": "FullRepo",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.stash",
+        "title": "Stash",
+        "category": "FullRepo",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.stashPop",
+        "title": "Stash Pop",
+        "category": "FullRepo",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.fileHistory",
+        "title": "File History",
+        "category": "FullRepo",
+        "icon": "$(history)"
+      },
+      {
+        "command": "fullrepo.showOutput",
+        "title": "Show Output",
+        "category": "FullRepo"
+      },
+      {
+        "command": "fullrepo.openCommitFile",
+        "title": "Open Commit File",
+        "category": "FullRepo"
+      },
+      {
+        "command": "fullrepo.copyCommitId",
+        "title": "Copy Commit ID",
+        "category": "FullRepo",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "fullrepo.checkoutCommit",
+        "title": "Checkout Commit (detached)",
+        "category": "FullRepo",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.commitAndPush",
+        "title": "Commit & Push",
+        "category": "FullRepo",
+        "icon": "$(cloud-upload)",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.commitAndSync",
+        "title": "Commit & Sync",
+        "category": "FullRepo",
+        "icon": "$(sync)",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.commitAllAndPush",
+        "title": "Commit All & Push",
+        "category": "FullRepo",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.generateMessage",
+        "title": "Generate Commit Message",
+        "category": "FullRepo",
+        "icon": "$(sparkle)"
+      }
+    ],
+    "views": {
+      "scm": [
+        {
+          "id": "fullrepo.history",
+          "name": "FullRepo History",
+          "when": "fullrepo.hasRepo"
+        }
+      ]
+    },
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "fullrepo.openChange",
+          "when": "false"
+        },
+        {
+          "command": "fullrepo.openCommitFile",
+          "when": "false"
+        },
+        {
+          "command": "fullrepo.copyCommitId",
+          "when": "false"
+        },
+        {
+          "command": "fullrepo.checkoutCommit",
+          "when": "false"
+        }
+      ],
+      "scm/title": [
+        {
+          "command": "fullrepo.commit",
+          "group": "navigation@1",
+          "when": "scmProvider == fullrepo"
+        },
+        {
+          "submenu": "fullrepo.commitMenu",
+          "group": "navigation@2",
+          "when": "scmProvider == fullrepo"
+        },
+        {
+          "command": "fullrepo.generateMessage",
+          "group": "navigation@3",
+          "when": "scmProvider == fullrepo"
+        },
+        {
+          "command": "fullrepo.refresh",
+          "group": "navigation@4",
+          "when": "scmProvider == fullrepo"
+        },
+        {
+          "command": "fullrepo.sync",
+          "group": "navigation@5",
+          "when": "scmProvider == fullrepo"
+        },
+        {
+          "command": "fullrepo.pull",
+          "group": "1_sync@1",
+          "when": "scmProvider == fullrepo"
+        },
+        {
+          "command": "fullrepo.push",
+          "group": "1_sync@2",
+          "when": "scmProvider == fullrepo"
+        },
+        {
+          "command": "fullrepo.fetch",
+          "group": "1_sync@3",
+          "when": "scmProvider == fullrepo"
+        },
+        {
+          "command": "fullrepo.checkout",
+          "group": "3_branch@1",
+          "when": "scmProvider == fullrepo"
+        },
+        {
+          "command": "fullrepo.createBranch",
+          "group": "3_branch@2",
+          "when": "scmProvider == fullrepo"
+        },
+        {
+          "command": "fullrepo.deleteBranch",
+          "group": "3_branch@3",
+          "when": "scmProvider == fullrepo"
+        },
+        {
+          "command": "fullrepo.merge",
+          "group": "3_branch@4",
+          "when": "scmProvider == fullrepo"
+        },
+        {
+          "command": "fullrepo.mergeContinue",
+          "group": "4_merge@1",
+          "when": "scmProvider == fullrepo"
+        },
+        {
+          "command": "fullrepo.mergeAbort",
+          "group": "4_merge@2",
+          "when": "scmProvider == fullrepo"
+        },
+        {
+          "command": "fullrepo.stash",
+          "group": "5_stash@1",
+          "when": "scmProvider == fullrepo"
+        },
+        {
+          "command": "fullrepo.stashPop",
+          "group": "5_stash@2",
+          "when": "scmProvider == fullrepo"
+        },
+        {
+          "command": "fullrepo.showOutput",
+          "group": "6_other@1",
+          "when": "scmProvider == fullrepo"
+        }
+      ],
+      "scm/resourceGroup/context": [
+        {
+          "command": "fullrepo.stageAll",
+          "group": "inline",
+          "when": "scmProvider == fullrepo && scmResourceGroup == working"
+        },
+        {
+          "command": "fullrepo.discardAll",
+          "group": "inline",
+          "when": "scmProvider == fullrepo && scmResourceGroup == working"
+        },
+        {
+          "command": "fullrepo.unstageAll",
+          "group": "inline",
+          "when": "scmProvider == fullrepo && scmResourceGroup == staged"
+        },
+        {
+          "command": "fullrepo.stageAll",
+          "group": "1_modification",
+          "when": "scmProvider == fullrepo && scmResourceGroup == working"
+        },
+        {
+          "command": "fullrepo.discardAll",
+          "group": "1_modification",
+          "when": "scmProvider == fullrepo && scmResourceGroup == working"
+        },
+        {
+          "command": "fullrepo.unstageAll",
+          "group": "1_modification",
+          "when": "scmProvider == fullrepo && scmResourceGroup == staged"
+        }
+      ],
+      "scm/resourceState/context": [
+        {
+          "command": "fullrepo.openFile",
+          "group": "inline@1",
+          "when": "scmProvider == fullrepo && scmResourceState != working:D && scmResourceState != staged:D"
+        },
+        {
+          "command": "fullrepo.discard",
+          "group": "inline@2",
+          "when": "scmProvider == fullrepo && scmResourceState =~ /^working/"
+        },
+        {
+          "command": "fullrepo.stage",
+          "group": "inline@3",
+          "when": "scmProvider == fullrepo && scmResourceState =~ /^(working|merge)/"
+        },
+        {
+          "command": "fullrepo.unstage",
+          "group": "inline@3",
+          "when": "scmProvider == fullrepo && scmResourceState =~ /^staged/"
+        },
+        {
+          "command": "fullrepo.openFile",
+          "group": "navigation",
+          "when": "scmProvider == fullrepo"
+        },
+        {
+          "command": "fullrepo.fileHistory",
+          "group": "navigation",
+          "when": "scmProvider == fullrepo"
+        },
+        {
+          "command": "fullrepo.stage",
+          "group": "1_modification",
+          "when": "scmProvider == fullrepo && scmResourceState =~ /^(working|merge)/"
+        },
+        {
+          "command": "fullrepo.unstage",
+          "group": "1_modification",
+          "when": "scmProvider == fullrepo && scmResourceState =~ /^staged/"
+        },
+        {
+          "command": "fullrepo.discard",
+          "group": "1_modification",
+          "when": "scmProvider == fullrepo && scmResourceState =~ /^working/"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "fullrepo.refresh",
+          "group": "navigation",
+          "when": "view == fullrepo.history"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "fullrepo.copyCommitId",
+          "group": "inline",
+          "when": "view == fullrepo.history && viewItem == commit"
+        },
+        {
+          "command": "fullrepo.copyCommitId",
+          "group": "1_commit@1",
+          "when": "view == fullrepo.history && viewItem == commit"
+        },
+        {
+          "command": "fullrepo.checkoutCommit",
+          "group": "1_commit@2",
+          "when": "view == fullrepo.history && viewItem == commit"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "fullrepo.fileHistory",
+          "group": "7_fullrepo",
+          "when": "fullrepo.hasRepo && !explorerResourceIsFolder"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "fullrepo.fileHistory",
+          "group": "7_fullrepo",
+          "when": "fullrepo.hasRepo"
+        }
+      ],
+      "fullrepo.commitMenu": [
+        {
+          "command": "fullrepo.commit",
+          "group": "1_commit@1"
+        },
+        {
+          "command": "fullrepo.commitAll",
+          "group": "1_commit@2"
+        },
+        {
+          "command": "fullrepo.commitAndPush",
+          "group": "2_push@1"
+        },
+        {
+          "command": "fullrepo.commitAllAndPush",
+          "group": "2_push@2"
+        },
+        {
+          "command": "fullrepo.commitAndSync",
+          "group": "2_push@3"
+        }
+      ]
+    },
+    "submenus": [
+      {
+        "id": "fullrepo.commitMenu",
+        "label": "Commit",
+        "icon": "$(chevron-down)"
+      }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "vsce package --allow-missing-repository",
+    "test": "npm run compile && node --test out/test/*.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "22.x",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^3.2.0",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "diff": "^8.0.4"
+  },
+  "enabledApiProposals": [
+    "scmActionButton"
+  ]
+}
