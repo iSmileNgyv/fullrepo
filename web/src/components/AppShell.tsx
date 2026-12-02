@@ -1,8 +1,9 @@
 import { Link, Outlet } from 'react-router-dom'
-import { GitBranch, LogOut, Monitor, Moon, Sun } from 'lucide-react'
+import { LogOut, Monitor, Moon, Sun } from 'lucide-react'
 import { logoutUrl } from '../lib/api'
 import { useSelf } from '../lib/queries'
 import { useTheme } from '../lib/theme'
+import logo from '../assets/logo.png'
 import { Avatar, ErrorBox, Spinner } from './ui'
 
 function ThemeToggle() {
@@ -28,8 +29,7 @@ export function TopBar() {
     <header className="bg-[var(--header)] text-white">
       <div className="mx-auto flex h-12 max-w-[1280px] items-center gap-3 px-4">
         <Link to="/" className="flex items-center gap-2 font-semibold text-white hover:no-underline">
-          <GitBranch className="h-5 w-5" aria-hidden />
-          FullRepo
+          <img src={logo} alt="FullRepo" title="FullRepo" className="h-8 w-8 rounded-md" />
         </Link>
         <div className="flex-1" />
         <ThemeToggle />

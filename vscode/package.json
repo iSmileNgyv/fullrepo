@@ -2,8 +2,9 @@
   "name": "fullrepo-vscode",
   "displayName": "FullRepo",
   "description": "FullRepo source control for VS Code: changes, staging, diffs, history, branches, push/pull (all through the fullrepo CLI)",
-  "version": "0.4.1",
+  "version": "0.4.3",
   "publisher": "iSmileNgyv",
+  "icon": "images/icon.png",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -243,7 +244,15 @@
         "command": "fullrepo.generateMessage",
         "title": "Generate Commit Message",
         "category": "FullRepo",
-        "icon": "$(sparkle)"
+        "icon": "$(sparkle)",
+        "enablement": "!fullrepo.busy"
+      },
+      {
+        "command": "fullrepo.busyIndicator",
+        "title": "İşləyir…",
+        "category": "FullRepo",
+        "icon": "$(loading~spin)",
+        "enablement": "false"
       }
     ],
     "views": {
@@ -272,23 +281,32 @@
         {
           "command": "fullrepo.checkoutCommit",
           "when": "false"
+        },
+        {
+          "command": "fullrepo.busyIndicator",
+          "when": "false"
         }
       ],
       "scm/title": [
         {
+          "command": "fullrepo.busyIndicator",
+          "group": "navigation@1",
+          "when": "scmProvider == fullrepo && fullrepo.busy"
+        },
+        {
           "command": "fullrepo.commit",
           "group": "navigation@1",
-          "when": "scmProvider == fullrepo"
+          "when": "scmProvider == fullrepo && !fullrepo.busy"
         },
         {
           "submenu": "fullrepo.commitMenu",
           "group": "navigation@2",
-          "when": "scmProvider == fullrepo"
+          "when": "scmProvider == fullrepo && !fullrepo.busy"
         },
         {
           "command": "fullrepo.generateMessage",
           "group": "navigation@3",
-          "when": "scmProvider == fullrepo"
+          "when": "scmProvider == fullrepo && !fullrepo.busy"
         },
         {
           "command": "fullrepo.refresh",

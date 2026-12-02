@@ -1,0 +1,188 @@
+# AI-native FullRepo — plan və kontekst
+
+> **Bu sənəd nə üçündür:** yeni söhbətdə (və ya `/clear`-dən sonra) heç nəyi yenidən
+> izah etmədən işə davam etmək üçün. Məhsul ideyası, qəbul olunmuş qərarlar, nəyin nə
+> üçün olduğu və iş planı (development to-do) buradadır. İş irəlilədikcə checkbox-ları və
+> "Cari vəziyyət" bölməsini yenilə.
+>
+> Mənbə: Notion "Product Ideas — AI-native FullRepo" (8 konsept mockup) + müzakirə,
+> həmçinin docs müəllifinin tənqidi (2026-12-02). Status: **plan; kod hələ yazılmayıb.**
+
+---
+
+## 1. Məhsul nədir
+
+FullRepo — öz VCS-imiz (Rust CLI `fullrepo`/`fr` + server + web UI + VS Code plugin).
+Git-in hər funksiyasını təkrarlamaq məqsəd deyil. Məqsəd: **AI-ın təbii istifadəçisi
+olduğu repository**. AI sonradan əlavə olunmuş chatbot deyil.
+
+Məhsul prinsipi: backend mürəkkəb ola bilər, amma istifadəçinin gördüyü UI və əmrlər
+sadə qalır. Təhlükəsizlik server səviyyəsindədir, **AI və insan eyni qaydalara tabedir**.
+
+## 2. Əsas model — beyin AI-dır, FullRepo onun yaddaşı və qaydalarıdır
+
+FullRepo özü analiz etməyə çalışmır (security scanner, "docs köhnəlib" detektoru və s.
+yazmırıq). Xarici AI (ChatGPT, Claude, Copilot, …) FullRepo-ya **MCP plugin** kimi
+qoşulur və analizi o edir. FullRepo ona bunları verir:
+
+| | Nə edir | Nümunə |
+|---|---|---|
+| **Gözlər** (read tool-lar) | AI repo-nu oxuyur | kod, diff, commit, PR, docs, task, qaydalar |
+| **Əllər** (write tool-lar) | AI nəticəni FullRepo-ya yazır | "merge-də security bug", "bu docs köhnəlib", docs yeniləmə, hesabat şərhi |
+| **Qaydalar** | Server AI-nin yazdığına reaksiya verir | açıq critical finding → merge bloklanır |
+| **Yaddaş** | Hər şey saxlanır | sabah başqa AI qoşulsa, əvvəlki tapıntıları və hesabatları oxuyur |
+
+Ssenari: "ChatGPT, payment PR-ına bax" → AI MCP ilə diff-i oxuyur → SQL injection tapır →
+`report_finding(...)` çağırır → finding web UI-da PR səhifəsində görünür → qayda merge-i
+bloklayır → insan baxıb təsdiqləyir və ya "false positive" deyir.
+
+**Web UI insan üçün, MCP AI üçün interfeysdir.** İkisi də eyni server API-si və eyni
+qaydalar üzərindədir. MCP ayrıca məntiq deyil, server API-sinin nazik adapteridir.
+
+## 3. Qəbul olunmuş qərarlar (yenidən müzakirə etmə)
+
+1. **Saxlama sadədir, etibar çətindir.** Docs müəllifi düzgün qeyd etdi: "sadə CRUD"
+   production üçün yetərli deyil. Aşağıdakı qaydalar məcburidir:
+   - Kim, hansı token-lə, nə vaxt yaratdı — **server özü doldurur**, AI-nin dediyinə güvənmir.
+   - Finding **commit ID + fayl + sətir aralığına** bağlıdır.
+   - **Dublikat yoxdur:** fingerprint (fayl + kateqoriya/qayda + kod fraqmentinin hash-i).
+     Eyni şeyi ikinci AI tapanda yeni finding yox, mövcuda "təsdiqləyən" əlavə olunur
+     (iki AI-nin tapması etibarı artırır).
+   - Kod dəyişəndə əlaqəli finding/docs avtomatik **"yenidən yoxlanmalı"** olur.
+     FullRepo yalnız işarələyir, yenidən analizi AI və ya insan edir.
+   - **Silmə yoxdur**, yalnız status + məcburi səbəb:
+     `open → confirmed | dismissed | false_positive | fixed | needs_recheck`.
+     Merge-i bloklayan finding-i bağlamaq **insan təsdiqi** tələb edir. Əks halda AI öz
+     tapıntısını bağlayıb qaydadan yayına bilər.
+   - Audit mənbəyi göstərir, doğruluğu sübut etmir. Ona görə finding təsdiq statusu və
+     **agent dəqiqliyi** (təsdiqlənən / ümumi, false positive nisbəti) saxlanılır.
+2. **Rəqəmləri FullRepo hesablayır, AI yalnız şərh yazır.** Hesabatlarda commit, PR,
+   finding sayı serverdən gəlir. AI saymır, çünki səhv sayar və ya uydurar.
+3. **Project Context ayrıca sistem deyil.** Native Docs-un içində xüsusi bölmədir.
+   `get_project_context` həmin səhifələri qaytarır.
+4. **Reports ayrıca modul deyil.** Docs-da "Reports" bölməsidir (versiya tarixçəsi,
+   axtarış və MCP oxuması hazır gəlir).
+5. **Məxfilik:** token və məxfi məzmun loglara yazılmır. Axtarış və MCP cavabları oxuma
+   icazəsinə və Protected Paths-ə tabedir. Qorunan fayl heç bir yolla sızmamalıdır.
+6. **Snapshots (DB, storage, env) hələlik yoxdur.** Deploy alətinin işinə yaxındır.
+7. **FullRepo-da task olmur.** Task meneceri deyil, məqsədi bu deyil. Task-lar **xarici
+   sistemdə** (müştəridə) yaranır və idarə olunur. FullRepo yalnız task-ın repo tərəfini
+   verir: Task Token (məhdud path-lar, müddət, merge icazəsi), branch, audit, findings.
+   Bunlar xarici task ID-sinə (`taskRef`, məs. `MT-227`) **sadə mətn istinadı** kimi bağlanır.
+   FullRepo task obyekti saxlamır.
+8. **Heç bir müştəri hardcode olunmur.** FullRepo müstəqil məhsuldur, onu başqa sistemlər
+   istifadə edir. AI Hub sadəcə müştərilərdən biridir. Kodda, API-də, sxemdə və UI-da
+   "AI Hub" adı keçmir. İnteqrasiya ümumi mexanizmlərlə gedir: Task Token API, webhooks,
+   MCP. İstənilən sistem (AI Hub, Jira-bot, CI, öz skriptin) eyni yolla qoşulur.
+
+## 4. MCP nə vaxt yazılır? — nə birinci, nə sonuncu
+
+1. **Əvvəl bünövrə:** agent kimliyi + audit. Hər AI əməliyyatı kimə məxsus olduğunu bilməlidir.
+2. **Sonra nazik MCP skeleti:** yalnız artıq olan funksiyalar üzərində, read-only. Erkən
+   lazımdır ki, real ChatGPT/Claude ilə sınayaq və tool dizaynını vaxtında düzəldək.
+3. **Sonra hər yeni modul bütöv gəlir:** DB sxemi → server API → web UI → MCP tool-lar.
+   "MCP-ni sona saxlamaq" qadağandır, çünki məhsulun əsas istifadəçisi AI-dır.
+
+## 5. Artıq nə var (üstündə qururuq)
+
+Server: `cli/crates/fullrepo-server/src/`. Mövcud modullar: repositories, branches, commits,
+diff/compare, blame/history, browse/tree, **pulls**, merge, releases, tags, **path_rules**
+(Protected Paths), **task_tokens**, **webhooks**, integrations, oidc/web_auth (SSO:
+auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
+
+- Task Tokens → AI Task Workspace (F) və agent kimliyi (A) bunun üstündədir.
+- Path Rules → Repository Rules (E) bunun genişlənməsidir.
+- Webhooks → xarici sistemlərə hadisə göndərmək (nümunə müştəri: AI Hub, bax `docs/AI-HUB-INTEGRATION.md`).
+- Ümumi roadmap (VCS hissəsi: chunking, protected branch, …): `ROADMAP.md`.
+
+## 6. Modullar — nə üçündür
+
+| Modul | Nə üçündür | Concept |
+|---|---|---|
+| A. Agent kimliyi + Audit | AI-yə repo verməyin etibarlı olması: kim nə oxudu, nə yazdı, nə bloklandı. Şirkətlərə satış arqumenti. | 7 |
+| B. MCP skeleti | AI-nin FullRepo-ya qoşulma nöqtəsi; bütün sonrakı modulların AI tərəfi. | — |
+| C. Findings | AI tapıntılarının (security, performance, quality, docs) etibarlı saxlanması və merge qaydalarına bağlanması. | — |
+| D. Native Docs + Context | Notion-a ehtiyac qalmasın; AI hər dəfə layihəni yenidən öyrənməsin. | 1, 2 |
+| E. Repository Rules | İnsan və AI üçün eyni server qaydaları. UI-dan idarə olunur. | 6 |
+| F. AI Task Workspace | Xarici task-ın repo tərəfi: məhdud branch + token, nə dəyişdi, nə bloklandı, findings — task ID-yə görə bir səhifədə. FullRepo-da task obyekti yoxdur. | 3 |
+| G. Reports | Həftəlik hesabat: rəqəmlər serverdən, şərh AI-dan. | — |
+| H. Smart Search | Kod, docs, commit, finding üzrə axtarış. AI bütün repo-nu oxumasın. | 5 |
+| I. Smart Commands | Gündəlik CLI işlərini sadələşdirmək. | 4 |
+
+## 7. İş planı (development to-do — FullRepo funksiyası deyil)
+
+### A — Bünövrə: agent kimliyi + audit
+- [ ] A1. Token-ə `kind` (human / ai) və `agent` (ad/model) sahəsi; Task Token-lərlə uyğunlaşdırma
+- [ ] A2. Audit Log cədvəli + yazıcı: token, agent, əməliyyat, obyekt, nəticə (icazə / blok); məzmun yazılmır
+- [ ] A3. Mövcud əməliyyatları audit-ə qoşmaq: push, read, path-rule bloku, merge, token yaratma/ləğvi
+- [ ] A4. Web UI: repo üzrə "AI activity" səhifəsi
+
+### B — MCP skeleti (read-only)
+- [ ] B1. MCP server: server daxilində `/mcp` endpoint və ya ayrıca binary (qərar B1-də verilir); PAT/Task Token ilə auth
+- [ ] B2. Tool-lar: `list_repositories`, `get_tree`, `read_file`, `list_commits`, `get_commit`, `compare`, `list_branches`, `list_pulls`, `get_pull`
+- [ ] B3. Bütün tool-larda icazə və Protected Paths filtri; hər çağırış audit-ə yazılır
+- [ ] B4. ChatGPT və Claude ilə real qoşulma testi + quraşdırma sənədi
+
+### C — Findings
+- [ ] C1. Sxem: repo, commit, fayl, sətirlər, kateqoriya, severity, fingerprint, status, səbəb, yaradan agent/token, təsdiqləyənlər
+- [ ] C2. API: yaratma (fingerprint dedup), status dəyişmə (səbəb məcburi, bloklayan üçün insan), siyahı/filtr; silmə yoxdur
+- [ ] C3. Push-da əlaqəli sətirlər dəyişibsə → `needs_recheck`
+- [ ] C4. Web UI: PR/merge səhifəsində findings paneli + repo üzrə siyahı
+- [ ] C5. MCP: `report_finding`, `list_findings`, `confirm_finding`, `update_finding_status`
+- [ ] C6. Agent dəqiqliyi statistikası
+
+### D — Native Documentation + Project Context
+- [ ] D1. Sxem: səhifə iyerarxiyası, Markdown, versiya tarixçəsi
+- [ ] D2. Səhifəyə path bağlamaq (`src/payments/**`); path dəyişəndə səhifə "köhnə ola bilər" olur
+- [ ] D3. AI-nin "docs köhnəlib" işarəsi (`documentation` kateqoriyalı finding)
+- [ ] D4. Context bölməsi: Overview, Architecture, Business rules, Coding standards, Access rules, Known issues
+- [ ] D5. Web UI: Docs tab + Context səhifəsi
+- [ ] D6. MCP: `get_project_context`, `list_docs`, `read_doc`, `write_doc`, `mark_doc_outdated`
+
+### E — Repository Rules
+- [ ] E1. Path Rules-u ümumi qaydalar sisteminə genişləndirmək (UI-dan idarə)
+- [ ] E2. Qaydalar: `.env` bloku, migration qorunması, `main` üçün review, secret aşkarlama, commit-də task reference, AI dəyişikliyinə insan təsdiqi
+- [ ] E3. Qayda: açıq high/critical finding varsa merge olmaz
+- [ ] E4. MCP: `get_rules` (AI qaydaları əvvəlcədən bilsin)
+
+### F — AI Task Workspace (task-lar xarici sistemdədir, burada yalnız repo tərəfi)
+- [ ] F1. Task Token-ə xarici task istinadı (`taskRef`, məs. `MT-227`) + token yaradılanda avtomatik branch (`ai/<taskRef>`)
+- [ ] F2. Task token yalnız öz branch-ına push edə bilər (serverdə)
+- [ ] F3. Bitmə: AI hesabatı yazır (docs/report), token ləğv olunur; ümumi webhook hadisəsi (`task.finished`) — kim abunədirsə alır
+- [ ] F4. Web UI: `taskRef` üzrə səhifə — token, branch, dəyişən fayllar, bloklananlar (audit), findings
+- [ ] F5. MCP: `get_task_scope` (öz token-inin path/branch/müddətini görsün), `finish_task`
+
+### G — Reports
+- [ ] G1. Server statistikası: commit, PR, yeni findings, köhnə docs (dövr üzrə, kateqoriyaya görə)
+- [ ] G2. Docs-da "Reports" bölməsi: rəqəmlər serverdən, şərh AI-dan
+- [ ] G3. MCP: `get_repo_stats`, `write_report`
+
+### H — Smart Search
+- [ ] H1. Full-text: kod, docs, commit mesajları, findings
+- [ ] H2. Symbol search
+- [ ] H3. Semantic search
+- [ ] H4. MCP: `search` (icazə filtri məcburi)
+
+### I — Smart Commands (CLI)
+- [ ] I1. `fr save "msg"` (add + commit), `fr sync` (pull + push)
+- [ ] I2. `fr changes`, `fr whoami`, `fr doctor`
+- [ ] I3. `fr task start <taskRef>` / `fr task finish` (xarici task üçün branch/token; FullRepo-da task yaratmır)
+- [ ] I4. `fr undo`: əvvəl əməliyyat jurnalı (reflog kimi) lazımdır, göründüyündən çətindir
+
+### Sonra / bəlkə heç vaxt
+- [ ] Full Project Snapshots (DB schema, seed, storage, env)
+
+**Sıra:** A → B → C → D → E → F → G → H. I paralel gedə bilər (server-dən asılı deyil).
+
+## 8. Cari vəziyyət (yenilə)
+
+- 2026-12-02: plan yazıldı, kod yoxdur. Növbəti addım: **A1**.
+- Bu planla əlaqəsiz, commit olunmamış dəyişikliklər: VS Code plugin 0.4.3 (commit
+  düyməsinin spinneri, `argv.json`-da yeni extension ID, logo ikon), web UI logosu
+  (`web/src/assets/`, yazısız logo).
+
+## 9. İş qaydası
+
+- Opus planlayır və review edir. Implementasiya Codex (gpt-6.2-sol, medium) + Sonnet 5.5 (medium) arasında bölünür.
+- Hər modul: DB migrasiya → server API → contract test (`contract-tests/`) → web UI → MCP tool-lar.
+- UI və sənəd dili: Azərbaycan dili (kod/API adları ingiliscə).

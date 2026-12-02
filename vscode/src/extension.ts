@@ -282,7 +282,7 @@ class ScmRepo implements vscode.Disposable {
             });
         }
         if (this.busy) {
-            commands.splice(1, commands.length - 1, { title: `$(sync~spin) ${this.busyTitle}…`, command: 'fullrepo.showOutput', tooltip: `FullRepo: ${this.busyTitle} gedir` });
+            commands.splice(1, commands.length - 1, { title: `$(loading~spin) ${this.busyTitle}…`, command: 'fullrepo.showOutput', tooltip: `FullRepo: ${this.busyTitle} gedir` });
         }
         this.sc.statusBarCommands = commands;
         this.renderActionButton(s);
@@ -298,7 +298,7 @@ class ScmRepo implements vscode.Disposable {
         const ahead = s.upstream?.ahead ?? 0;
         const behind = s.upstream?.behind ?? 0;
         const button: vscode.SourceControlActionButton = this.busy
-            ? { command: { command: 'fullrepo.showOutput', title: `$(sync~spin) ${this.busyTitle}…`, arguments: args }, enabled: false }
+            ? { command: { command: 'fullrepo.showOutput', title: `$(loading~spin) ${this.busyTitle}…`, arguments: args }, enabled: false }
             : s.merge
             ? { command: { command: 'fullrepo.commit', title: '$(check) Merge Continue', arguments: args }, enabled: true }
             : this.staged.size || this.working.size
@@ -704,33 +704,37 @@ export async function activate(context: vscode.ExtensionContext) {
      */
     const commitFlow = async (arg: unknown, after: 'none' | 'push' | 'sync', all = false) => {
         const scm = await model.pick(arg);
-        if (!scm) { return; }
+        if (!scm || scm.busy) { return; }
         await scm.refresh();
-        if (scm.status.merge) {
-            if (scm.conflicts.size && !(await withPaths(scm, ['add'], [...scm.conflicts], 'Resolve'))) { return; }
-            if (!(await cli(scm, ['merge', '--continue'], 'Merge continue'))) { return; }
-            scm.sc.inputBox.value = '';
-        } else {
-            if (all && scm.working.size) {
-                if (!(await cli(scm, ['add', '-A'], 'Stage all'))) { return; }
-            }
-            if (!scm.staged.size) {
+        // Questions first, so the spinner below never waits on a dialog.
+        const merging = !!scm.status.merge;
+        let stageAll = false;
+        let msg = '';
+        if (!merging) {
+            stageAll = all && scm.working.size > 0;
+            if (!scm.staged.size && !stageAll) {
                 if (!scm.working.size) { vscode.window.showInformationMessage('FullRepo: commit üçün dəyişiklik yoxdur.'); return; }
                 const yes = await vscode.window.showWarningMessage('Staged dəyişiklik yoxdur. Hamısını stage edib commit edək?', { modal: true }, 'Yes');
                 if (yes !== 'Yes') { return; }
-                if (!(await cli(scm, ['add', '-A'], 'Stage all'))) { return; }
+                stageAll = true;
             }
-            let msg = scm.sc.inputBox.value.trim();
+            msg = scm.sc.inputBox.value.trim();
             if (!msg) {
                 msg = (await vscode.window.showInputBox({ prompt: 'Commit mesajı' }))?.trim() ?? '';
                 if (!msg) { return; }
             }
-            if (!(await cli(scm, ['commit', '-m', msg], 'Commit'))) { return; }
-            scm.sc.inputBox.value = '';
         }
-        if (after === 'none') { return; }
-        // One spinner for the whole tail; the nested steps only change its title.
-        await scm.runBusy(after === 'sync' ? 'Sync' : 'Push', async () => {
+        // One spinner from the click to the end of push/sync; the nested steps only change its title.
+        await scm.runBusy('Commit', async () => {
+            if (merging) {
+                if (scm.conflicts.size && !(await withPaths(scm, ['add'], [...scm.conflicts], 'Resolve'))) { return; }
+                if (!(await cli(scm, ['merge', '--continue'], 'Merge continue'))) { return; }
+            } else {
+                if (stageAll && !(await cli(scm, ['add', '-A'], 'Stage all'))) { return; }
+                if (!(await cli(scm, ['commit', '-m', msg], 'Commit'))) { return; }
+            }
+            scm.sc.inputBox.value = '';
+            if (after === 'none') { return; }
             if (after === 'sync') {
                 if (!(await cli(scm, ['pull'], 'Pull'))) { return; }
                 if (scm.status.merge) { vscode.window.showWarningMessage('FullRepo: pull konflikt verdi — həll edib commit et.'); return; }
@@ -749,7 +753,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
     reg('fullrepo.generateMessage', async (arg?: unknown) => {
         const scm = await model.pick(arg);
-        if (scm) { await generateMessage(scm); }
+        if (scm && !scm.busy) { await scm.runBusy('Mesaj yazılır', () => generateMessage(scm)); }
     });
 
     reg('fullrepo.stage', async (...args) => {

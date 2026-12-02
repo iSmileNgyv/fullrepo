@@ -107,8 +107,8 @@ function NewTokenForm({ repo, branch, onCreated }: { repo: string; branch: strin
         }}
       >
         <div className="grid gap-3 md:grid-cols-2">
-          <Field label="Name" hint="For example the AI Hub task id.">
-            <input className={input} value={name} onChange={(e) => setName(e.target.value)} placeholder="aihub-task-123" />
+          <Field label="Name" hint="For example the external task id.">
+            <input className={input} value={name} onChange={(e) => setName(e.target.value)} placeholder="task-123" />
           </Field>
           <Field label="Expires after" hint={`Maximum ${MAX_MINUTES} minutes (7 days).`}>
             <div className="flex gap-2">
