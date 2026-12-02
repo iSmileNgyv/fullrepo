@@ -114,6 +114,74 @@ export interface BranchList {
   totalCount: number
 }
 
+export type PullStatus = 'OPEN' | 'CLOSED' | 'MERGED'
+
+export interface PullRequest {
+  id: number
+  title: string
+  description: string | null
+  status: PullStatus
+  sourceBranch: string
+  targetBranch: string
+  sourceHeadCommitId: string | null
+  targetHeadCommitId: string | null
+  mergeCommitId: string | null
+  createdBy: string
+  mergedBy: string | null
+  createdAt: string
+  updatedAt: string
+  closedAt: string | null
+  mergedAt: string | null
+}
+
+export interface PullRequestList {
+  pullRequests: PullRequest[]
+  totalCount: number
+}
+
+export interface MergeConflict {
+  filePath: string
+  baseBlob?: string | null
+  targetBlob?: string | null
+  sourceBlob?: string | null
+  conflictType?: 'MODIFIED_MODIFIED' | 'DELETED_MODIFIED' | 'MODIFIED_DELETED' | 'ADDED_ADDED'
+  description?: string
+}
+
+export interface MergeAnalysis {
+  canAutoMerge: boolean
+  canFastForward: boolean
+  mergeBase: string | null
+  commitsAhead: number
+  commitsBehind: number
+  conflicts: MergeConflict[]
+  filesChangedInSource: number
+  filesChangedInTarget: number
+  summary: string
+}
+
+export type MergeStrategy = 'no-ff' | 'fast-forward' | 'squash' | 'rebase'
+
+export interface PullCreate {
+  title: string
+  description?: string
+  sourceBranch: string
+  targetBranch?: string
+}
+
+export interface PullUpdate {
+  title?: string
+  description?: string
+  targetBranch?: string
+}
+
+export interface PullMerge {
+  message?: string
+  strategy?: MergeStrategy
+  autoResolve?: boolean
+  dryRun?: boolean
+}
+
 export interface FileDiff {
   oldPath: string | null
   newPath: string | null
@@ -669,6 +737,19 @@ export const api = {
     json<Blame>(`${repoBase(key)}/blame/${encodePath(path)}${qs({ ref })}`),
   branches: (key: string) => json<BranchList>(`${repoBase(key)}/branches`),
   releases: (key: string) => json<Release[]>(`${repoBase(key)}/releases`),
+
+  pulls: (key: string, status?: PullStatus) =>
+    json<PullRequestList>(`${repoBase(key)}/pull-requests${qs({ status })}`),
+  pull: (key: string, id: number) => json<PullRequest>(`${repoBase(key)}/pull-requests/${id}`),
+  createPull: (key: string, body: PullCreate) => post<PullRequest>(`${repoBase(key)}/pull-requests`, body),
+  updatePull: (key: string, id: number, body: PullUpdate) =>
+    put<PullRequest>(`${repoBase(key)}/pull-requests/${id}`, body),
+  closePull: (key: string, id: number) => post<PullRequest>(`${repoBase(key)}/pull-requests/${id}/close`, {}),
+  reopenPull: (key: string, id: number) => post<PullRequest>(`${repoBase(key)}/pull-requests/${id}/reopen`, {}),
+  mergePull: (key: string, id: number, body: PullMerge) =>
+    post<PullRequest>(`${repoBase(key)}/pull-requests/${id}/merge`, body),
+  pullAnalysis: (key: string, id: number) =>
+    json<MergeAnalysis>(`${repoBase(key)}/pull-requests/${id}/analysis`),
 
   updateRepository: (key: string, body: RepoUpdate) => put<RepositoryInfo>(`${repoBase(key)}`, body),
   deleteRepository: (key: string) => del(`${repoBase(key)}`),

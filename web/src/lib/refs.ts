@@ -53,3 +53,8 @@ export function commitUrl(repo: string, id: string): string {
 export function compareUrl(repo: string, base: string, head: string): string {
   return `${repoPath(repo)}/compare/${enc(base)}...${enc(head)}`
 }
+
+export function pullsUrl(repo: string, id?: number | 'new'): string {
+  const base = `${repoPath(repo)}/pulls`
+  return id === undefined ? base : `${base}/${id}`
+}
