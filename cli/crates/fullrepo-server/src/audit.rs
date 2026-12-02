@@ -91,7 +91,7 @@ async fn write(
         "INSERT INTO fullrepo_audit_events
          (occurred_at,repository_id,user_id,token_id,token_name,token_prefix,actor_kind,agent,action,target,outcome,reason,details)
          VALUES ($1,coalesce($2,(SELECT id FROM fullrepo_repositories WHERE repo_key=$3)),
-                 $4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+                 $4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
     )
     .bind(now()).bind(repo_id).bind(repo_key).bind(user.user_id).bind(user.token_id)
     .bind(user.token_name.as_deref().map(redact)).bind(&user.token_prefix)
