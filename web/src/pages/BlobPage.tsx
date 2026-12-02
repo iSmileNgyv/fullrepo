@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { FileText, History, Users } from 'lucide-react'
-import { api, rawUrl } from '../lib/api'
+import { FileText, History, Lock, Users } from 'lucide-react'
+import { api, pathAccess, rawUrl } from '../lib/api'
 import { baseName, formatBytes } from '../lib/format'
 import { blameUrl, commitsUrl } from '../lib/refs'
 import { CodeView } from '../components/CodeView'
@@ -26,6 +26,15 @@ export default function BlobPage() {
     queryFn: () => api.content(key, path, ref),
     enabled: ready && !!path,
   })
+
+  // Effective protected-path rules; a failure (older server) simply shows no lock.
+  const rules = useQuery({
+    queryKey: ['effective-paths', key],
+    queryFn: () => api.effectivePathRules(key),
+    retry: false,
+    staleTime: 60_000,
+  })
+  const locked = !!path && pathAccess(rules.data, path) === 'read'
 
   let body
   const bytes = file.data?.bytes
@@ -57,6 +66,12 @@ export default function BlobPage() {
           <span className="font-medium text-fg">{baseName(path)}</span>
           {lineCount !== null && <span>{lineCount} lines</span>}
           {bytes && <span>· {formatBytes(bytes.byteLength)}</span>}
+          {locked && (
+            <span className="flex items-center gap-1 text-warn" title="This path is protected by a path rule">
+              <Lock className="h-3.5 w-3.5" aria-hidden />
+              You can&apos;t change this file
+            </span>
+          )}
           <span className="flex-1" />
           <button type="button" className={btn} onClick={openRaw} disabled={!bytes}>
             Raw

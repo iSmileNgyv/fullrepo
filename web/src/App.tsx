@@ -12,6 +12,12 @@ import CommitPage from './pages/CommitPage'
 import ComparePage from './pages/ComparePage'
 import ReleasesPage from './pages/ReleasesPage'
 import Placeholder from './pages/Placeholder'
+import SettingsLayout from './pages/settings/SettingsLayout'
+import GeneralSettings from './pages/settings/GeneralSettings'
+import MembersSettings from './pages/settings/MembersSettings'
+import ProtectedPaths from './pages/settings/ProtectedPaths'
+import WebhooksSettings from './pages/settings/WebhooksSettings'
+import ReleasesSettings from './pages/settings/ReleasesSettings'
 import { BranchesPage, TagsPage } from './pages/RefLists'
 import { ThemeProvider } from './lib/theme'
 import { ApiError } from './lib/api'
@@ -54,10 +60,14 @@ export default function App() {
                   path="pulls/*"
                   element={<Placeholder title="Pull requests" note="Pull requests arrive in the next stage." />}
                 />
-                <Route
-                  path="settings/*"
-                  element={<Placeholder title="Settings" note="Repository settings arrive in a later stage." />}
-                />
+                <Route path="settings" element={<SettingsLayout />}>
+                  <Route index element={<GeneralSettings />} />
+                  <Route path="members" element={<MembersSettings />} />
+                  <Route path="protected-paths" element={<ProtectedPaths />} />
+                  <Route path="webhooks" element={<WebhooksSettings />} />
+                  <Route path="releases" element={<ReleasesSettings />} />
+                  <Route path="*" element={<NotFound />} />
+                </Route>
                 <Route path="*" element={<NotFound />} />
               </Route>
             </Route>
