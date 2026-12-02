@@ -1,0 +1,2 @@
+# Golden merge vectors are byte-exact (some contain CRLF on purpose).
+cli/crates/fullrepo-core/tests/merge_vectors/** -text
