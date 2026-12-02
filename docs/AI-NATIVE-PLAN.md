@@ -6,7 +6,7 @@
 > "Cari vəziyyət" bölməsini yenilə.
 >
 > Mənbə: Notion "Product Ideas — AI-native FullRepo" (8 konsept mockup) + müzakirə,
-> həmçinin docs müəllifinin tənqidi (2026-12-02). Status: **A və B tamamlandı (2026-12-02); növbəti C.**
+> həmçinin docs müəllifinin tənqidi (2026-12-02). Status: **A, B, C tamamlandı (2026-12-02); növbəti D.**
 
 ---
 
@@ -124,12 +124,12 @@ auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
 - [x] B4. Real qoşulma testi + quraşdırma sənədi (`docs/MCP.md`, web "Connect AI"). ChatGPT OAuth ilə prod-da test olundu (2026-12-02); claude.ai test olunmayıb (client `fullrepo-mcp-claude` hazırdır)
 
 ### C — Findings
-- [ ] C1. Sxem: repo, commit, fayl, sətirlər, kateqoriya, severity, fingerprint, status, səbəb, yaradan agent/token, təsdiqləyənlər
-- [ ] C2. API: yaratma (fingerprint dedup), status dəyişmə (səbəb məcburi, bloklayan üçün insan), siyahı/filtr; silmə yoxdur
-- [ ] C3. Push-da əlaqəli sətirlər dəyişibsə → `needs_recheck`
-- [ ] C4. Web UI: PR/merge səhifəsində findings paneli + repo üzrə siyahı
-- [ ] C5. MCP: `report_finding`, `list_findings`, `confirm_finding`, `update_finding_status`
-- [ ] C6. Agent dəqiqliyi statistikası
+- [x] C1. Sxem: repo, commit, fayl, sətirlər, kateqoriya, severity, fingerprint, status, səbəb, yaradan agent/token, təsdiqləyənlər
+- [x] C2. API: yaratma (fingerprint dedup), status dəyişmə (səbəb məcburi, bloklayan üçün insan), siyahı/filtr; silmə yoxdur
+- [x] C3. Push-da əlaqəli sətirlər dəyişibsə → `needs_recheck`
+- [x] C4. Web UI: repo üzrə Findings siyahısı + detal + fayl görünüşündə banner. PR paneli PR UI yazılanda (PR səhifəsi hələ placeholder-dir)
+- [x] C5. MCP: `report_finding`, `list_findings`, `confirm_finding`, `update_finding_status`
+- [x] C6. Agent dəqiqliyi statistikası
 
 ### D — Native Documentation + Project Context
 - [ ] D1. Sxem: səhifə iyerarxiyası, Markdown, versiya tarixçəsi
@@ -206,7 +206,17 @@ auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
   Real test: ChatGPT (Plugins → Add MCP server, OAuth, static client) — list_repositories, get_tree,
   list_commits, read_file prod audit-də `allowed`. claude.ai test olunmayıb.
   Qeyd: OAuth çağırışları audit-də `human` kimi yazılır (token şəxsi hesabındır).
-- Növbəti addım: **C1** (Findings sxemi).
+- 2026-12-02: OAuth ilə gələn MCP çağırışları `ai` kimi yazılır, agent = token-in `azp`-i
+  (məs. `fullrepo-mcp-chatgpt`).
+- 2026-12-02: **C bitdi.** Müqavilə: `docs/AI-NATIVE-C-CONTRACT.md`. Migrasiya `0007_findings`
+  (findings, reporters, events), `src/findings.rs`, re-check hook (push/commit/merge → `needs_recheck`,
+  `line_merge::line_changes` ilə sətir üst-üstə düşməsi), 5 MCP tool (ilk write tool-lar, `write_enabled`),
+  web Findings tab + detal + blob banner. Testlər: contract 201/201, workspace keçir.
+  Prod-a deploy olundu (backup `*-pre-findings.sql.gz`). Real test: ChatGPT `report_finding` →
+  finding #1, `ai`/`fullrepo-mcp-chatgpt`, web-də göründü.
+  Qalıb: PR paneli (PR UI yoxdur); "AI bloklayan finding-i bağlaya bilməz" prod-da canlı yoxlanmayıb
+  (testlərdə var).
+- Növbəti addım: **D1** (Native Docs sxemi).
 
 ## 9. İş qaydası
 
