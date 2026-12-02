@@ -43,6 +43,8 @@ pub struct Claims {
     pub events: Option<Value>,
     #[serde(default)]
     pub scope: Option<Value>,
+    #[serde(default)]
+    pub azp: Option<String>,
 }
 
 /// Who the token says the caller is.
