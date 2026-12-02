@@ -1,0 +1,168 @@
+import { useQuery } from '@tanstack/react-query'
+import { Link, useParams } from 'react-router-dom'
+import { FindingsTable } from '../components/findingParts'
+import { PullStatusBadge } from '../components/pullParts'
+import { useRepoCtx } from '../components/RepoLayout'
+import { TaskTokenStatusBadge } from '../components/taskParts'
+import { Badge, Box, btn, Empty, ErrorBox, Spinner } from '../components/ui'
+import { api, ApiError } from '../lib/api'
+import type { AuditEvent, TaskDetail, TaskToken } from '../lib/api'
+import { fullDate, timeAgo } from '../lib/format'
+import { compareUrl, docsUrl, isTaskRef, pullsUrl, repoPath, tasksUrl, treeUrl } from '../lib/refs'
+
+function TaskTokens({ repo, tokens }: { repo: string; tokens: TaskToken[] }) {
+  return (
+    <Box
+      title="Tokens"
+      right={tokens.length > 0 && <Link to={`${repoPath(repo)}/settings/task-tokens`}>Task token settings</Link>}
+    >
+      {tokens.length === 0 ? <Empty>No tokens are visible to you for this task.</Empty> : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm" aria-label="Task tokens">
+            <thead className="border-b border-line bg-subtle text-left text-xs text-muted">
+              <tr>
+                {['Name', 'Status', 'Expires', 'Writable paths'].map((heading) => (
+                  <th key={heading} scope="col" className="whitespace-nowrap px-3 py-1.5 font-medium">{heading}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {tokens.map((token) => (
+                <tr key={token.id} className="border-b border-line align-top last:border-b-0">
+                  <td className="min-w-28 wrap-anywhere px-3 py-2">
+                    {token.name}
+                    <div className="text-xs text-muted">{token.ownerEmail}</div>
+                  </td>
+                  <td className="px-3 py-2"><TaskTokenStatusBadge token={token} /></td>
+                  <td className="whitespace-nowrap px-3 py-2">
+                    <time dateTime={token.expiresAt}>{fullDate(token.expiresAt)}</time>
+                  </td>
+                  <td className="min-w-32 px-3 py-2">
+                    <ul className="wrap-anywhere font-mono text-xs">
+                      {token.writablePaths.map((path) => <li key={path}>{path}</li>)}
+                    </ul>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Box>
+  )
+}
+
+function BlockedAttempts({ events }: { events: AuditEvent[] }) {
+  return (
+    <Box title="Blocked attempts">
+      {events.length === 0 ? <Empty>No blocked attempts.</Empty> : (
+        <ul className="divide-y divide-line text-sm">
+          {events.map((event) => {
+            const paths = event.details?.paths
+            return (
+              <li key={event.id} className="space-y-1 wrap-anywhere p-3">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <code className="text-xs">{event.action}</code>
+                  <time className="text-xs text-muted" dateTime={event.occurredAt}>{fullDate(event.occurredAt)}</time>
+                </div>
+                {event.reason && <p>{event.reason}</p>}
+                {Array.isArray(paths) && (
+                  <ul className="font-mono text-xs text-muted">
+                    {paths.filter((path): path is string => typeof path === 'string').map((path, index) => (
+                      <li key={index}>{path}</li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </Box>
+  )
+}
+
+function TaskContent({ repo, task }: { repo: string; task: TaskDetail }) {
+  const { changes } = task
+  return (
+    <div className="space-y-4">
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="wrap-anywhere text-lg font-semibold">{task.taskRef}</h1>
+          <Link to={treeUrl(repo, task.branch)} className="wrap-anywhere font-mono text-sm">{task.branch}</Link>
+        </div>
+        <Link to={compareUrl(repo, task.defaultBranch, task.branch)} className={btn}>Compare changes</Link>
+      </header>
+      <TaskTokens repo={repo} tokens={task.tokens} />
+      <Box title="Changed files">
+        {changes.truncated && (
+          <p className="border-b border-line px-3 py-2 text-sm text-muted">Showing the first {changes.files.length} changed files.</p>
+        )}
+        {changes.files.length === 0 ? <Empty>No changed files.</Empty> : (
+          <ul className="divide-y divide-line text-sm">
+            {changes.files.map((file) => (
+              <li key={file.path} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
+                <Badge>{file.change}</Badge>
+                <code className="wrap-anywhere text-xs">{file.path}</code>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Box>
+      <BlockedAttempts events={task.blocked} />
+      <Box title="Findings">
+        {task.findings.length === 0 ? <Empty>No findings.</Empty> : <FindingsTable repo={repo} findings={task.findings} />}
+      </Box>
+      <Box title="Pull requests">
+        {task.pulls.length === 0 ? <Empty>No pull requests.</Empty> : (
+          <ul className="divide-y divide-line text-sm">
+            {task.pulls.map((pull) => (
+              <li key={pull.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 wrap-anywhere px-3 py-2">
+                <Link to={pullsUrl(repo, pull.id)} className="font-medium">#{pull.id} {pull.title}</Link>
+                <PullStatusBadge status={pull.status} />
+                <span className="text-xs text-muted">Into <code>{pull.targetBranch}</code></span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Box>
+      <Box title="Reports">
+        {task.reports.length === 0 ? <Empty>No reports.</Empty> : (
+          <ul className="divide-y divide-line text-sm">
+            {task.reports.map((report) => (
+              <li key={report.pageId} className="flex flex-wrap items-center gap-x-3 gap-y-1 wrap-anywhere px-3 py-2">
+                <Link to={docsUrl(repo, report.pageId)} className="font-medium">{report.title}</Link>
+                <Badge>Version {report.version}</Badge>
+                <time className="text-xs text-muted" dateTime={report.updatedAt} title={fullDate(report.updatedAt)}>
+                  {timeAgo(report.updatedAt)}
+                </time>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Box>
+    </div>
+  )
+}
+
+export default function TaskPage() {
+  const { key: repo } = useRepoCtx()
+  const { taskRef = '' } = useParams()
+  const validRef = isTaskRef(taskRef)
+  const task = useQuery({
+    queryKey: ['tasks', repo, 'detail', taskRef],
+    queryFn: () => api.task(repo, taskRef),
+    enabled: validRef,
+  })
+
+  return (
+    <div className="space-y-3">
+      <Link to={tasksUrl(repo)} className="text-sm">← Tasks</Link>
+      {!validRef || (task.error instanceof ApiError && task.error.status === 404) ? (
+        <Box><Empty>Task not found.</Empty></Box>
+      ) : task.isPending ? <Spinner /> : task.isError ? (
+        <ErrorBox error={task.error} />
+      ) : <TaskContent repo={repo} task={task.data} />}
+    </div>
+  )
+}

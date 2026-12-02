@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom'
 import type { Finding, FindingActor, FindingCategory, FindingSeverity, FindingStatus } from '../lib/api'
-import { blobUrl } from '../lib/refs'
+import { fullDate, timeAgo } from '../lib/format'
+import { blobUrl, findingsUrl } from '../lib/refs'
 import { Badge } from './ui'
 
 export const findingStatuses = {
@@ -59,5 +60,38 @@ export function FindingLocation({ repo, finding }: { repo: string; finding: Find
     <Link to={lineStart === null ? blob : `${blob}#L${lineStart}`} className="break-all font-mono text-xs">
       {path}{lines}
     </Link>
+  )
+}
+
+export function FindingsTable({ repo, findings }: { repo: string; findings: Finding[] }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-sm" aria-label="Findings">
+        <thead className="border-b border-line bg-subtle text-left text-xs text-muted">
+          <tr>
+            {['Severity', 'Title', 'File', 'Status', 'Reporters', 'Creator', 'Age'].map((heading) => (
+              <th key={heading} scope="col" className="whitespace-nowrap px-3 py-1.5 font-medium">{heading}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {findings.map((finding) => (
+            <tr key={finding.id} className="border-b border-line align-top last:border-b-0">
+              <td className="px-3 py-2"><FindingSeverityBadge severity={finding.severity} /></td>
+              <td className="min-w-36 max-w-80 wrap-anywhere px-3 py-2">
+                <Link to={findingsUrl(repo, finding.id)} className="font-medium">{finding.title}</Link>
+              </td>
+              <td className="min-w-32 max-w-64 px-3 py-2"><FindingLocation repo={repo} finding={finding} /></td>
+              <td className="whitespace-nowrap px-3 py-2"><FindingStatusBadge status={finding.status} /></td>
+              <td className="px-3 py-2">{finding.reporterCount}</td>
+              <td className="max-w-52 wrap-anywhere px-3 py-2"><FindingActorLabel actor={finding.createdBy} /></td>
+              <td className="whitespace-nowrap px-3 py-2">
+                <time dateTime={finding.createdAt} title={fullDate(finding.createdAt)}>{timeAgo(finding.createdAt)}</time>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   )
 }

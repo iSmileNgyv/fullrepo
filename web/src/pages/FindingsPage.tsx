@@ -1,17 +1,14 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
 import {
-  FindingActorLabel, FindingLocation, FindingSeverityBadge, FindingStatusBadge,
+  FindingsTable,
   findingCategories, findingSeverities, findingStatuses,
 } from '../components/findingParts'
 import { useRepoCtx } from '../components/RepoLayout'
 import { Box, btn, btnPrimary, Empty, ErrorBox, input, Spinner } from '../components/ui'
 import { api } from '../lib/api'
 import type { FindingsQuery } from '../lib/api'
-import { fullDate, timeAgo } from '../lib/format'
 import { useFindings } from '../lib/queries'
-import { findingsUrl } from '../lib/refs'
 
 function FilterChoices({ name, label, options }: { name: string; label: string; options: Record<string, string> }) {
   return (
@@ -139,34 +136,7 @@ export default function FindingsPage() {
           <Empty>No findings match these filters.</Empty>
         ) : (
           <>
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm" aria-label="Findings">
-                <thead className="border-b border-line bg-subtle text-left text-xs text-muted">
-                  <tr>
-                    {['Severity', 'Title', 'File', 'Status', 'Reporters', 'Creator', 'Age'].map((heading) => (
-                      <th key={heading} scope="col" className="whitespace-nowrap px-3 py-1.5 font-medium">{heading}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {findings.map((finding) => (
-                    <tr key={finding.id} className="border-b border-line align-top last:border-b-0">
-                      <td className="px-3 py-2"><FindingSeverityBadge severity={finding.severity} /></td>
-                      <td className="min-w-36 max-w-80 wrap-anywhere px-3 py-2">
-                        <Link to={findingsUrl(repo, finding.id)} className="font-medium">{finding.title}</Link>
-                      </td>
-                      <td className="min-w-32 max-w-64 px-3 py-2"><FindingLocation repo={repo} finding={finding} /></td>
-                      <td className="whitespace-nowrap px-3 py-2"><FindingStatusBadge status={finding.status} /></td>
-                      <td className="px-3 py-2">{finding.reporterCount}</td>
-                      <td className="max-w-52 wrap-anywhere px-3 py-2"><FindingActorLabel actor={finding.createdBy} /></td>
-                      <td className="whitespace-nowrap px-3 py-2">
-                        <time dateTime={finding.createdAt} title={fullDate(finding.createdAt)}>{timeAgo(finding.createdAt)}</time>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <FindingsTable repo={repo} findings={findings} />
             {list.isError && <ErrorBox error={list.error} />}
             {list.hasNextPage && (
               <div className="border-t border-line p-3 text-center">

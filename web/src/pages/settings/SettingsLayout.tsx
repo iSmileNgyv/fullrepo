@@ -9,19 +9,13 @@ export default function SettingsLayout() {
   const base = `${repoPath(ctx.key)}/settings`
   const { pathname } = useLocation()
   const canManage = ctx.perms?.permissions.canManageRepo ?? true
-  const canPush = ctx.perms?.permissions.canPush ?? true
   const onTokens = pathname.replace(/\/$/, '') === `${base}/task-tokens`
-  if (ctx.perms && !canManage && !(canPush && onTokens)) {
+  if (ctx.perms && !canManage && !onTokens) {
     return (
       <Box>
         <Empty>
-          You need the manage permission to change repository settings.
-          {canPush && (
-            <>
-              {' '}
-              <NavLink to={`${base}/task-tokens`}>Task tokens</NavLink> are available with push access.
-            </>
-          )}
+          You need the manage permission to change repository settings.{' '}
+          <NavLink to={`${base}/task-tokens`}>View your task tokens</NavLink>
         </Empty>
       </Box>
     )

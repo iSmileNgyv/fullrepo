@@ -35,6 +35,13 @@ export function findingsUrl(repo: string, id?: number): string {
   return id === undefined ? base : `${base}/${id}`
 }
 
+export const isTaskRef = (value: string) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(value)
+
+export function tasksUrl(repo: string, taskRef?: string): string {
+  const base = `${repoPath(repo)}/tasks`
+  return taskRef === undefined ? base : `${base}/${encodeURIComponent(taskRef)}`
+}
+
 export function treeUrl(repo: string, ref: string, path = ''): string {
   return `${repoPath(repo)}/tree/${enc(ref)}${path ? '/' + enc(path) : ''}`
 }
