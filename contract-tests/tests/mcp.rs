@@ -28,7 +28,7 @@ fn text(result: &Value) -> &str {
 fn data(result: Value) -> Value {
     assert_eq!(result["isError"], false, "{result}");
     let value = result["structuredContent"].clone();
-    assert_eq!(text(&result), value.to_string());
+    assert_eq!(serde_json::from_str::<Value>(text(&result)).unwrap(), value);
     value
 }
 

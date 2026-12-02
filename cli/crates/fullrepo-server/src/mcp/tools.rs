@@ -52,7 +52,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 9]> = LazyLock::new(|| {
     let string = json!({"type":"string"});
     let segment = json!({"type":"string","minLength":1});
     let array = json!({"type":"array","items":{"type":"object"}});
-    let nullable_string = json!({"type":["string","null"]});
+    let nullable_string = json!({"anyOf":[{"type":"string"},{"type":"null"}]});
     let integer = json!({"type":"integer"});
     let page_size = json!({"type":"integer","minimum":1,"maximum":100,"default":30});
     [
@@ -154,7 +154,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 9]> = LazyLock::new(|| {
             (
                 &["pullRequests", "totalCount", "nextOffset"],
                 json!({
-                    "pullRequests":array,"totalCount":integer,"nextOffset":{"type":["integer","null"]}
+                    "pullRequests":array,"totalCount":integer,"nextOffset":{"anyOf":[{"type":"integer"},{"type":"null"}]}
                 }),
             ),
         ),
