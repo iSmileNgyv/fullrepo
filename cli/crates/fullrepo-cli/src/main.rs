@@ -174,6 +174,13 @@ enum Cmd {
         #[arg(short, long)]
         quiet: bool,
     },
+    /// Show cached path access for this repository
+    Access {
+        /// Repository-relative file or directory
+        path: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     // ---- network commands (see remote.rs) ----
     /// Sign in to a FullRepo server through the browser (SSO device login)
     Login(remote::LoginArgs),
@@ -735,6 +742,31 @@ fn run_cmd(cmd: Cmd, out: &mut impl Write) -> anyhow::Result<i32> {
             }
             if r.has_errors() {
                 return Ok(1);
+            }
+        }
+        Cmd::Access { path, json } => {
+            use fullrepo_core::path_access::{validate_pattern, EffectiveAccess, PathAccess};
+            let repo = open_repo()?;
+            let policy = EffectiveAccess::load(&repo)?;
+            let label = |access| match access {
+                PathAccess::Read => "read",
+                PathAccess::Write => "write",
+            };
+            if let Some(path) = path {
+                validate_pattern(&path)?;
+                let access = policy.access(&path);
+                if json {
+                    writeln!(out, "{}", serde_json::json!({"path":path,"access":access}))?;
+                } else {
+                    writeln!(out, "{path}\t{}", label(access))?;
+                }
+            } else if json {
+                writeln!(out, "{}", serde_json::to_string(&policy)?)?;
+            } else {
+                writeln!(out, "Default: {}", label(policy.default))?;
+                for rule in policy.rules {
+                    writeln!(out, "{}\t{}", rule.path, label(rule.access))?;
+                }
             }
         }
         Cmd::Login(a) => return remote::login_cmd(out, &a),

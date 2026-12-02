@@ -49,6 +49,7 @@ Exit codes: `0` success, `1` operation failed (incl. merge conflicts, rejected p
   refs/heads/<branch>     branch tips, one line: commit id, or empty file = unborn branch
   refs/remotes/origin/<branch>   remote-tracking tips (written by fetch/pull/push)
   remote.json             remote config (§2.8)
+  access.json             cached path access (§6.5)
   logs/…                  reflog (§2.7)
   MERGE_STATE             JSON, present only during a conflicted merge (§5.4)
   index.lock              exclusive lock while a mutating command runs (§2.6)
@@ -57,7 +58,7 @@ Exit codes: `0` success, `1` operation failed (incl. merge conflicts, rejected p
 ### 2.1 Repository discovery
 Starting at the current directory, walk up parents until a directory containing a `.fullrepo`
 **directory** is found. That directory is the work-tree root. Commands accept paths relative
-to the **current directory**; they are converted to repo-relative paths internally.
+to the **current directory**; they are converted to repo-relative paths internally. `fr access` uses repository-relative patterns.
 Not found → exit 128 `fatal: not a fullrepo repository (or any parent): .fullrepo`.
 
 ### 2.2 Blobs
@@ -196,6 +197,7 @@ versions; existing ones are never renamed or removed. Ignore rules (§2.9) are a
 
 | Command | Output |
 |---|---|
+| `access [path] --json` | cached path rules or the access for one path (§6.5) |
 | `status --json` | `{root, branch, head, upstream, merge, staged[], unstaged[], untracked[]}` |
 | `log --json [-n N] [--rev R \| --all] [--stat] [<path>]` | array of commits, newest first |
 | `branch --json [-r]` | `{current, head, branches[]}` (local + remote-tracking; `-r`: remote only) |
@@ -348,7 +350,9 @@ or trailing bytes ⇒ reject the whole pack, store nothing from a bad object). R
    Otherwise **422** with `{"error":"missing_objects"|"missing_parents"|"invalid_path",…}`.
 4. `newHead` must be in the batch or already on the server, and (if `expectedHead` ≠ null)
    `expectedHead` must be an ancestor of `newHead` → else 409 non_fast_forward.
-5. Insert commits (idempotent by id, storing `mergeParent`), update head.
+5. Evaluate the caller's path rules under the repository lock (§6.5). On denial return
+   **403** `{"error":"path_forbidden","message":"…","paths":["…"]}`.
+6. Insert commits (idempotent by id, storing `mergeParent`), update head.
 
 Deleting a remote branch is out of scope for the sync protocol.
 
@@ -392,6 +396,34 @@ server argument both commands use the base URL of the repository's remote. Token
 userUid) in `~/.fullrepo/credentials.json` (0600). If the keychain is unavailable, fall back
 to storing the token in that file (0600) and print a warning once. `FULLREPO_TOKEN` +
 `FULLREPO_EMAIL` env vars override (CI use: create a PAT in the web UI or via `fr login` once). Tokens never printed or logged.
+
+---
+
+### 6.5 Protected paths and local access cache
+
+The repository owner or a caller with manage permission can list, create, and delete path rules
+under `/api/repositories/{repoKey}/path-rules`. See `contract-tests/API.md` §4.2.1 for the wire shapes
+and matching rules. Path rules control writes. They apply to owners and can only narrow repository
+push access. A token's rules can further narrow the user's effective path access.
+
+The server loads its own rule rows inside the repository write transaction. Every new commit in a
+push is checked against its first parent (against an empty tree for a root commit). A push that
+advances an existing branch also checks the change from its old head to its new head. Web commits,
+branch merges, and PR merges enforce the caller's policy on changes to the target. Rebase checks
+each replayed commit. A move checks the deletion and addition independently.
+
+Clone, fetch, and pull (including release variants) request `GET /path-rules/effective` with the
+same credentials as sync. The result is written atomically to untracked `.fullrepo/access.json`:
+
+```json
+{"default":"write","rules":[{"path":"infra/","access":"read"}]}
+```
+
+A 404 from an older server drops any cached policy. Other refresh errors warn and retain the last
+cache. A missing cache defaults to `write` with an empty rule list. `fr commit` checks staged
+additions, modifications and deletions against the cache before writing a commit. An edit to the
+cache affects the local check only. `fr access --json` reports the cached policy, and
+`fr access <repo-relative-path> --json` returns `{"path":"…","access":"read|write"}`.
 
 ---
 

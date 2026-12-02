@@ -10,6 +10,7 @@ use anyhow::{bail, Context};
 use clap::Args;
 use fullrepo_core::merge;
 use fullrepo_core::ops::{self, ResetMode};
+use fullrepo_core::path_access::EffectiveAccess;
 use fullrepo_core::{RepoLock, Repository};
 use fullrepo_remote::credentials::{normalize_server_url, TokenStorage};
 use fullrepo_remote::device_login::{device_login, logout, DeviceCode};
@@ -158,6 +159,22 @@ fn explain(e: RemoteError) -> anyhow::Error {
     }
 }
 
+fn refresh_access(repo: &Repository, client: &RemoteClient) {
+    let result = client
+        .effective_access()
+        .map_err(anyhow::Error::from)
+        .and_then(|access| {
+            match access {
+                Some(access) => access.save(repo)?,
+                None => EffectiveAccess::clear(repo)?,
+            }
+            Ok(())
+        });
+    if let Err(error) = result {
+        eprintln!("warning: could not refresh .fullrepo/access.json: {error}");
+    }
+}
+
 fn print_fetch(out: &mut impl Write, r: &FetchReport) -> anyhow::Result<()> {
     for u in &r.updated {
         match &u.old {
@@ -280,8 +297,13 @@ pub fn remote_config_cmd(out: &mut impl Write, a: &RemoteConfigArgs) -> anyhow::
     let _lock = repo.lock()?;
     let mut cfg =
         RemoteConfig::load(repo.vcs_dir()).unwrap_or_else(|_| RemoteConfig::new("x", "x"));
-    cfg.base_url = a.url.trim().trim_end_matches('/').to_string();
-    cfg.repo_key = a.repo.trim().to_string();
+    let base_url = a.url.trim().trim_end_matches('/').to_string();
+    let repo_key = a.repo.trim().to_string();
+    if cfg.base_url != base_url || cfg.repo_key != repo_key {
+        EffectiveAccess::clear(&repo)?;
+    }
+    cfg.base_url = base_url;
+    cfg.repo_key = repo_key;
     cfg.save(repo.vcs_dir())?;
     writeln!(out, "Remote configuration saved to .fullrepo/remote.json")?;
     writeln!(out, "  baseUrl : {}", cfg.base_url)?;
@@ -384,6 +406,7 @@ pub fn clone_cmd(out: &mut impl Write, a: &CloneArgs) -> anyhow::Result<i32> {
     } else {
         eprintln!("warning: you appear to have cloned an empty repository.");
     }
+    refresh_access(&local.repo, &client);
     let root = local.repo.root().to_path_buf();
     drop(local); // releases .fullrepo/index.lock
     guard.keep();
@@ -397,6 +420,7 @@ pub fn fetch_cmd(out: &mut impl Write) -> anyhow::Result<i32> {
     let lock = repo.lock()?;
     let pp = progress_printer();
     let r = fetch(&client, &CoreRepo::new(&repo, &lock), Some(&pp)).map_err(explain)?;
+    refresh_access(&repo, &client);
     print_fetch(out, &r)?;
     if r.updated.is_empty() {
         writeln!(out, "Already up to date.")?;
@@ -409,10 +433,13 @@ pub fn pull_cmd(out: &mut impl Write, a: &PullArgs) -> anyhow::Result<i32> {
     let (_, client) = client_for(&repo)?;
     let lock = repo.lock()?;
     if let Some(v) = &a.release {
-        return checkout_release(out, &repo, &lock, &client, v);
+        let result = checkout_release(out, &repo, &lock, &client, v)?;
+        refresh_access(&repo, &client);
+        return Ok(result);
     }
     let pp = progress_printer();
     let r = fetch(&client, &CoreRepo::new(&repo, &lock), Some(&pp)).map_err(explain)?;
+    refresh_access(&repo, &client);
     print_fetch(out, &r)?;
     let current = repo.current_branch()?;
     let branch = match (&a.branch, &current) {
