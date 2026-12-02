@@ -28,7 +28,7 @@ async fn web_ui_is_served_with_spa_fallback() {
         for path in ["/api/nope", "/auth/nope", "/healthz/x"] {
             let r = http.req("GET", path).send();
             assert_eq!(r.status, 404, "{path}");
-            assert_eq!(r.json()["errorCode"], "NOT_FOUND", "{path}");
+            assert_eq!(r.json()["errorCode"], "not_found", "{path}");
         }
         assert_eq!(http.req("GET", "/healthz").send().expect(200).text(), "ok");
         // Only GET/HEAD fall back.
@@ -46,7 +46,7 @@ async fn unknown_routes_are_404_without_web_dir() {
     run(|http| {
         let r = http.req("GET", "/login").send();
         assert_eq!(r.status, 404);
-        assert_eq!(r.json()["errorCode"], "NOT_FOUND");
+        assert_eq!(r.json()["errorCode"], "not_found");
     })
     .await;
 }

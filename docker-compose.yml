@@ -27,8 +27,8 @@ services:
 
   server:
     build:
-      context: cli
-      dockerfile: ../deploy/Dockerfile.server
+      context: .
+      dockerfile: deploy/Dockerfile.server
     image: fullrepo-rs:latest
     container_name: fullrepo-server
     restart: unless-stopped

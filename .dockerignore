@@ -1,0 +1,5 @@
+.git
+.claude
+**/target
+**/node_modules
+web/dist

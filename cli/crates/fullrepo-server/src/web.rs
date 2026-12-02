@@ -24,7 +24,7 @@ pub async fn fallback(State(state): State<AppState>, request: Request) -> Respon
         {
             dir
         }
-        _ => return ApiError::new(404, "NOT_FOUND", "Route not found").into_response(),
+        _ => return ApiError::new(404, "not_found", "Route not found").into_response(),
     };
     let files = ServeDir::new(dir).fallback(ServeFile::new(dir.join("index.html")));
     match files.oneshot(request).await {
