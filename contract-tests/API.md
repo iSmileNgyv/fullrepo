@@ -468,6 +468,7 @@ for configuration and output schemas.
 Each `tools/call` records one `mcp.call` audit event for any actor. The target is the tool name and
 details contain only `tool` and any applicable `ref`, `path`, or `id`. Internal reads do not add
 `repo.read` events.
+OAuth JWT calls to `/mcp` record `actorKind: ai` and `agent` from `azp` (trimmed to 100 characters, `oauth` if absent or unusable). REST JWT actions retain `actorKind: human` and `agent: null`.
 
 ## 5. Response shapes
 

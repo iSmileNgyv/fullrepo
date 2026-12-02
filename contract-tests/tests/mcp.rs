@@ -202,7 +202,8 @@ fn tools_read_a_repository_and_audit_each_call() {
     let calls: Vec<_> = rows.iter().filter(|event| event["action"] == "mcp.call").collect();
     assert_eq!(calls.len(), 11);
     assert_eq!(calls[0]["target"], "list_branches");
-    assert_eq!(calls[0]["actorKind"], "human");
+    assert_eq!(calls[0]["actorKind"], "ai");
+    assert_eq!(calls[0]["agent"], "oauth");
     assert_eq!(calls[0]["outcome"], "blocked");
     assert_eq!(calls[0]["reason"], "permission_denied");
     assert_eq!(calls[1]["outcome"], "failed");
@@ -216,6 +217,32 @@ fn tools_read_a_repository_and_audit_each_call() {
     assert_eq!(calls[7]["details"], json!({"tool":"get_commit","ref":"feature/mcp"}));
     assert_eq!(calls[9]["details"], json!({"tool":"read_file","ref":"feature/mcp","path":path}));
     assert!(!log.to_string().contains("private MCP file body"));
+}
+
+#[test]
+fn oauth_mcp_calls_are_audited_as_ai_and_rest_actions_as_human() {
+    let repo = new_repo();
+    let user = &repo.owner;
+    let client = "fullrepo-mcp-chatgpt";
+    let token = |audience: &str| {
+        Auth::Bearer(mint_with(&user.uid, &user.email, |claims| {
+            claims["aud"] = json!([audience]);
+            claims["scope"] = json!(mcp_scope());
+            claims["azp"] = json!(client);
+        }))
+    };
+    data(call(&token(&mcp_audience()), "list_branches", json!({"repo":repo.key})));
+    repo.post("/branches", &json!({"branchName":"rest-oauth"})).auth(&token(AUDIENCE)).send().expect(201);
+
+    for (action, kind, agent) in [("mcp.call", "ai", json!(client)), ("branch.create", "human", Value::Null)] {
+        let audit = repo.get("/audit").query("action", action).send().ok();
+        let events = audit["events"].as_array().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["action"], action);
+        assert_eq!(events[0]["actorKind"], kind);
+        assert_eq!(events[0]["agent"], agent);
+        assert_eq!(events[0]["userEmail"], user.email);
+    }
 }
 
 #[test]

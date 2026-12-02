@@ -80,6 +80,7 @@ Ayarlar config faylında `fullrepo.mcp` altındadır, mühit dəyişənləri il�
 Hər `tools/call` üçün bir `mcp.call` sətri yazılır (hər aktor üçün). Nəticə: `allowed`, `blocked` (qadağa və ya
 rate limit) və ya `failed` (timeout daxil). Detallar yalnız `tool`, `ref`, `path`, `id`; fayl məzmunu, patch və
 tokenlər heç vaxt yazılmır. `initialize`, `ping`, `tools/list` auditə düşmür.
+`/mcp` üçün OAuth JWT çağırışları `actorKind: ai` ilə yazılır. `agent` üçün `azp` dəyərinin kənar boşluqları silinir və dəyər 100 simvola qədər qısaldılır, yararlı `azp` olmadıqda `oauth` yazılır. REST JWT aktoru `human` olaraq qalır.
 
 ## AI token yaratmaq
 

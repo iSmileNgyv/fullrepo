@@ -227,6 +227,54 @@ async fn oauth_scope_audience_and_repository_permissions() {
 }
 
 #[tokio::test]
+async fn oauth_mcp_calls_are_audited_as_ai_and_rest_actions_as_human() {
+    let server = Server::start().await;
+    let audience = server.state.config.fullrepo.mcp.audience.clone();
+    let http = Http::new(&server);
+    let result = tokio::task::spawn_blocking(move || {
+        let repo = http.new_repo();
+        let mut spec = Spec::new(&repo.owner.uid, &repo.owner.email);
+        spec.scope = Some("mcp:tools".into());
+        let agent = "ə".repeat(100);
+        spec.azp = Some(format!(" {agent}extra "));
+        let rest = Auth::Bearer(mint(&http.issuer, &spec));
+        repo.post("/branches", &json!({"branchName":"rest-oauth"}))
+            .auth(&rest)
+            .send()
+            .expect(201);
+
+        spec.aud = vec![audience];
+        let mcp = Auth::Bearer(mint(&http.issuer, &spec));
+        let result = http
+            .req("POST", "/mcp")
+            .auth(&mcp)
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"list_branches","arguments":{"repo":repo.key}}}))
+            .send()
+            .ok();
+        assert_eq!(result["result"]["isError"], false);
+
+        let audit = repo.get("/audit").send().ok();
+        let events = audit["events"].as_array().unwrap();
+        let mcp_event = events
+            .iter()
+            .find(|event| event["action"] == "mcp.call")
+            .unwrap();
+        assert_eq!(mcp_event["actorKind"], "ai");
+        assert_eq!(mcp_event["agent"], agent);
+        let rest_event = events
+            .iter()
+            .find(|event| event["action"] == "branch.create")
+            .unwrap();
+        assert_eq!(rest_event["actorKind"], "human");
+        assert!(rest_event["agent"].is_null());
+    })
+    .await;
+    server.close().await;
+    result.unwrap();
+}
+
+#[tokio::test]
 async fn concurrent_calls_share_one_rate_limit() {
     const LIMIT: u32 = 5;
     const CALLS: usize = 20;

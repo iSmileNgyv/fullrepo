@@ -64,6 +64,7 @@ Results (`tools/call`):
   `outcome` = `allowed` | `blocked` (sub-request 403) | `failed` (other error), `reason` = API error code,
   `details = {"tool", "ref"?, "path"?, "id"?}` — never file contents, patches or other arguments.
 - `initialize`, `ping`, `tools/list` are not audited.
+- OAuth JWT calls to `/mcp` are audited as `actorKind: ai` with `agent` from `azp` (trimmed to 100 characters, `oauth` if absent or unusable). REST JWT actors remain `human`.
 
 ## B4. Connecting real clients
 

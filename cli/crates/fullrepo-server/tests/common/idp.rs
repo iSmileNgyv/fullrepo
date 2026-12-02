@@ -38,6 +38,7 @@ pub struct Spec {
     pub name: Option<String>,
     pub aud: Vec<String>,
     pub scope: Option<String>,
+    pub azp: Option<String>,
     pub issuer: Option<String>,
     pub exp_in: i64,
     pub nbf_in: Option<i64>,
@@ -57,6 +58,7 @@ impl Spec {
             name: Some("Test User".into()),
             aud: vec![AUDIENCE.into()],
             scope: None,
+            azp: None,
             issuer: None,
             exp_in: 3600,
             nbf_in: None,
@@ -86,6 +88,9 @@ pub fn mint(issuer: &str, spec: &Spec) -> String {
     }
     if let Some(scope) = &spec.scope {
         claims["scope"] = json!(scope);
+    }
+    if let Some(azp) = &spec.azp {
+        claims["azp"] = json!(azp);
     }
     if let Some(name) = &spec.name {
         claims["name"] = json!(name);

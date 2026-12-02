@@ -173,6 +173,16 @@ pub async fn authenticate(
                     "MCP scope is required",
                 ));
             }
+            let agent = claims
+                .azp
+                .as_deref()
+                .map(str::trim)
+                .filter(|azp| !azp.is_empty() && !azp.chars().any(char::is_control))
+                .unwrap_or("oauth");
+            let mut user = provision(state, &identity, Via::Bearer).await?;
+            user.actor_kind = ActorKind::Ai;
+            user.agent = Some(agent.chars().take(100).collect());
+            return Ok(user);
         }
         return provision(state, &identity, Via::Bearer).await;
     }
