@@ -9,6 +9,7 @@ use crate::{
     browse::{branch_name, ensure_writable, load_commit, path_name, save_blob},
     commits::{self, Snapshot},
     error::{ApiError, Input, Result},
+    path_rules::PathPolicy,
     repositories::{authorized, check_key, lock, Access},
     AppState,
 };
@@ -175,16 +176,17 @@ async fn create(
         None => Default::default(),
     };
     let mut report = Vec::with_capacity(changes.len());
-    let mut effective = false;
+    let mut changed = Vec::new();
+    let mut blobs = Vec::new();
     for (path, op) in changes {
         match op {
             Op::Upsert(content) => {
                 let id = ObjectId::hash_bytes(&content);
                 let hash = id.to_hex();
                 if files.get(&path).and_then(Option::as_deref) != Some(hash.as_str()) {
-                    effective = true;
+                    changed.push(path.clone());
                 }
-                save_blob(&state, &mut tx, &repo, &id, content).await?;
+                blobs.push((id, content));
                 files.insert(path.clone(), Some(hash.clone()));
                 report.push(json!({"path":path,"action":"upsert","blobHash":hash}));
             }
@@ -194,13 +196,19 @@ async fn create(
                         "Cannot delete a file that does not exist: {path}"
                     )));
                 }
-                effective = true;
+                changed.push(path.clone());
                 report.push(json!({"path":path,"action":"delete","blobHash":null}));
             }
         }
     }
-    if !effective {
+    if changed.is_empty() {
         return Err(ApiError::bad("Commit would not change any file"));
+    }
+    PathPolicy::load(&mut tx, &repo, &user)
+        .await?
+        .check(changed.iter().map(String::as_str))?;
+    for (id, content) in blobs {
+        save_blob(&state, &mut tx, &repo, &id, content).await?;
     }
     let commit = Snapshot {
         id: uuid::Uuid::new_v4().simple().to_string(),

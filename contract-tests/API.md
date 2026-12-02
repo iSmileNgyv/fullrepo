@@ -91,6 +91,7 @@ Some errors add fields (listed below). Clients branch on the status and `error`;
 | 400 | `invalid_branch` | - | sync push: branch violates the name rules |
 | 401 | `unauthorized` | - | missing/invalid credentials |
 | 401 | `invalid_credentials` | - | login, refresh, and register of an existing email; message `Invalid email or password` |
+| 403 | `path_forbidden` | `paths:[…]` | a push, web commit, branch merge, or PR merge changes a read-only path |
 | 403 | `permission_denied` | - | missing permission; default-branch protection in release mode |
 | 403 | `cors_rejected` | - | request from an origin not in the CORS list |
 | 404 | `not_found` | - | unknown route, unknown blob |
@@ -159,6 +160,32 @@ operations (`repo.read`, `repo.pull`, `repo.push`, `repo.branch.create`, `repo.b
 | `PUT /{repoKey}/permissions` | manage | `{userEmail? \| userUid?, 10 flags}` | 200 RepoPermission |
 | `DELETE /{repoKey}/permissions?userEmail=&userUid=` | manage | - | 204, idempotent |
 
+### 4.2.1 Protected paths
+
+| Method & path | Perm | Request | Success |
+|---|---|---|---|
+| `GET /{repoKey}/path-rules` | manage | - | 200 `{"rules":[PathRule…]}`, ordered by id |
+| `POST /{repoKey}/path-rules` | manage | `{path, access, userUid? \| email?, tokenId?}` | 201 PathRule |
+| `DELETE /{repoKey}/path-rules/{id}` | manage | - | 204, idempotent and scoped to the repository |
+| `GET /{repoKey}/path-rules/effective` | read | - | 200 EffectivePathAccess for the caller and their token |
+
+Paths are case-sensitive. `/` matches every file, `dir/` matches descendants of that directory, and `file.ext`
+matches one exact path. Apart from the root and the optional trailing slash, patterns use the repo-relative file
+path rules and are limited to 1024 characters. A rule can apply to all members, a known user (`userUid` or a
+verified `email`), or a token. If a user and token are supplied together, the token must belong to that user.
+The longest applicable pattern wins within each layer. On the same pattern a user-specific rule takes precedence
+over an all-member rule, then the newest rule wins within the same scope. The token layer is evaluated separately
+and can only restrict the member layer. The effective result is flattened to the same longest-match format.
+If the user or their token lacks `canPush`, the effective default is `read` and the rules list is empty. With `canPush` it defaults to
+`write`. Owners and platform admins are subject to path rules. Read endpoints keep their existing permissions.
+
+Writes compare paths including additions, modifications and deletions. A move checks both its old and new paths.
+Sync pushes check each new commit against its first parent (or the empty tree for a root commit), and an existing
+branch's head transition against its previous snapshot. Web commits and merges check the resulting target paths
+using the caller's policy. A replaying rebase checks each newly produced commit. A denial returns
+`403 path_forbidden` with sorted unique paths in the top-level `paths` array and the first paths in the message.
+The branch heads and PR status stay unchanged on denial.
+
 ### 4.3 Browsing (perm `read`)
 
 | Method & path | Success |
@@ -202,7 +229,7 @@ ancestors first. With `limit` the first `limit` commits are returned with `trunc
 
 **Push**: `expectedHead` null means the branch must not exist; `newHead == expectedHead` is a no-op; commits already
 stored are skipped. Check order: 400 branch/ids -> 403 protection -> 409 stale head -> 422 invalid_commit/invalid_path ->
-422 missing_objects -> 422 missing_parents -> 409 newHead unknown or not a descendant. Nothing is stored on error.
+422 missing_objects -> 422 missing_parents -> 409 newHead unknown or not a descendant -> 403 path rules. No commits or refs are written on error.
 
 ### 4.5 Branches and server-side commits - `/api/repositories/{repoKey}`
 
@@ -271,6 +298,8 @@ TokenPermission     {repoKey, <10 flags>}
 Permissions         {<10 flags>}
 RepoPermission      {repoKey, userUid, userEmail, owner, <10 flags>}
 EffectivePermission {source: OWNER|USER_REPO|TOKEN_OVERRIDE, tokenId|null, permissions:Permissions}
+PathRule            {id, path, access: read|write, userUid|null, userEmail|null, tokenId|null, tokenName|null, createdAt}
+EffectivePathAccess {default: read|write, rules:[{path, access: read|write}]}
 RepositoryInfo      {id, key, name, description|null, privateRepo, defaultBranch, releaseEnabled, ownerUid, createdAt, updatedAt|null}
 RepositoryCreated   {id, key, name, description|null, privateRepo, defaultBranch, releaseEnabled, ownerUid, createdAt}
 Settings            {releaseEnabled, taskRequired, autoIncrement, enforceSemanticVersioning}
@@ -329,7 +358,8 @@ Allowed origins from `fullrepo.cors.allowed-origins` (default `http://localhost:
 ### 6.4 Concurrency
 
 Writes lock the repository row, then the branch row, so pushes to one repository are serialised; of two pushes with the
-same expected head exactly one succeeds. Blob uploads are content-addressed and idempotent.
+same expected head exactly one succeeds. Path rule changes take the same repository lock as content writes.
+Blob uploads are content-addressed and idempotent.
 
 ## 7. Running the tests
 

@@ -4,6 +4,7 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::time::Duration;
 
 use base64::Engine;
+use fullrepo_core::path_access::EffectiveAccess;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -415,6 +416,14 @@ impl RemoteClient {
     }
 
     /// `GET /api/repositories/{repoKey}/info`.
+    pub fn effective_access(&self) -> Result<Option<EffectiveAccess>, RemoteError> {
+        match self.get_json(&self.api_url("path-rules/effective")) {
+            Ok(access) => Ok(Some(access)),
+            Err(RemoteError::NotFound { .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn repository_info(&self) -> Result<RepositoryInfo, RemoteError> {
         self.get_json(&self.api_url("info"))
     }

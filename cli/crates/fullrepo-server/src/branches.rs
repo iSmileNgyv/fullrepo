@@ -5,6 +5,7 @@ use crate::{
     commits::{self, Graph, Snapshot},
     error::{ApiError, Input, Params, Result},
     merge,
+    path_rules::{changed_paths, PathPolicy},
     repositories::{check_key, lock, require, Access, Repository},
     AppState,
 };
@@ -432,9 +433,15 @@ pub async fn perform_merge(
             "Source is already contained in target".into(),
         ));
     }
+    let policy = PathPolicy::load(conn, repo, user).await?;
     let strategy = input.strategy.as_deref();
     let contained = graph.ancestors([source_id]).contains(target_id);
     let (message, details) = if contained && matches!(strategy, Some("fast-forward" | "rebase")) {
+        if policy.restricted() {
+            let target = merge::snapshot(conn, repo.id, target_id).await?;
+            let source = merge::snapshot(conn, repo.id, source_id).await?;
+            policy.check(changed_paths(&target.files, &source.files))?;
+        }
         commits::set_head(conn, repo.id, &target.branch, Some(source_id)).await?;
         (
             "Fast-forward merge completed successfully",
@@ -450,6 +457,7 @@ pub async fn perform_merge(
             target_id,
             source_id,
             input.auto_resolve,
+            &policy,
         )
         .await?;
         (
@@ -463,7 +471,7 @@ pub async fn perform_merge(
         });
         let commit = merge_commit(user, &target.branch, target_id, source_id, message);
         let merged = plan
-            .apply(state, conn, repo, commit, input.auto_resolve)
+            .apply(state, conn, repo, commit, input.auto_resolve, &policy)
             .await?;
         (
             "Merge completed successfully",

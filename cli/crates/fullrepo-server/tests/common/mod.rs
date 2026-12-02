@@ -33,6 +33,10 @@ impl Http {
         }
     }
 
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
     pub fn req(&self, method: &str, path: &str) -> Req {
         Req {
             http: self.clone(),

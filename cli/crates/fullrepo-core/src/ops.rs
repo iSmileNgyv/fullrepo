@@ -8,6 +8,7 @@ use crate::graph::Graph;
 use crate::index::{Index, IndexEntry};
 use crate::lock::RepoLock;
 use crate::merge::{mark_resolved, MergeState};
+use crate::path_access::{EffectiveAccess, PathAccess};
 use crate::paths::{path_in, to_fs_path, validate_branch_name};
 use crate::refs::Head;
 use crate::repo::Repository;
@@ -430,7 +431,20 @@ pub fn commit(
         Some(p) => repo.read_commit(p)?.files,
         None => FileMap::new(),
     };
-    let changes = crate::status::diff_maps(&head_files, &files).len();
+    let staged = crate::status::diff_maps(&head_files, &files);
+    let changes = staged.len();
+    let access = EffectiveAccess::load(repo)?;
+    let denied: Vec<_> = staged
+        .iter()
+        .filter(|(path, _)| access.access(path) == PathAccess::Read)
+        .map(|(path, _)| path.as_str())
+        .collect();
+    if !denied.is_empty() {
+        return Err(Error::refused(format!(
+            "cannot commit changes to read-only paths:\n  {}",
+            denied.join("\n  ")
+        )));
+    }
     if changes == 0 && state.is_none() && !allow_empty {
         return Err(Error::refused(
             "nothing to commit (use 'fullrepo add' to stage changes, or --allow-empty)",

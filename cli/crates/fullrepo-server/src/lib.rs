@@ -14,6 +14,7 @@ pub mod gc;
 mod integrations;
 mod merge;
 mod oidc;
+mod path_rules;
 mod pulls;
 mod releases;
 mod repositories;
@@ -95,6 +96,7 @@ impl AppState {
             .merge(diff::routes())
             .merge(integrations::routes())
             .merge(pulls::routes())
+            .merge(path_rules::routes())
             .merge(sync::routes())
             .merge(browse::routes())
             .merge(tags::routes())

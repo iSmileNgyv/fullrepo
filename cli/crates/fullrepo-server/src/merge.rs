@@ -2,6 +2,7 @@ use crate::{
     browse::save_blob,
     commits::{self, Graph, Snapshot, Stored},
     error::{ApiError, Result},
+    path_rules::{changed_paths, PathPolicy},
     repositories::Repository,
     storage::{self, storage_path},
     AppState,
@@ -271,6 +272,12 @@ fn conflict(
     json!({"filePath":path,"baseBlob":base,"targetBlob":target,"sourceBlob":source,"conflictType":tag,"description":text})
 }
 
+pub async fn snapshot(conn: &mut PgConnection, repo: i64, id: &str) -> Result<Snapshot> {
+    crate::browse::load_commit(&mut *conn, repo, id)
+        .await?
+        .ok_or_else(|| operation(format!("Commit not found: {id}")))
+}
+
 impl Plan {
     pub async fn apply(
         mut self,
@@ -279,16 +286,32 @@ impl Plan {
         repo: &Repository,
         commit: Snapshot,
         auto_resolve: bool,
+        policy: &PathPolicy,
     ) -> Result<Snapshot> {
         if !self.conflicts.is_empty() && !auto_resolve {
             return Err(ApiError::new(409,"merge_conflict",format!(
                 "Merge has {} conflict(s). Please resolve conflicts manually or use autoResolve=true",self.conflicts.len()))
                 .with_extra(json!({"conflicts":self.conflicts})));
         }
-        for (path, bytes) in self.merged {
-            let hash = ObjectId::hash_bytes(&bytes);
+        let blobs: Vec<_> = self
+            .merged
+            .into_iter()
+            .map(|(path, bytes)| {
+                let hash = ObjectId::hash_bytes(&bytes);
+                self.files.insert(path, Some(hash.to_hex()));
+                (hash, bytes)
+            })
+            .collect();
+        if policy.restricted() {
+            let parent = commit
+                .parent
+                .as_deref()
+                .ok_or_else(|| ApiError::internal("merge has no parent"))?;
+            let before = snapshot(conn, repo.id, parent).await?;
+            policy.check(changed_paths(&before.files, &self.files))?;
+        }
+        for (hash, bytes) in blobs {
             save_blob(state, conn, repo, &hash, bytes).await?;
-            self.files.insert(path, Some(hash.to_hex()));
         }
         let commit = Snapshot {
             files: self.files,
@@ -315,6 +338,7 @@ pub async fn rebase(
     target: &str,
     source: &str,
     auto_resolve: bool,
+    policy: &PathPolicy,
 ) -> Result<usize> {
     let stop = graph.ancestors([target]);
     let mut chain = graph.first_parent_chain(source, &stop);
@@ -322,9 +346,7 @@ pub async fn rebase(
     let mut tip = target.to_owned();
     let mut created = 0;
     for id in chain {
-        let original = crate::browse::load_commit(&mut *conn, repo.id, &id)
-            .await?
-            .ok_or_else(|| operation(format!("Commit not found: {id}")))?;
+        let original = snapshot(conn, repo.id, &id).await?;
         let plan = plan(
             state,
             conn,
@@ -359,7 +381,7 @@ pub async fn rebase(
             ..Snapshot::default()
         };
         tip = plan
-            .apply(state, conn, repo, commit, auto_resolve)
+            .apply(state, conn, repo, commit, auto_resolve, policy)
             .await?
             .id;
         created += 1;
