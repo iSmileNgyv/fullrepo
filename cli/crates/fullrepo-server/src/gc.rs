@@ -6,7 +6,7 @@ use crate::{
     storage::storage_path,
     AppState,
 };
-use chrono::NaiveDateTime;
+use chrono::{Duration, NaiveDateTime};
 use futures_util::TryStreamExt;
 use std::collections::{BTreeMap, HashMap};
 use tokio_util::sync::CancellationToken;
@@ -26,13 +26,14 @@ pub async fn run(state: AppState, stop: CancellationToken) -> anyhow::Result<()>
         }
         if let Some(cutoff) = now().checked_sub_signed(grace) {
             if let Err(error) = sweep(&state, cutoff).await {
-                tracing::warn!(?error, "blob garbage collection failed");
+                tracing::warn!(?error, "garbage collection failed");
             }
         }
     }
 }
 
 pub async fn sweep(state: &AppState, cutoff: NaiveDateTime) -> anyhow::Result<()> {
+    let tokens = crate::task_tokens::purge(&state.pool, now() - Duration::days(7)).await;
     let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM fullrepo_repositories ORDER BY id")
         .fetch_all(&state.pool)
         .await?;
@@ -44,6 +45,7 @@ pub async fn sweep(state: &AppState, cutoff: NaiveDateTime) -> anyhow::Result<()
             tracing::warn!(repo, ?error, "failed to purge orphan blobs");
         }
     }
+    tokens?;
     Ok(())
 }
 

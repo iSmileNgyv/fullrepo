@@ -27,7 +27,7 @@ use chrono::{Duration, NaiveDateTime, Utc};
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 
 /// How the caller proved who they are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -50,6 +50,8 @@ pub struct User {
     pub display_name: Option<String>,
     pub is_admin: bool,
     pub token_id: Option<i64>,
+    #[serde(skip)]
+    pub task_repository_id: Option<i64>,
     pub auth_method: Via,
 }
 
@@ -107,31 +109,52 @@ pub async fn authenticate(state: &AppState, headers: &HeaderMap, method: &Method
         return Err(unauthorized());
     }
 
-    let prefix: String = token.chars().take(10).collect();
-    let candidates = sqlx::query_as::<_, (i64, String, String, Option<String>, bool, i64, String)>(
-        "SELECT u.id, u.user_uid, u.email, u.display_name, u.is_admin, t.id, t.token_hash
+    let candidates = sqlx::query_as::<_, TokenCandidate>(
+        "SELECT u.id AS user_id, u.user_uid, u.email, u.display_name, u.is_admin,
+                t.id AS token_id, t.token_hash, t.repository_id
          FROM fullrepo_users u JOIN fullrepo_user_tokens t ON t.user_id = u.id
          WHERE (u.email = lower($1) OR u.user_uid = $1) AND u.is_active
            AND t.token_prefix = $2 AND NOT t.is_revoked AND (t.expires_at IS NULL OR t.expires_at > $3)",
-    ).bind(identifier).bind(prefix).bind(now()).fetch_all(&state.pool).await?;
-    for (user_id, user_uid, email, display_name, is_admin, token_id, hash) in candidates {
-        if verify_token(token.to_owned(), hash).await? {
-            let updated = sqlx::query("UPDATE fullrepo_user_tokens SET last_used_at = $2 WHERE id = $1 AND NOT is_revoked")
-                .bind(token_id).bind(now()).execute(&state.pool).await?;
+    ).bind(identifier).bind(token_prefix(token)).bind(now()).fetch_all(&state.pool).await?;
+    for candidate in candidates {
+        if verify_token(token.to_owned(), candidate.token_hash).await? {
+            let updated = sqlx::query(
+                "UPDATE fullrepo_user_tokens t SET last_used_at = $2
+                 WHERE id = $1 AND NOT is_revoked AND (expires_at IS NULL OR expires_at > $2)
+                   AND NOT EXISTS (SELECT 1 FROM fullrepo_token_lineage(t.parent_token_id)
+                                   WHERE is_revoked OR expires_at <= $2)",
+            )
+            .bind(candidate.token_id)
+            .bind(now())
+            .execute(&state.pool)
+            .await?;
             if updated.rows_affected() == 1 {
                 return Ok(User {
-                    user_id,
-                    user_uid,
-                    email,
-                    display_name,
-                    is_admin,
-                    token_id: Some(token_id),
+                    user_id: candidate.user_id,
+                    user_uid: candidate.user_uid,
+                    email: candidate.email,
+                    display_name: candidate.display_name,
+                    is_admin: candidate.is_admin,
+                    token_id: Some(candidate.token_id),
+                    task_repository_id: candidate.repository_id,
                     auth_method: Via::Pat,
                 });
             }
         }
     }
     Err(unauthorized())
+}
+
+#[derive(sqlx::FromRow)]
+struct TokenCandidate {
+    user_id: i64,
+    user_uid: String,
+    email: String,
+    display_name: Option<String>,
+    is_admin: bool,
+    token_id: i64,
+    token_hash: String,
+    repository_id: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -230,6 +253,7 @@ pub async fn provision(state: &AppState, identity: &Identity, via: Via) -> Resul
         display_name: row.display_name,
         is_admin: row.is_admin,
         token_id: None,
+        task_repository_id: None,
         auth_method: via,
     })
 }
@@ -302,6 +326,17 @@ pub fn random_token() -> Result<String> {
     Ok(URL_SAFE_NO_PAD.encode(random))
 }
 
+fn token_prefix(raw: &str) -> String {
+    raw.chars().take(10).collect()
+}
+
+pub(crate) async fn generate_token() -> Result<(String, String, String)> {
+    let raw = format!("fr_{}", random_token()?);
+    let prefix = token_prefix(&raw);
+    let hash = hash_token(raw.clone()).await?;
+    Ok((raw, prefix, hash))
+}
+
 async fn current_user(Extension(user): Extension<User>) -> Json<User> {
     Json(user)
 }
@@ -364,9 +399,7 @@ async fn new_token(pool: &PgPool, user: &User, input: TokenRequest) -> Result<Va
             ));
         }
     }
-    let raw_token = format!("fr_{}", random_token()?);
-    let prefix: String = raw_token.chars().take(10).collect();
-    let hash = hash_token(raw_token.clone()).await?;
+    let (raw_token, prefix, hash) = generate_token().await?;
     let created = now();
     let expires = input
         .expires_in_days
@@ -411,7 +444,7 @@ async fn list_tokens(
     Ok(Json(
         sqlx::query_as(
             "SELECT id,token_name,token_prefix,expires_at,created_at,last_used_at,is_revoked
-         FROM fullrepo_user_tokens WHERE user_id = $1 ORDER BY created_at DESC",
+         FROM fullrepo_user_tokens WHERE user_id = $1 AND repository_id IS NULL ORDER BY created_at DESC",
         )
         .bind(user.user_id)
         .fetch_all(&state.pool)
@@ -424,15 +457,46 @@ async fn revoke_token(
     Extension(user): Extension<User>,
     Path(token_id): Path<i64>,
 ) -> Result<StatusCode> {
-    let updated = sqlx::query(
-        "UPDATE fullrepo_user_tokens SET is_revoked = true WHERE user_id = $1 AND id = $2",
+    let mut tx = state.pool.begin().await?;
+    lock_token_owner(&mut tx, user.user_id).await?;
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM fullrepo_user_tokens
+                        WHERE user_id=$1 AND id=$2 AND repository_id IS NULL)",
     )
     .bind(user.user_id)
     .bind(token_id)
-    .execute(&state.pool)
+    .fetch_one(&mut *tx)
     .await?;
-    if updated.rows_affected() == 0 {
+    if !exists {
         return Err(ApiError::bad("Token not found"));
     }
+    revoke_tree(&mut tx, token_id).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Minting and revocation share this lock so a new child cannot miss a concurrent revocation.
+pub(crate) async fn lock_token_owner(conn: &mut PgConnection, user_id: i64) -> Result<()> {
+    sqlx::query("SELECT id FROM fullrepo_users WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(user_id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn revoke_tree(conn: &mut PgConnection, token_id: i64) -> Result<()> {
+    sqlx::query(
+        "WITH RECURSIVE descendants AS (
+             SELECT id FROM fullrepo_user_tokens WHERE id=$1
+             UNION ALL
+             SELECT t.id FROM fullrepo_user_tokens t JOIN descendants d ON t.parent_token_id=d.id
+         )
+         UPDATE fullrepo_user_tokens SET is_revoked=true, revoked_at=$2
+         WHERE id IN (SELECT id FROM descendants) AND NOT is_revoked",
+    )
+    .bind(token_id)
+    .bind(now())
+    .execute(conn)
+    .await?;
+    Ok(())
 }

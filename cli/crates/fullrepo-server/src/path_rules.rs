@@ -1,7 +1,7 @@
 use crate::{
     auth::{now, User},
     error::{ApiError, Input, Result},
-    repositories::{authorized, lock, resolve, Access, Repository},
+    repositories::{authorized, lock, resolve, resolve_member, Access, Repository},
     AppState,
 };
 use axum::{
@@ -15,7 +15,7 @@ use fullrepo_core::path_access::{validate_pattern, EffectiveAccess, PathAccess, 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgConnection;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -32,15 +32,11 @@ pub struct PathPolicy(EffectiveAccess);
 impl PathPolicy {
     pub async fn load(conn: &mut PgConnection, repo: &Repository, user: &User) -> Result<Self> {
         let (permissions, _) = resolve(&mut *conn, user, repo).await?;
-        let mut can_push = permissions.0[Access::Push as usize];
-        if can_push && user.token_id.is_some() && user.user_id != repo.owner_id {
-            // A saved token override may outlive a revocation of the underlying user permission.
-            let member = User {
-                token_id: None,
-                ..user.clone()
-            };
-            can_push = match resolve(&mut *conn, &member, repo).await {
-                Ok((permissions, _)) => permissions.0[Access::Push as usize],
+        let mut can_push = permissions.allows(Access::Push);
+        if can_push && user.token_id.is_some() && user.task_repository_id.is_none() {
+            // A saved PAT override may outlive a revocation of the underlying user permission.
+            can_push = match resolve_member(&mut *conn, user, repo).await {
+                Ok((permissions, _)) => permissions.allows(Access::Push),
                 Err(error) if error.code() == "permission_denied" => false,
                 Err(error) => return Err(error),
             };
@@ -51,10 +47,10 @@ impl PathPolicy {
                 rules: Vec::new(),
             }));
         }
-        let rows: Vec<(String, String, Option<i64>)> = sqlx::query_as(
-            "SELECT path, access, token_id FROM fullrepo_path_rules
+        let rows: Vec<(String, String, Option<i64>, bool)> = sqlx::query_as(
+            "SELECT path, access, token_id, task_scope FROM fullrepo_path_rules
              WHERE repository_id=$1 AND (user_id IS NULL OR user_id=$2)
-             AND (token_id IS NULL OR token_id=$3)
+             AND (token_id IS NULL OR token_id IN (SELECT id FROM fullrepo_token_lineage($3)))
              ORDER BY (user_id IS NOT NULL), id",
         )
         .bind(repo.id)
@@ -62,18 +58,28 @@ impl PathPolicy {
         .bind(user.token_id)
         .fetch_all(conn)
         .await?;
-        let mut member = BTreeMap::new();
-        let mut token = BTreeMap::new();
-        for (path, access, token_id) in rows {
-            let layer = if token_id.is_some() {
-                &mut token
-            } else {
-                &mut member
-            };
-            layer.insert(path, parse_access(&access));
+        let mut layers = HashMap::<_, BTreeMap<_, _>>::new();
+        for (path, access, token_id, task_scope) in rows {
+            layers
+                .entry((token_id, task_scope))
+                .or_default()
+                .insert(path, parse_access(&access));
         }
 
-        Ok(Self(flatten(&member, &token)))
+        Ok(Self(flatten(
+            layers.values().collect::<Vec<_>>().as_slice(),
+        )))
+    }
+
+    pub(crate) fn permits_patterns(&self, patterns: &[String]) -> bool {
+        patterns.iter().all(|pattern| {
+            self.0.access(pattern) == PathAccess::Write
+                && (!pattern.ends_with('/')
+                    || !self.0.rules.iter().any(|rule| {
+                        rule.access == PathAccess::Read
+                            && (pattern == "/" || rule.path.starts_with(pattern))
+                    }))
+        })
     }
 
     pub fn restricted(&self) -> bool {
@@ -116,19 +122,16 @@ impl PathPolicy {
     }
 }
 
-fn flatten(
-    member: &BTreeMap<String, PathAccess>,
-    token: &BTreeMap<String, PathAccess>,
-) -> EffectiveAccess {
-    // The intersection can change only at a pattern boundary in one of the two layers.
-    // Evaluate both layers at each boundary to publish a single longest-match policy.
-    let paths: BTreeSet<_> = member.keys().chain(token.keys()).collect();
+fn flatten(layers: &[&BTreeMap<String, PathAccess>]) -> EffectiveAccess {
+    // The intersection can change only at one of the layers' pattern boundaries.
+    let paths: BTreeSet<_> = layers.iter().flat_map(|layer| layer.keys()).collect();
     let rules = paths
         .into_iter()
         .map(|path| PathRule {
             path: path.clone(),
-            access: if layer_access(member, path) == PathAccess::Read
-                || layer_access(token, path) == PathAccess::Read
+            access: if layers
+                .iter()
+                .any(|layer| layer_access(layer, path) == PathAccess::Read)
             {
                 PathAccess::Read
             } else {
@@ -228,6 +231,14 @@ struct Create {
     token_id: Option<i64>,
 }
 
+pub(crate) fn validate_rule_path(field: &str, path: &str) -> Result<()> {
+    validate_pattern(path).map_err(|error| ApiError::validation(field, &error.to_string()))?;
+    if path.chars().count() > 1024 {
+        return Err(ApiError::validation(field, "Path exceeds 1024 characters"));
+    }
+    Ok(())
+}
+
 async fn create(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
@@ -235,11 +246,7 @@ async fn create(
     Input(input): Input<Create>,
 ) -> Result<(StatusCode, Json<Rule>)> {
     let repo = authorized(&state.pool, &user, &key, Access::Manage).await?;
-    validate_pattern(&input.path)
-        .map_err(|error| ApiError::validation("path", &error.to_string()))?;
-    if input.path.chars().count() > 1024 {
-        return Err(ApiError::validation("path", "Path exceeds 1024 characters"));
-    }
+    validate_rule_path("path", &input.path)?;
     if input.user_uid.is_some() && input.email.is_some() {
         return Err(ApiError::bad("Specify either userUid or email"));
     }
@@ -301,11 +308,13 @@ async fn remove(
     let repo = authorized(&state.pool, &user, &key, Access::Manage).await?;
     let mut tx = state.pool.begin().await?;
     lock(&mut tx, repo.id).await?;
-    sqlx::query("DELETE FROM fullrepo_path_rules WHERE repository_id=$1 AND id=$2")
-        .bind(repo.id)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "DELETE FROM fullrepo_path_rules WHERE repository_id=$1 AND id=$2 AND NOT task_scope",
+    )
+    .bind(repo.id)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -326,6 +335,25 @@ mod tests {
     use PathAccess::{Read, Write};
 
     #[test]
+    fn delegated_patterns_cannot_cover_read_only_descendants() {
+        let member = BTreeMap::from([
+            ("/".into(), Read),
+            ("src/".into(), Write),
+            ("src/secrets/".into(), Read),
+            ("src/secrets/example".into(), Write),
+        ]);
+        let policy = PathPolicy(flatten(&[&member]));
+        for path in ["src/public/", "src/secrets/example"] {
+            assert!(policy.permits_patterns(&[path.into()]), "{path}");
+        }
+        for path in ["/", "src/", "src/secrets/", "src-sibling/"] {
+            assert!(!policy.permits_patterns(&[path.into()]), "{path}");
+        }
+        let root_write = BTreeMap::from([("/".into(), Write)]);
+        assert!(PathPolicy(flatten(&[&root_write])).permits_patterns(&["/".into()]));
+    }
+
+    #[test]
     fn effective_rules_intersect_both_layers_at_each_boundary() {
         let member = BTreeMap::from([
             ("/".into(), Read),
@@ -338,7 +366,7 @@ mod tests {
             ("src/private/open".into(), Write),
             ("src/config".into(), Write),
         ]);
-        let policy = flatten(&member, &token);
+        let policy = flatten(&[&member, &token]);
         for (path, access) in [
             ("other", Read),
             ("outside", Read),

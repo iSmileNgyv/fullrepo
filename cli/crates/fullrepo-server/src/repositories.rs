@@ -92,6 +92,7 @@ pub(crate) const PERMISSIONS: [(&str, &str); 10] = [
 #[derive(Clone, Copy)]
 pub enum Access {
     Read = 0,
+    Pull = 1,
     Push = 2,
     CreateBranch = 3,
     DeleteBranch = 4,
@@ -120,6 +121,14 @@ pub(crate) struct Permissions(pub(crate) [bool; 10]);
 impl Permissions {
     const FULL: Self = Self([true; 10]);
 
+    pub(crate) fn allows(self, access: Access) -> bool {
+        self.0[access as usize]
+    }
+
+    pub(crate) fn intersect(self, other: Self) -> Self {
+        Self(std::array::from_fn(|index| self.0[index] && other.0[index]))
+    }
+
     fn read(row: &sqlx::postgres::PgRow) -> Result<Self> {
         let mut permissions = [false; 10];
         for (flag, (column, _)) in permissions.iter_mut().zip(PERMISSIONS) {
@@ -146,18 +155,21 @@ impl Permissions {
     }
 }
 
-pub(crate) async fn resolve<'e>(
-    executor: impl sqlx::PgExecutor<'e>,
+pub(crate) async fn resolve(
+    conn: &mut PgConnection,
     user: &User,
     repo: &Repository,
 ) -> Result<(Permissions, &'static str)> {
+    if user.task_repository_id.is_some() {
+        return resolve_task(conn, user, repo).await;
+    }
     if let Some(token_id) = user.token_id {
         let row = sqlx::query(
             "SELECT * FROM fullrepo_token_permissions WHERE repository_id=$1 AND token_id=$2",
         )
         .bind(repo.id)
         .bind(token_id)
-        .fetch_optional(executor)
+        .fetch_optional(&mut *conn)
         .await?;
         if let Some(row) = row {
             return Ok((Permissions::read(&row)?, "TOKEN_OVERRIDE"));
@@ -171,6 +183,63 @@ pub(crate) async fn resolve<'e>(
             )))
         };
     }
+    resolve_member(conn, user, repo).await
+}
+
+async fn resolve_task(
+    conn: &mut PgConnection,
+    user: &User,
+    repo: &Repository,
+) -> Result<(Permissions, &'static str)> {
+    let denied = || {
+        ApiError::forbidden(format!(
+            "Task token has no access to repository: {}",
+            repo.key
+        ))
+    };
+    if user.task_repository_id != Some(repo.id) {
+        return Err(denied());
+    }
+    let mut permissions = resolve_member(&mut *conn, user, repo).await?.0;
+    let rows = sqlx::query(
+        "SELECT t.repository_id AS token_repository_id, t.is_revoked, t.expires_at, p.*
+         FROM fullrepo_token_lineage($1) t
+         LEFT JOIN fullrepo_token_permissions p ON p.token_id=t.id AND p.repository_id=$2",
+    )
+    .bind(user.token_id)
+    .bind(repo.id)
+    .fetch_all(conn)
+    .await?;
+    let current = now();
+    if rows.is_empty() {
+        return Err(denied());
+    }
+    for row in rows {
+        if row.try_get::<bool, _>("is_revoked")?
+            || row
+                .try_get::<Option<NaiveDateTime>, _>("expires_at")?
+                .is_some_and(|expiry| expiry <= current)
+        {
+            return Err(denied());
+        }
+        if row.try_get::<Option<i64>, _>("id")?.is_some() {
+            permissions = permissions.intersect(Permissions::read(&row)?);
+        } else if row
+            .try_get::<Option<i64>, _>("token_repository_id")?
+            .is_some()
+            || repo.owner_id != user.user_id
+        {
+            return Err(denied());
+        }
+    }
+    Ok((permissions, "TOKEN_OVERRIDE"))
+}
+
+pub(crate) async fn resolve_member<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    user: &User,
+    repo: &Repository,
+) -> Result<(Permissions, &'static str)> {
     if repo.owner_id == user.user_id {
         return Ok((Permissions::FULL, "OWNER"));
     }
@@ -213,7 +282,7 @@ pub async fn require(
     denial: Option<&str>,
 ) -> Result<Repository> {
     let repo = repository(pool, key).await?;
-    let (permissions, _) = resolve(pool, user, &repo).await?;
+    let (permissions, _) = resolve(&mut *pool.acquire().await?, user, &repo).await?;
     if !permissions.0[access as usize] {
         if let Some(message) = denial {
             return Err(ApiError::forbidden(message));
@@ -532,7 +601,7 @@ async fn handshake(
     Path(key): Path<String>,
 ) -> Result<Json<Value>> {
     let repo = repository(&state.pool, &key).await?;
-    let (permissions, _) = resolve(&state.pool, &user, &repo).await?;
+    let (permissions, _) = resolve(&mut *state.pool.acquire().await?, &user, &repo).await?;
     Ok(Json(
         json!({"user":{"id":user.user_id,"userUid":user.user_uid,"email":user.email},
         "repository":{"id":repo.id,"repoKey":repo.key,"name":repo.name,"description":repo.description,
@@ -547,7 +616,7 @@ async fn effective_permissions(
     Path(key): Path<String>,
 ) -> Result<Json<Value>> {
     let repo = repository(&state.pool, &key).await?;
-    let (permissions, source) = resolve(&state.pool, &user, &repo).await?;
+    let (permissions, source) = resolve(&mut *state.pool.acquire().await?, &user, &repo).await?;
     Ok(Json(
         json!({"source":source,"tokenId":user.token_id,"permissions":permissions.add_to(json!({}))}),
     ))
@@ -631,8 +700,8 @@ async fn list_permissions(
     Ok(Json(values))
 }
 
-async fn save_permission(
-    pool: &PgPool,
+pub(crate) async fn save_permission<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     repo: i64,
     id: i64,
     permissions: Permissions,
@@ -654,7 +723,7 @@ async fn save_permission(
     for flag in permissions.0 {
         query = query.bind(flag);
     }
-    query.execute(pool).await?;
+    query.execute(executor).await?;
     Ok(())
 }
 
@@ -670,7 +739,10 @@ async fn set_permission(
         .map_err(|error| ApiError::bad(format!("Invalid permission subject: {error}")))?;
     match subject(&state.pool, target).await? {
         Resolved::Member(id, uid, email) => {
-            save_permission(&state.pool, repo.id, id, permissions, false).await?;
+            let mut tx = state.pool.begin().await?;
+            lock(&mut tx, repo.id).await?;
+            save_permission(&mut *tx, repo.id, id, permissions, false).await?;
+            tx.commit().await?;
             Ok(Json(permissions.add_to(
                 json!({"repoKey":key,"userUid":uid,"userEmail":email,"owner":repo.owner_id==id}),
             )))
@@ -713,24 +785,27 @@ async fn delete_permission(
         Ok(Resolved::Invite(email)) => (None, email),
         Err(error) => return Err(error),
     };
+    let mut tx = state.pool.begin().await?;
+    lock(&mut tx, repo.id).await?;
     if let Some(id) = member {
         sqlx::query("DELETE FROM fullrepo_repo_permissions WHERE repository_id=$1 AND user_id=$2")
             .bind(repo.id)
             .bind(id)
-            .execute(&state.pool)
+            .execute(&mut *tx)
             .await?;
     }
     sqlx::query("DELETE FROM fullrepo_pending_invites WHERE repository_id=$1 AND email=$2")
         .bind(repo.id)
         .bind(email)
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn ensure_token(pool: &PgPool, user: &User, id: i64) -> Result<()> {
     let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM fullrepo_user_tokens WHERE id=$1 AND user_id=$2)",
+        "SELECT EXISTS (SELECT 1 FROM fullrepo_user_tokens WHERE id=$1 AND user_id=$2 AND repository_id IS NULL)",
     )
     .bind(id)
     .bind(user.user_id)
@@ -774,7 +849,9 @@ async fn set_override(
     ensure_token(&state.pool, &user, id).await?;
     let permissions = Permissions::parse(&input)?;
     let repo = repository(&state.pool, &key).await?;
-    let (source, _) = resolve(&state.pool, &user, &repo).await?;
+    let mut tx = state.pool.begin().await?;
+    lock(&mut tx, repo.id).await?;
+    let (source, _) = resolve(&mut tx, &user, &repo).await?;
     for (index, (_, field)) in PERMISSIONS.into_iter().enumerate() {
         if permissions.0[index] && !source.0[index] {
             return Err(ApiError::bad(format!(
@@ -782,7 +859,8 @@ async fn set_override(
             )));
         }
     }
-    save_permission(&state.pool, repo.id, id, permissions, true).await?;
+    save_permission(&mut *tx, repo.id, id, permissions, true).await?;
+    tx.commit().await?;
     Ok(Json(permissions.add_to(json!({"repoKey":key}))))
 }
 
@@ -797,10 +875,13 @@ async fn delete_override(
         .fetch_optional(&state.pool)
         .await?
         .ok_or_else(|| ApiError::bad(format!("Repository not found: {key}")))?;
+    let mut tx = state.pool.begin().await?;
+    lock(&mut tx, repo_id).await?;
     sqlx::query("DELETE FROM fullrepo_token_permissions WHERE repository_id=$1 AND token_id=$2")
         .bind(repo_id)
         .bind(id)
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

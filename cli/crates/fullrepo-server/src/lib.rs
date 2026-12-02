@@ -22,6 +22,7 @@ mod security;
 mod storage;
 mod sync;
 mod tags;
+mod task_tokens;
 mod web;
 mod web_auth;
 pub mod webhooks;
@@ -105,6 +106,7 @@ impl AppState {
             .merge(sync::routes())
             .merge(browse::routes())
             .merge(tags::routes())
+            .merge(task_tokens::routes())
             .merge(releases::routes())
             .merge(webhooks::routes())
             .merge(repositories::routes())

@@ -365,6 +365,7 @@ pub async fn authenticate_session(
         display_name: row.display_name.clone(),
         is_admin: row.is_admin,
         token_id: None,
+        task_repository_id: None,
         auth_method: Via::Session,
     };
     if row.access_expires_at <= now() + Duration::seconds(REFRESH_MARGIN_SECONDS) {

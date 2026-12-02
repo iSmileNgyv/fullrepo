@@ -48,6 +48,7 @@ async fn me_access(
     let mut sources = Vec::new();
     let mut resource = None;
     match query.resource.as_deref().filter(|value| !value.is_empty()) {
+        None if user.task_repository_id.is_some() => roles.push("token"),
         None => {
             roles.push(if user.is_admin {
                 "platform_admin"
@@ -72,7 +73,7 @@ async fn me_access(
             crate::repositories::check_key(key)?;
             let repo = repository(&state.pool, key).await?;
             resource = Some(reference.to_owned());
-            match resolve(&state.pool, &user, &repo).await {
+            match resolve(&mut *state.pool.acquire().await?, &user, &repo).await {
                 Ok((permissions, source)) => {
                     let (role, grant) = match source {
                         "OWNER" => ("owner", "repository_owner"),

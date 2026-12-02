@@ -3,7 +3,7 @@ use crate::{
     commits::{self, Graph, Snapshot, Stored},
     error::{ApiError, Input, Result},
     path_rules::{changed_paths, PathPolicy},
-    repositories::{authorized, lock, Access},
+    repositories::{authorized, lock, resolve, Access},
     AppState,
 };
 use axum::{
@@ -501,6 +501,23 @@ async fn push(
         )));
     }
     batch.retain(|commit| !found.contains(&commit.id));
+    if user.task_repository_id.is_some() {
+        let (permissions, _) = resolve(&mut tx, &user, &repo).await?;
+        if !permissions.allows(Access::Push) {
+            return Err(ApiError::forbidden("Push access denied"));
+        }
+        if current.is_none()
+            && branch != repo.default_branch
+            && !permissions.allows(Access::CreateBranch)
+        {
+            return Err(ApiError::forbidden("Create branch access denied"));
+        }
+        if batch.iter().any(|commit| commit.merge_parent.is_some())
+            && !permissions.allows(Access::Merge)
+        {
+            return Err(ApiError::forbidden("Merge access denied"));
+        }
+    }
     // The pusher is the author of every new commit (`authorUid` is not part of the commit id).
     for commit in &mut batch {
         commit.author_uid = Some(user.user_uid.clone());
