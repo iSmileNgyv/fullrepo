@@ -1,5 +1,5 @@
 import { Link, Outlet } from 'react-router-dom'
-import { LogOut, Monitor, Moon, Sun } from 'lucide-react'
+import { LogOut, Plug, Monitor, Moon, Sun } from 'lucide-react'
 import { logoutUrl } from '../lib/api'
 import { useSelf } from '../lib/queries'
 import { useTheme } from '../lib/theme'
@@ -32,6 +32,15 @@ export function TopBar() {
           <img src={logo} alt="FullRepo" title="FullRepo" className="h-8 w-8 rounded-md" />
         </Link>
         <div className="flex-1" />
+        <Link
+          to="/connect"
+          className="inline-flex items-center gap-1.5 rounded p-1.5 text-sm text-white/80 hover:bg-white/10 hover:text-white hover:no-underline"
+          title="Connect AI"
+          aria-label="Connect AI"
+        >
+          <Plug className="h-4 w-4" />
+          <span className="hidden sm:inline">Connect AI</span>
+        </Link>
         <ThemeToggle />
         {name && (
           <div className="flex items-center gap-2">

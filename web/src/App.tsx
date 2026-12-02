@@ -12,6 +12,7 @@ import CommitPage from './pages/CommitPage'
 import ComparePage from './pages/ComparePage'
 import ActivityPage from './pages/ActivityPage'
 import ReleasesPage from './pages/ReleasesPage'
+import ConnectAI from './pages/ConnectAI'
 import Placeholder from './pages/Placeholder'
 import SettingsLayout from './pages/settings/SettingsLayout'
 import GeneralSettings from './pages/settings/GeneralSettings'
@@ -47,6 +48,7 @@ export default function App() {
             <Route path="/login" element={<Login />} />
             <Route element={<AppShell />}>
               <Route index element={<RepoList />} />
+              <Route path="connect" element={<ConnectAI />} />
               <Route path=":repo" element={<RepoLayout />}>
                 <Route index element={<TreePage />} />
                 <Route path="tree/*" element={<TreePage />} />
