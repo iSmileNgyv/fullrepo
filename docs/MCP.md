@@ -5,10 +5,9 @@
 `/mcp` FullRepo serverinin daxilindəki MCP (Model Context Protocol) endpoint-idir. Transport: stateless
 Streamable HTTP (`POST /mcp`, hər sorğuya JSON cavab, sessiya və SSE yoxdur; `GET`/`DELETE` 405 qaytarır).
 
-- Dəstəklənən protokol versiyaları: `2025-06-18` (əsas), `2025-03-26` və `2025-11-25`. `initialize` klientin
-  versiyasını əks etdirir, dəstəklənmirsə `2025-06-18` seçir. `MCP-Protocol-Version` header-i dəstəklənən
-  versiyalardan biri olmalıdır; dəstəklənməyən və ya yanlış header 400 qaytarır, header yoxdursa `2025-03-26`
-  uyğunluq rejimi işləyir (bu rejimdə `list_repositories` massiv qaytarır, yeni versiyalarda `{repositories:[...]}`).
+- `initialize` klientin dəstəklənən versiyasını qaytarır, digər hallarda `2025-06-18` seçir.
+  Dəstəklənməyən və ya yanlış `MCP-Protocol-Version` header-i 400 qaytarır. Header göndərilmədikdə
+  `2025-03-26` rejimi işləyir. [Dəstəklənən versiyalar](AI-NATIVE-B-CONTRACT.md#oauth-readiness-and-transport)
 - `Accept` header-i JSON-u istisna edirsə 406 qaytarılır; header yoxdursa və ya JSON-u icazə verirsə (məs. `application/json, text/event-stream`) işləyir.
 - Bütün alətlər yalnız oxuyur (read-only), heç nəyi dəyişmir.
 - İcazələr REST API ilə eynidir: alət köhnə HTTP handler-lərdən keçir, token görə bilmədiyini MCP də göstərmir.
@@ -35,8 +34,9 @@ Streamable HTTP (`POST /mcp`, hər sorğuya JSON cavab, sessiya və SSE yoxdur; 
 - `list_pulls`: `limit` (1-100, default 30) və `offset`; nəticədə `totalCount` və `nextOffset` (null = son səhifə).
 - `get_tree`: ən çox 1000 element, kəsilibsə `truncated` bildirilir.
 - `tools/list` bütün alətləri bir səhifədə qaytarır, `cursor` qəbul etmir.
-- Mətn nəticəsi 256 KiB-dan böyükdürsə sonuna kəsilmə xəbərdarlığı əlavə olunur; `structuredContent` bu halda
-  `{truncated: true, message, partial}` olur (`message` limiti və necə daraltmağı izah edir, `partial` eyni kəsilmiş mətndir).
+- Mətn UTF-8 simvolunun sərhədində kəsilir. Yer varsa, JSON mətninə kəsilmə xəbərdarlığı əlavə olunur.
+  Kəsilmiş nəticənin `structuredContent` sahəsində `truncated: true`, limiti izah edən `message` və
+  kəsilmiş mətni daşıyan `partial` olur. `read_file` fayl metadatasını da saxlayır.
 
 ## Autentifikasiya
 
@@ -44,12 +44,15 @@ Streamable HTTP (`POST /mcp`, hər sorğuya JSON cavab, sessiya və SSE yoxdur; 
 
 - `Authorization: Bearer fr_...` - şəxsi AI/PAT token və ya task token.
 - Basic `email:fr_...`.
-- Keycloak JWT (Bearer): `/mcp`-də API audience-i və ya MCP audience-i (default `<public-base-url>/mcp`) qəbul olunur.
-  REST yenə yalnız API audience tələb edir.
+- Keycloak JWT (Bearer): `/mcp` üçün `aud` claim-ində MCP audience-i (default `<public-base-url>/mcp`),
+  `scope` claim-ində isə tələb olunan scope (default `mcp:tools`) olmalıdır. REST JWT üçün API audience-i tələb edir.
 
 Etibarsız və ya olmayan etibarnamə 401 qaytarır:
 `WWW-Authenticate: Bearer resource_metadata="<public-base-url>/.well-known/oauth-protected-resource/mcp"`
 (rədd edilmiş etibarnamədə əlavə `error="invalid_token"`).
+
+MCP audience-i olan etibarlı JWT-də tələb olunan scope çatışmırsa, server 403 `insufficient_scope` qaytarır:
+`WWW-Authenticate: Bearer error="insufficient_scope", scope="mcp:tools", resource_metadata="<public-base-url>/.well-known/oauth-protected-resource/mcp"`.
 
 OAuth kəşfi (RFC 9728): `GET /.well-known/oauth-protected-resource` və `GET /.well-known/oauth-protected-resource/mcp`
 eyni sənədi qaytarır (`resource`, `authorization_servers`, `scopes_supported`, `bearer_methods_supported`).
@@ -61,7 +64,8 @@ Ayarlar config faylında `fullrepo.mcp` altındadır, mühit dəyişənləri il�
 | Ayar | Mühit dəyişəni | Default |
 |---|---|---|
 | `audience` | `FULLREPO_MCP_AUDIENCE` | `<public-base-url>/mcp` |
-| `scopes-supported` | `FULLREPO_MCP_SCOPES_SUPPORTED` (vergüllə) | `fullrepo-mcp` |
+| `required-scope` | `FULLREPO_MCP_REQUIRED_SCOPE` | `mcp:tools` |
+| `scopes-supported` | `FULLREPO_MCP_SCOPES_SUPPORTED` (vergüllə) | `mcp:tools` |
 | `calls-per-minute` | `FULLREPO_MCP_CALLS_PER_MINUTE` | `120` |
 | `call-timeout` | `FULLREPO_MCP_CALL_TIMEOUT` | `30s` |
 | `max-request-bytes` | `FULLREPO_MCP_MAX_REQUEST_BYTES` | `1048576` |
@@ -115,10 +119,13 @@ claude mcp add --transport http fullrepo https://<host>/mcp --header "Authorizat
 
 ## claude.ai və ChatGPT
 
-claude.ai və ChatGPT custom connector-ları OAuth tələb edir və öz header-ləri göndərməyə imkan vermir. Server
-tərəfində OAuth hazırlığı var (protected resource metadata, MCP audience), lakin bu klientlər test edilməyib və
-hələlik işləyəcəyinə zəmanət verilmir. Bunun üçün `docs/AI-NATIVE-B-CONTRACT.md`-dəki "Keycloak checklist"
-(scope, audience mapper, DCR/pre-registered client, PKCE) icra olunmalı və ictimai deployment lazımdır.
+claude.ai və ChatGPT custom connector-ları üçün Keycloak 26.8.2-nin `iso` realm-ində OAuth klientləri əvvəlcədən
+qeydiyyatdan keçirilməli və PKCE S256 məcburi olmalıdır. Anonim DCR deaktiv qalır. claude.ai üçün redirect URI
+`https://claude.ai/api/mcp/auth_callback`, ChatGPT üçün isə onun təqdim etdiyi dəqiq redirect URI qeyd edilməlidir.
+
+Hər iki klientə optional `mcp:tools` scope-u təyin edilir. Scope-un Audience mapper-i access token-ə
+`https://fullrepo.iso.com.az/mcp` audience-ini əlavə edir. RFC 8707 üçün `resource-indicators` flag-i deaktiv qalır.
+[Keycloak checklist](AI-NATIVE-B-CONTRACT.md#keycloak-checklist)
 
 ## Task token-lər
 
@@ -152,5 +159,4 @@ Yoxlanılıb (lokal):
 
 Yoxlanılmayıb:
 
-- claude.ai və ChatGPT custom connector-ları. Onlar OAuth tələb edir; bunun üçün contract-dakı Keycloak checklist
-  (hələ icra olunmayıb) və ictimai deployment lazımdır. Bu klientlər üçün uyğunluq iddia edilmir.
+- claude.ai və ChatGPT ilə tam OAuth axını. Yoxlama Keycloak konfiqurasiyası və ictimai deployment mərhələsində aparılacaq.

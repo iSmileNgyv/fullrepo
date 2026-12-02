@@ -1,8 +1,8 @@
 //! OpenID Connect client for the shared Keycloak realm: JWT validation against the realm's JWKS
 //! and the token-endpoint calls used by the web login (authorization code, refresh).
 //!
-//! Keycloak only identifies the caller. Nothing here (or anywhere in FullRepo) reads roles or
-//! other authorization claims from a token.
+//! Keycloak identifies the caller and supplies the MCP access scope. FullRepo handles roles and
+//! repository permissions locally.
 
 use crate::{
     auth::unauthorized,
@@ -41,6 +41,8 @@ pub struct Claims {
     pub typ: Option<String>,
     #[serde(default)]
     pub events: Option<Value>,
+    #[serde(default)]
+    pub scope: Option<Value>,
 }
 
 /// Who the token says the caller is.
@@ -179,21 +181,21 @@ impl Oidc {
     ) -> Result<Claims> {
         self.validate_token(
             token,
-            &[audience],
+            audience,
             require_exp,
             audience == self.config.audience,
         )
         .await
     }
 
-    pub async fn validate_access(&self, token: &str, audiences: &[&str]) -> Result<Claims> {
-        self.validate_token(token, audiences, true, true).await
+    pub async fn validate_access(&self, token: &str, audience: &str) -> Result<Claims> {
+        self.validate_token(token, audience, true, true).await
     }
 
     async fn validate_token(
         &self,
         token: &str,
-        audiences: &[&str],
+        audience: &str,
         require_exp: bool,
         access_token: bool,
     ) -> Result<Claims> {
@@ -207,7 +209,7 @@ impl Oidc {
         validation.leeway = self.config.leeway_seconds;
         validation.validate_nbf = true;
         validation.set_issuer(&[self.config.issuer.trim_end_matches('/')]);
-        validation.set_audience(audiences);
+        validation.set_audience(&[audience]);
         let required: &[&str] = if require_exp {
             &["exp", "iss", "aud", "sub"]
         } else {

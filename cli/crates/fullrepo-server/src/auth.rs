@@ -1,7 +1,7 @@
 //! Request authentication.
 //!
 //! Three credentials identify a caller, all resolving to a row in `fullrepo_users`:
-//! * `Authorization: Bearer <JWT>` issued by Keycloak (realm `iso`) for audience `fullrepo-api`;
+//! * `Authorization: Bearer <JWT>` issued by Keycloak for the API or MCP, depending on the route;
 //! * the `fr_session` cookie of the web login (see `web_auth`);
 //! * a personal or task token, via `Bearer fr_<token>` or Basic with an email/UID and token
 //!   as the password. Personal tokens can only be minted by callers signed in through SSO.
@@ -136,7 +136,8 @@ pub async fn authenticate(
     state: &AppState,
     headers: &HeaderMap,
     method: &Method,
-    audiences: &[&str],
+    audience: &str,
+    required_scope: Option<&str>,
 ) -> Result<User> {
     let Some(value) = headers
         .get(header::AUTHORIZATION)
@@ -158,8 +159,22 @@ pub async fn authenticate(
         if token.starts_with("fr_") {
             return authenticate_token(state, None, token).await;
         }
-        let claims = state.oidc.validate_access(token, audiences).await?;
-        return provision(state, &claims.identity()?, Via::Bearer).await;
+        let claims = state.oidc.validate_access(token, audience).await?;
+        let identity = claims.identity()?;
+        if let Some(required) = required_scope {
+            let scope = match claims.scope.as_ref() {
+                Some(value) => value.as_str().ok_or_else(unauthorized)?,
+                None => "",
+            };
+            if !scope.split(' ').any(|scope| scope == required) {
+                return Err(ApiError::new(
+                    403,
+                    "insufficient_scope",
+                    "MCP scope is required",
+                ));
+            }
+        }
+        return provision(state, &identity, Via::Bearer).await;
     }
     if !scheme.eq_ignore_ascii_case("basic") {
         return Err(unauthorized());

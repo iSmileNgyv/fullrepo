@@ -420,7 +420,10 @@ Notifications return 202 with an empty body. The endpoint is stateless, with no 
 `GET` and `DELETE` return 405 `method_not_allowed`. A 401 includes a Bearer challenge with `resource_metadata` and adds `error="invalid_token"` for rejected credentials.
 Disallowed browser origins return 403 `cors_rejected`.
 The public RFC 9728 metadata is available at `/.well-known/oauth-protected-resource` and its `/mcp` variant.
-JWTs on `/mcp` also accept the configured MCP audience. REST keeps its API audience requirement.
+JWTs on `/mcp` require the configured MCP audience and required scope (default `mcp:tools`).
+REST keeps its API audience requirement. A valid MCP JWT missing the scope returns 403
+`insufficient_scope` with a Bearer challenge containing `error="insufficient_scope"`,
+`scope="mcp:tools"` (or the configured value), and `resource_metadata`.
 An unsupported `MCP-Protocol-Version` returns 400, an `Accept` excluding JSON returns 406, and oversized
 POSTs return 413. A call above the shared per-token or per-user quota returns 429 with JSON-RPC
 `-32000` (`rate_limited`). Call timeouts return a tool error with code `timeout`.
