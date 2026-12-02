@@ -10,11 +10,12 @@ import {
   Lock,
   Globe,
   Settings,
+  ListTodo,
   Tag,
 } from 'lucide-react'
 import type { EffectivePermission, Refs, RepositoryInfo } from '../lib/api'
 import { usePermissions, useRefs, useRepo } from '../lib/queries'
-import { commitsUrl, findingsUrl, repoPath } from '../lib/refs'
+import { commitsUrl, findingsUrl, repoPath, tasksUrl } from '../lib/refs'
 import { Badge, ErrorBox, Spinner } from './ui'
 
 export interface RepoCtx {
@@ -45,7 +46,10 @@ export function RepoLayout() {
     { to: base, label: 'Code', icon: Code2, on: ['', 'tree', 'blob', 'blame'].includes(section) },
     { to: `${base}/pulls`, label: 'Pull requests', icon: GitPullRequest, on: section === 'pulls' },
     ...(perms.data?.permissions.canRead
-      ? [{ to: findingsUrl(repo), label: 'Findings', icon: ClipboardList, on: section === 'findings' }]
+      ? [
+          { to: tasksUrl(repo), label: 'Tasks', icon: ListTodo, on: section === 'tasks' },
+          { to: findingsUrl(repo), label: 'Findings', icon: ClipboardList, on: section === 'findings' },
+        ]
       : []),
     ...(perms.data?.permissions.canRead
       ? [{ to: `${base}/docs`, label: 'Docs', icon: BookOpen, on: section === 'docs' }]

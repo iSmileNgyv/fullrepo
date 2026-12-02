@@ -443,11 +443,22 @@ export interface TaskTokenInput {
   canMerge: boolean
   kind?: TokenKind
   agent?: string
+  taskRef?: string
+  from?: string
 }
 
 export type TokenKind = 'human' | 'ai'
 
-export interface TaskToken {
+export type TaskFinishStatus = 'done' | 'failed' | 'cancelled'
+
+interface TaskTokenWorkspace {
+  taskRef: string | null
+  branch: string | null
+  finishedAt: string | null
+  finishStatus: TaskFinishStatus | null
+}
+
+export interface TaskToken extends TaskTokenWorkspace {
   id: number
   name: string
   ownerEmail: string
@@ -486,7 +497,7 @@ export interface CreatedPersonalToken extends PersonalToken {
   rawToken: string
 }
 
-export interface CreatedTaskToken {
+export interface CreatedTaskToken extends TaskTokenWorkspace {
   id: number
   name: string
   token: string
@@ -497,6 +508,50 @@ export interface CreatedTaskToken {
   canMerge: boolean
   kind?: TokenKind
   agent?: string | null
+}
+
+export interface FinishTaskTokenInput {
+  status: TaskFinishStatus
+  summary: string
+}
+
+export interface FinishedTaskToken {
+  token: TaskToken
+  report: { pageId: number; version: number }
+}
+
+export type TaskCursor = string | number
+
+export interface TaskSummary {
+  taskRef: string
+  branch: string
+  tokens: number
+  activeTokens: number
+  lastActivityAt: string | null
+  finishStatus: TaskFinishStatus | null
+}
+
+export interface TaskList {
+  tasks: TaskSummary[]
+  nextBefore: TaskCursor | null
+}
+
+export interface TaskDetail {
+  taskRef: string
+  branch: string
+  branchHead: string | null
+  defaultBranch: string
+  tokens: TaskToken[]
+  changes: {
+    baseCommitId: string | null
+    headCommitId: string | null
+    files: { path: string; change: string }[]
+    truncated: boolean
+  }
+  blocked: AuditEvent[]
+  findings: Finding[]
+  pulls: Pick<PullRequest, 'id' | 'title' | 'status' | 'targetBranch'>[]
+  reports: { pageId: number; title: string; version: number; updatedAt: string }[]
 }
 
 export type AuditOutcome = 'allowed' | 'blocked' | 'failed'
@@ -929,6 +984,12 @@ export const api = {
   createTaskToken: (key: string, body: TaskTokenInput) =>
     post<CreatedTaskToken>(`${repoBase(key)}/task-tokens`, body),
   revokeTaskToken: (key: string, id: number) => del(`${repoBase(key)}/task-tokens/${id}`),
+  finishTaskToken: (key: string, id: number, body: FinishTaskTokenInput) =>
+    post<FinishedTaskToken>(`${repoBase(key)}/task-tokens/${id}/finish`, body),
+  tasks: (key: string, q: { before?: TaskCursor; limit?: number } = {}) =>
+    json<TaskList>(`${repoBase(key)}/tasks${qs(q)}`),
+  task: (key: string, taskRef: string) =>
+    json<TaskDetail>(`${repoBase(key)}/tasks/${encodeURIComponent(taskRef)}`),
   audit: (key: string, q: AuditQuery) => json<AuditPage>(`${repoBase(key)}/audit${qs({ ...q })}`),
   auditSummary: (key: string, days = 7) =>
     json<AuditSummary>(`${repoBase(key)}/audit/summary${qs({ days })}`),
