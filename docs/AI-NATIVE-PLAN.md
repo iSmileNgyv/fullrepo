@@ -6,7 +6,7 @@
 > "Cari vəziyyət" bölməsini yenilə.
 >
 > Mənbə: Notion "Product Ideas — AI-native FullRepo" (8 konsept mockup) + müzakirə,
-> həmçinin docs müəllifinin tənqidi (2026-12-02). Status: **A tamamlandı (2026-12-02); növbəti B.**
+> həmçinin docs müəllifinin tənqidi (2026-12-02). Status: **A tamamlandı, B (B4 OAuth hissəsindən başqa) tamamlandı (2026-12-02); növbəti C.**
 
 ---
 
@@ -118,10 +118,10 @@ auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
 - [x] A4. Web UI: repo üzrə "AI activity" səhifəsi
 
 ### B — MCP skeleti (read-only)
-- [ ] B1. MCP server: server daxilində `/mcp` endpoint (qərar 2026-12-02: endpoint, ayrıca binary yox); PAT/Task Token ilə auth. Müqavilə: `docs/AI-NATIVE-B-CONTRACT.md`
-- [ ] B2. Tool-lar: `list_repositories`, `get_tree`, `read_file`, `list_commits`, `get_commit`, `compare`, `list_branches`, `list_pulls`, `get_pull`
-- [ ] B3. Bütün tool-larda icazə və Protected Paths filtri; hər çağırış audit-ə yazılır
-- [ ] B4. ChatGPT və Claude ilə real qoşulma testi + quraşdırma sənədi
+- [x] B1. MCP server: server daxilində `/mcp` endpoint (qərar 2026-12-02: endpoint, ayrıca binary yox); PAT/Task Token ilə auth. Müqavilə: `docs/AI-NATIVE-B-CONTRACT.md`
+- [x] B2. Tool-lar: `list_repositories`, `get_tree`, `read_file`, `list_commits`, `get_commit`, `compare`, `list_branches`, `list_pulls`, `get_pull`
+- [x] B3. Bütün tool-larda icazə və Protected Paths filtri; hər çağırış audit-ə yazılır
+- [~] B4. Real qoşulma testi + quraşdırma sənədi (`docs/MCP.md`, web "Connect AI"). Edildi: MCP Inspector CLI + Claude Code (Bearer PAT), lokal. Qalıb: claude.ai/ChatGPT OAuth — Keycloak checklist (`AI-NATIVE-B-CONTRACT.md` B5) + public deploy, istifadəçi təsdiqi ilə
 
 ### C — Findings
 - [ ] C1. Sxem: repo, commit, fayl, sətirlər, kateqoriya, severity, fingerprint, status, səbəb, yaradan agent/token, təsdiqləyənlər
@@ -186,7 +186,17 @@ auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
   Brauzerdə əl ilə yoxlanmayıb. UI ingiliscədir (mövcud UI ilə uyğun).
 - Qeyd: push artıq hər dəfə dəyişən path-ları hesablayır (audit-də `paths` sayı üçün), əvvəl
   yalnız Protected Paths aktiv olanda hesablanırdı.
-- Növbəti addım: **B1** (MCP: server daxilində `/mcp` və ya ayrıca binary qərarı).
+- 2026-12-02: **B bitdi (B4-ün OAuth hissəsi qalır).** Müqavilə: `docs/AI-NATIVE-B-CONTRACT.md`
+  (B5 = sahibin əlavə tələbləri + Keycloak checklist). `/mcp` server daxilində, stateless Streamable
+  HTTP, protokol 2025-06-18 (+2025-03-26, 2025-11-25). 9 read-only tool, tool reyestri
+  (`src/mcp/tools.rs`), hər tool mövcud REST handler-dən daxili dispatch ilə keçir (eyni icazə).
+  Auth: `Bearer fr_` (yeni, REST-də də), Basic, JWT; MCP audience yalnız `/mcp`-də.
+  RFC 9728 metadata + `WWW-Authenticate resource_metadata`. Limitlər konfiqurasiya olunur
+  (`fullrepo.mcp.*`), rate limit PostgreSQL-də (`0006_mcp_call_windows`). Audit: hər çağırışa bir `mcp.call`.
+  Testlər: server 174/174, contract 190/190, CLI 160/160, clippy təmiz, web build/lint təmiz.
+  Real client: MCP Inspector CLI (9 tool + negativ hallar) və Claude Code — Claude SQL injection-u
+  MCP ilə tapdı. claude.ai/ChatGPT test olunmayıb (OAuth üçün Keycloak dəyişikliyi + deploy lazımdır).
+- Növbəti addım: **C1** (Findings sxemi). Paralel seçim: B4 OAuth (prod Keycloak — istifadəçi təsdiqi).
 
 ## 9. İş qaydası
 
