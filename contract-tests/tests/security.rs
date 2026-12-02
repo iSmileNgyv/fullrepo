@@ -33,7 +33,7 @@ fn security_headers_on_every_kind_of_response() {
     assert_security_headers(&repo.get("/content/a.txt").send());
     assert_security_headers(&repo.sync_post("/objects/download", &json!({"hashes": [sha256_hex(b"a")]})).send());
     // public endpoints
-    assert_security_headers(&login("nobody@contract.test", "x"));
+    assert_security_headers(&req("GET", "/api/auth/config").send());
 }
 
 #[test]
@@ -42,7 +42,7 @@ fn json_error_bodies_are_application_json() {
     for r in [
         req("GET", &repo.api("/info")).send(),
         repo.get("/commits/nothing-here").send(),
-        login("nobody@contract.test", "x"),
+        req("GET", "/api/auth/self").send(),
         repo.sync_post("/objects/missing", &json!({})).send(),
     ] {
         assert!(r.header("content-type").unwrap_or("").starts_with("application/json"), "{:?}", r.header("content-type"));
@@ -51,16 +51,8 @@ fn json_error_bodies_are_application_json() {
 
 // ------------------------------------------------------------------ rate limits (per client IP)
 //
-// An exhausted bucket is answered 429 RATE_LIMIT_EXCEEDED in the API error shape (exact tests below).
-// The looser helper tests only pin down that the request is refused and has no effect.
-
-fn limited(ip: &str, path: &str, body: serde_json::Value) -> Resp {
-    req("POST", path).header("X-Forwarded-For", ip).json(&body).send()
-}
-
-fn refused(r: &Resp) -> bool {
-    r.status == 429 || r.status == 401
-}
+// The browser login endpoints (`/auth/login`, `/auth/callback`) allow 30 requests per minute per
+// client IP; an exhausted bucket is answered 429 in the API error shape.
 
 fn assert_rate_limited(r: Resp) {
     assert_eq!(r.status, 429, "{}", r.text());
@@ -71,114 +63,42 @@ fn assert_rate_limited(r: Resp) {
     assert_eq!(v["message"], json!("Too many requests. Please try again later."));
 }
 
-#[test]
-fn login_is_throttled_after_five_attempts_per_ip_per_minute() {
-    let u = new_user();
-    let ip = fake_ip();
-    for i in 0..5 {
-        let r = limited(&ip, "/api/auth/login", json!({"email": u.email, "password": "wrong"}));
-        assert_eq!(r.status, 401, "attempt {i}: {}", r.text());
-    }
-    // even the right password is refused now
-    let r = limited(&ip, "/api/auth/login", json!({"email": u.email, "password": u.password}));
-    assert!(refused(&r), "{} {}", r.status, r.text());
-    // another address has its own budget; the refresh bucket is separate from the login bucket
-    limited(&fake_ip(), "/api/auth/login", json!({"email": u.email, "password": u.password})).expect(200);
-    assert_eq!(limited(&ip, "/api/auth/refresh", json!({"refreshToken": "nope"})).status, 401);
-    // successful logins use up the budget as well
-    let ip2 = fake_ip();
-    for _ in 0..5 {
-        limited(&ip2, "/api/auth/login", json!({"email": u.email, "password": u.password})).expect(200);
-    }
-    let r = limited(&ip2, "/api/auth/login", json!({"email": u.email, "password": u.password}));
-    assert!(refused(&r));
+fn start_login(header: (&str, &str)) -> Resp {
+    req("GET", "/auth/login").header(header.0, header.1).send()
 }
 
 #[test]
-fn register_is_throttled_after_three_accounts_per_ip_per_hour() {
+fn web_login_is_throttled_per_ip_per_minute() {
     let ip = fake_ip();
-    for _ in 0..3 {
-        let body = json!({"email": format!("rl-{}@contract.test", uniq()), "password": "abcdef"});
-        limited(&ip, "/api/auth/register", body).expect(200);
+    for _ in 0..30 {
+        start_login(("X-Forwarded-For", &ip)).expect(302);
     }
-    let email = format!("rl-{}@contract.test", uniq());
-    let body = json!({"email": email, "password": "abcdef"});
-    let r = limited(&ip, "/api/auth/register", body.clone());
-    assert!(refused(&r), "{} {}", r.status, r.text());
-    // the refused attempt created no account: another address can register the same email
-    limited(&fake_ip(), "/api/auth/register", body).expect(200);
-}
-
-#[test]
-fn refresh_is_throttled_after_ten_attempts_per_ip_per_minute() {
-    let u = new_user();
-    let ip = fake_ip();
-    for i in 0..10 {
-        let r = limited(&ip, "/api/auth/refresh", json!({"refreshToken": format!("nope-{i}")}));
-        assert_eq!(r.status, 401);
-    }
-    let r = limited(&ip, "/api/auth/refresh", json!({"refreshToken": u.refresh}));
-    assert!(refused(&r), "{} {}", r.status, r.text());
-    // the refused call did not consume the token
-    limited(&fake_ip(), "/api/auth/refresh", json!({"refreshToken": u.refresh})).expect(200);
+    assert_rate_limited(start_login(("X-Forwarded-For", &ip)));
+    // another address has its own budget
+    start_login(("X-Forwarded-For", &fake_ip())).expect(302);
 }
 
 #[test]
 fn client_ip_is_the_first_x_forwarded_for_entry_then_x_real_ip() {
-    let u = new_user();
-    let bad = json!({"email": u.email, "password": "wrong"});
-    let good = json!({"email": u.email, "password": u.password});
     let first = fake_ip();
-    for i in 0..5 {
-        let hop = format!("{first}, 10.0.0.{}", i + 1);
-        assert_eq!(limited(&hop, "/api/auth/login", bad.clone()).status, 401);
+    for i in 0..30 {
+        start_login(("X-Forwarded-For", &format!("{first}, 10.0.0.{}", i + 1))).expect(302);
     }
     // the chain differs, the first entry does not: same bucket
-    assert!(refused(&limited(&format!("{first}, 10.9.9.9"), "/api/auth/login", good.clone())));
+    assert_eq!(start_login(("X-Forwarded-For", &format!("{first}, 10.9.9.9"))).status, 429);
     // a different first entry is a different client
-    limited(&format!("{}, {first}", fake_ip()), "/api/auth/login", good.clone()).expect(200);
+    start_login(("X-Forwarded-For", &format!("{}, {first}", fake_ip()))).expect(302);
 
     // without X-Forwarded-For, X-Real-IP is used
     let real = fake_ip();
-    for _ in 0..5 {
-        let r = req("POST", "/api/auth/login").header("X-Real-IP", &real).json(&bad).send();
-        assert_eq!(r.status, 401);
+    for _ in 0..30 {
+        start_login(("X-Real-IP", &real)).expect(302);
     }
-    let r = req("POST", "/api/auth/login").header("X-Real-IP", &real).json(&good).send();
-    assert!(refused(&r));
+    assert_eq!(start_login(("X-Real-IP", &real)).status, 429);
 }
 
 #[test]
-fn login_limit_answers_429_with_the_api_error_shape() {
-    let ip = fake_ip();
-    let body = json!({"email": "nobody@contract.test", "password": "x"});
-    for _ in 0..5 {
-        assert_eq!(limited(&ip, "/api/auth/login", body.clone()).status, 401);
-    }
-    assert_rate_limited(limited(&ip, "/api/auth/login", body));
-}
-
-#[test]
-fn register_limit_answers_429_with_the_api_error_shape() {
-    let ip = fake_ip();
-    for _ in 0..3 {
-        limited(&ip, "/api/auth/register", json!({"email": format!("rl-{}@contract.test", uniq()), "password": "abcdef"})).expect(200);
-    }
-    let body = json!({"email": format!("rl-{}@contract.test", uniq()), "password": "abcdef"});
-    assert_rate_limited(limited(&ip, "/api/auth/register", body));
-}
-
-#[test]
-fn refresh_limit_answers_429_with_the_api_error_shape() {
-    let ip = fake_ip();
-    for i in 0..10 {
-        assert_eq!(limited(&ip, "/api/auth/refresh", json!({"refreshToken": format!("nope-{i}")})).status, 401);
-    }
-    assert_rate_limited(limited(&ip, "/api/auth/refresh", json!({"refreshToken": "nope"})));
-}
-
-#[test]
-fn only_the_auth_endpoints_are_rate_limited() {
+fn api_endpoints_are_not_rate_limited() {
     let repo = new_repo();
     for _ in 0..30 {
         repo.get("/info").send().expect(200);

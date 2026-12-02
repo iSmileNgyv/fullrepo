@@ -1,11 +1,7 @@
-//! Authentication: register / login / refresh / self, JWT validation, PAT CRUD and token permissions.
+//! Authentication: Keycloak bearer validation, JIT provisioning, self, PAT CRUD and token permissions.
 mod common;
 use common::*;
 use serde_json::json;
-
-fn login_response_shape() -> T {
-    obj(vec![("accessToken", T::Str), ("refreshToken", T::Str), ("email", T::Str), ("userUid", T::Str)])
-}
 
 fn token_response_shape() -> T {
     obj(vec![
@@ -48,143 +44,57 @@ fn token_perm_shape() -> T {
     ])
 }
 
-// ------------------------------------------------------------------ register
+// ------------------------------------------------------------------ bearer tokens
 
 #[test]
-fn register_returns_tokens_and_identity() {
-    let email = format!("reg-{}@contract.test", uniq());
-    let v = register_with(&email, "abcdef", Some("Reg User")).ok();
-    assert_shape(&v, &login_response_shape());
-    assert_eq!(v["email"], json!(email));
-    assert!(is_uuid(v["userUid"].as_str().unwrap()), "userUid is a UUID: {v}");
-    // the refresh token is an opaque URL-safe string of ~43 chars
-    let rt = v["refreshToken"].as_str().unwrap();
-    assert!((40..=50).contains(&rt.len()), "refresh token length {}", rt.len());
-    assert!(rt.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+fn first_request_provisions_the_user_from_the_token() {
+    let sub = format!("sub-{}", uniq());
+    let email = format!("Jit-{}@Contract.Test", uniq());
+    let token = mint_with(&sub, &email, |c| c["name"] = json!("Jit User"));
+    let v = req("GET", "/api/auth/self").bearer(&token).send().ok();
+    assert_eq!(v["userUid"], json!(sub));
+    assert_eq!(v["email"], json!(email.to_lowercase()));
+    assert_eq!(v["displayName"], json!("Jit User"));
+    assert_eq!(v["isAdmin"], json!(false));
+    let again = req("GET", "/api/auth/self").bearer(&token).send().ok();
+    assert_eq!(again["userId"], v["userId"], "the same row is reused");
 }
 
 #[test]
-fn access_token_is_a_jwt_with_documented_claims() {
+fn wrong_audience_expired_and_wrong_issuer_are_401() {
     let u = new_user();
-    assert_eq!(u.access.split('.').count(), 3, "JWT has three parts");
-    let claims = jwt_claims(&u.access);
-    assert_eq!(claims["sub"], json!(u.email));
-    assert_eq!(claims["userUid"], json!(u.uid));
-    assert!(claims["userId"].is_i64() || claims["userId"].is_u64());
-    let iat = claims["iat"].as_i64().unwrap();
-    let exp = claims["exp"].as_i64().unwrap();
-    assert_eq!(exp - iat, 900, "access token lives 15 minutes");
-    assert!((iat - now_secs()).abs() < 120, "iat is about now");
+    let bad = [
+        mint_with(&u.uid, &u.email, |c| c["aud"] = json!(["aihub-api"])),
+        mint_with(&u.uid, &u.email, |c| c["exp"] = json!(now_secs() - 3600)),
+        mint_with(&u.uid, &u.email, |c| c["nbf"] = json!(now_secs() + 3600)),
+        mint_with(&u.uid, &u.email, |c| c["iss"] = json!("https://evil.example/realms/iso")),
+        mint_with(&u.uid, &u.email, |c| {
+            c.as_object_mut().unwrap().remove("aud");
+        }),
+    ];
+    for t in &bad {
+        assert_unauthorized(req("GET", "/api/auth/self").bearer(t).send());
+    }
+    // a token whose audience list merely contains ours is accepted
+    let ok = mint_with(&u.uid, &u.email, |c| c["aud"] = json!(["aihub-api", AUDIENCE]));
+    req("GET", "/api/auth/self").bearer(&ok).send().expect(200);
 }
 
 #[test]
-fn register_without_display_name_is_allowed() {
-    let email = format!("nodn-{}@contract.test", uniq());
-    register_with(&email, "abcdef", None).expect(200);
-}
-
-#[test]
-fn register_duplicate_email_is_rejected_as_invalid_credentials() {
-    let u = new_user();
-    let r = register_with(&u.email, "another-pass", None);
-    let v = expect_error(r, 401, "invalid_credentials");
-    assert_eq!(v["message"], json!("Invalid email or password"));
-}
-
-#[test]
-fn emails_are_case_insensitive() {
-    let u = new_user();
-    let upper = u.email.to_uppercase();
-    expect_error(register_with(&upper, "another-pass", None), 401, "invalid_credentials");
-    let v = login(&upper, "Secret-pass-1").ok();
-    assert_eq!(v["userUid"], json!(u.uid), "{v}");
-}
-
-#[test]
-fn register_validation_errors_are_400() {
-    for (label, body) in [
-        ("bad email", json!({"email": "not-an-email", "password": "abcdef"})),
-        ("short password", json!({"email": format!("v-{}@x.io", uniq()), "password": "abc"})),
-        ("missing password", json!({"email": format!("v-{}@x.io", uniq())})),
-        ("missing email", json!({"password": "abcdef"})),
-        ("blank email", json!({"email": "", "password": "abcdef"})),
-        ("long display name", json!({"email": format!("v-{}@x.io", uniq()), "password": "abcdef", "displayName": "n".repeat(256)})),
-    ] {
-        let r = req("POST", "/api/auth/register").fresh_ip().json(&body).send();
-        let v = expect_error(r, 400, "invalid_request");
-        assert!(!v["message"].as_str().unwrap().is_empty(), "{label}: {v}");
+fn removed_password_endpoints_are_gone() {
+    for p in ["/api/auth/register", "/api/auth/login", "/api/auth/refresh"] {
+        let r = req("POST", p).json(&json!({"email": "a@b.io", "password": "abcdef"})).send();
+        assert_eq!(r.status, 404, "{p} no longer exists");
     }
 }
 
 #[test]
-fn register_validation_message_names_the_field() {
-    let r = req("POST", "/api/auth/register").fresh_ip().json(&json!({"email": "x@y.io", "password": "abc"})).send();
-    let v = expect_error(r, 400, "invalid_request");
-    assert!(v["message"].as_str().unwrap().contains("password: Password must be between 6 and 255 characters"));
-}
-
-// ------------------------------------------------------------------ login
-
-#[test]
-fn login_returns_fresh_tokens_for_the_same_user() {
-    let u = new_user();
-    let v = login(&u.email, &u.password).ok();
-    assert_shape(&v, &login_response_shape());
-    assert_eq!(v["userUid"], json!(u.uid));
-    assert_eq!(v["email"], json!(u.email));
-    assert_ne!(v["refreshToken"], json!(u.refresh), "each login issues its own refresh token");
-    req("GET", "/api/auth/self").bearer(v["accessToken"].as_str().unwrap()).send().expect(200);
-}
-
-#[test]
-fn login_bad_credentials_are_401_with_a_generic_message() {
-    let u = new_user();
-    for r in [login(&u.email, "wrong-password"), login(&format!("ghost-{}@x.io", uniq()), "whatever")] {
-        let v = expect_error(r, 401, "invalid_credentials");
-        assert_eq!(v["message"], json!("Invalid email or password"), "no hint which half was wrong");
-    }
-}
-
-#[test]
-fn login_validation_errors() {
-    let r = req("POST", "/api/auth/login").fresh_ip().json(&json!({"email": "nope", "password": "x"})).send();
-    expect_error(r, 400, "invalid_request");
-    let r = req("POST", "/api/auth/login").fresh_ip().json(&json!({"email": "a@b.io", "password": ""})).send();
-    expect_error(r, 400, "invalid_request");
-}
-
-// ------------------------------------------------------------------ refresh
-
-#[test]
-fn refresh_rotates_the_refresh_token() {
-    let u = new_user();
-    let r = req("POST", "/api/auth/refresh").fresh_ip().json(&json!({"refreshToken": u.refresh})).send();
-    let v = r.ok();
-    assert_shape(&v, &login_response_shape());
-    assert_eq!(v["userUid"], json!(u.uid));
-    assert_ne!(v["refreshToken"], json!(u.refresh));
-    req("GET", "/api/auth/self").bearer(v["accessToken"].as_str().unwrap()).send().expect(200);
-
-    // the old token is single-use
-    let again = req("POST", "/api/auth/refresh").fresh_ip().json(&json!({"refreshToken": u.refresh})).send();
-    expect_error(again, 401, "invalid_credentials");
-    // the new one works
-    req("POST", "/api/auth/refresh").fresh_ip().json(&json!({"refreshToken": v["refreshToken"]})).send().expect(200);
-}
-
-#[test]
-fn refresh_with_unknown_token_is_401() {
-    let r = req("POST", "/api/auth/refresh").fresh_ip().json(&json!({"refreshToken": "definitely-not-a-token"})).send();
-    expect_error(r, 401, "invalid_credentials");
-}
-
-#[test]
-fn auth_endpoints_need_no_credentials_but_everything_else_does() {
-    // register/login/refresh are public (they answered above without Authorization); a sample of the rest is not.
+fn only_config_and_web_login_need_no_credentials() {
     for (m, p) in [
         ("GET", "/api/auth/self"),
         ("GET", "/api/auth/tokens"),
         ("POST", "/api/auth/tokens"),
+        ("GET", "/api/me/access"),
         ("GET", "/api/repositories"),
         ("POST", "/api/repositories"),
         ("GET", "/api/repositories/anything/info"),
@@ -193,6 +103,24 @@ fn auth_endpoints_need_no_credentials_but_everything_else_does() {
     ] {
         assert_unauthorized(req(m, p).send());
     }
+    let v = req("GET", "/api/auth/config").send().ok();
+    assert_shape(
+        &v,
+        &obj(vec![
+            ("issuer", T::Str),
+            ("audience", T::Str),
+            ("cliClientId", T::Str),
+            ("scopes", T::Str),
+            ("authorizationEndpoint", T::Str),
+            ("tokenEndpoint", T::Str),
+            ("deviceAuthorizationEndpoint", T::Str),
+            ("loginUrl", T::Str),
+            ("logoutUrl", T::Str),
+        ]),
+    );
+    assert_eq!(v["audience"], json!(AUDIENCE));
+    let r = req("GET", "/auth/login").fresh_ip().send().expect(302);
+    assert!(r.header("location").unwrap().contains("code_challenge_method=S256"));
 }
 
 // ------------------------------------------------------------------ self + JWT validation
@@ -201,9 +129,21 @@ fn auth_endpoints_need_no_credentials_but_everything_else_does() {
 fn self_with_jwt() {
     let u = new_user();
     let v = req("GET", "/api/auth/self").auth(&u.jwt()).send().ok();
-    assert_shape(&v, &obj(vec![("userId", T::Int), ("userUid", T::Str), ("email", T::Str), ("tokenId", T::OptInt)]));
+    assert_shape(
+        &v,
+        &obj(vec![
+            ("userId", T::Int),
+            ("userUid", T::Str),
+            ("email", T::Str),
+            ("displayName", T::OptStr),
+            ("isAdmin", T::Bool),
+            ("tokenId", T::OptInt),
+            ("authMethod", T::Str),
+        ]),
+    );
     assert_eq!(v["email"], json!(u.email));
     assert_eq!(v["userUid"], json!(u.uid));
+    assert_eq!(v["authMethod"], json!("bearer"));
     assert!(v["tokenId"].is_null(), "tokenId is only set for PAT authentication");
 }
 
@@ -214,6 +154,15 @@ fn self_with_pat_reports_the_token_id() {
     let v = req("GET", "/api/auth/self").auth(&basic(&u, &pat)).send().ok();
     assert_eq!(v["tokenId"], json!(pat.id));
     assert_eq!(v["email"], json!(u.email));
+    assert_eq!(v["authMethod"], json!("pat"));
+}
+
+#[test]
+fn pat_creation_requires_sso() {
+    let u = new_user();
+    let pat = new_pat(&u, "cli");
+    let r = req("POST", "/api/auth/tokens").auth(&basic(&u, &pat)).json(&json!({"tokenName": "second"})).send();
+    expect_error(r, 403, "sso_required");
 }
 
 #[test]
@@ -235,21 +184,41 @@ fn garbage_and_tampered_bearer_tokens_are_401() {
 }
 
 #[test]
-fn expired_or_foreign_signed_jwts_are_401() {
+fn foreign_signed_hs256_and_unsigned_tokens_are_401() {
     let u = new_user();
-    let claims_old = json!({"sub": u.email, "userId": 1, "userUid": u.uid, "iat": now_secs() - 7200, "exp": now_secs() - 3600});
-    let claims_new = json!({"sub": u.email, "userId": 1, "userUid": u.uid, "iat": now_secs(), "exp": now_secs() + 3600});
+    let claims = json!({"sub": u.uid, "iss": issuer(), "aud": [AUDIENCE], "email": u.email, "iat": now_secs(), "exp": now_secs() + 3600});
     let hdr = json!({"alg": "HS256"});
     let tokens = [
-        forge_jwt(b"an-unrelated-secret-of-at-least-32-bytes!", &hdr, &claims_old),
-        // right shape, wrong key
-        forge_jwt(b"an-unrelated-secret-of-at-least-32-bytes!", &hdr, &claims_new),
-        // alg none, unsigned
-        format!("{}.{}.", base64_url(json!({"alg": "none"}).to_string().as_bytes()), base64_url(claims_new.to_string().as_bytes())),
+        forge_jwt(b"an-unrelated-secret-of-at-least-32-bytes!", &hdr, &claims),
+        format!("{}.{}.", base64_url(json!({"alg": "none"}).to_string().as_bytes()), base64_url(claims.to_string().as_bytes())),
     ];
     for t in tokens.iter() {
         assert_unauthorized(req("GET", "/api/auth/self").bearer(t).send());
     }
+}
+
+#[test]
+fn me_access_follows_the_shared_access_contract() {
+    let repo = new_repo();
+    let v = req("GET", "/api/me/access")
+        .auth(&repo.owner.jwt())
+        .query("resource", &format!("repo:{}", repo.key))
+        .send()
+        .ok();
+    assert_shape(
+        &v,
+        &obj(vec![
+            ("user_id", T::Str),
+            ("roles", T::Any),
+            ("operations", T::Any),
+            ("sources", T::Any),
+            ("resource", T::Str),
+            ("version", T::Int),
+        ]),
+    );
+    assert_eq!(v["user_id"], json!(repo.owner.uid));
+    assert_eq!(v["roles"], json!(["owner"]));
+    assert!(v["operations"].as_array().unwrap().contains(&json!("repo.push")));
 }
 
 fn base64_url(b: &[u8]) -> String {
@@ -261,8 +230,8 @@ fn base64_url(b: &[u8]) -> String {
 fn bad_basic_credentials_are_401() {
     let u = new_user();
     let pat = new_pat(&u, "cli");
-    // the account password is not accepted over Basic, only a PAT
-    assert_eq!(req("GET", "/api/auth/self").basic(&u.email, &u.password).send().status, 401);
+    // only a PAT is accepted over Basic
+    assert_eq!(req("GET", "/api/auth/self").basic(&u.email, "Secret-pass-1").send().status, 401);
     assert_eq!(req("GET", "/api/auth/self").basic(&u.email, "fr_not-a-real-token").send().status, 401);
     assert_eq!(req("GET", "/api/auth/self").basic("nobody@contract.test", &pat.raw).send().status, 401);
     let other = new_user();

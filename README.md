@@ -19,7 +19,7 @@ ROADMAP.md           planned work
 ## Server
 
 ```bash
-cp .env.example .env              # set FULLREPO_JWT_SECRET: openssl rand -base64 48
+cp .env.example .env              # set the Keycloak client secret and your public URL (see deploy/README.md)
 docker compose up -d --build      # http://127.0.0.1:8081
 ```
 
@@ -34,7 +34,7 @@ cargo install --locked --path cli/crates/fullrepo-cli
 fullrepo init
 fullrepo add .
 fullrepo commit -m "first commit"
-fullrepo login --server http://127.0.0.1:8081 --email you@example.com
+fr login http://127.0.0.1:8081       # browser sign-in (SSO), stores a personal access token
 fullrepo push
 ```
 

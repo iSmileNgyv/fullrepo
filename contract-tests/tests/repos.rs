@@ -361,9 +361,14 @@ fn repo_permissions_errors() {
     // no user identifier
     expect_error(repo.put("/permissions", &perms(true)).send(), 400, "invalid_request");
     expect_error(repo.delete("/permissions").send(), 400, "invalid_request");
-    // unknown user
+    // unknown email: a pending invite (binds on that person's first verified login)
     let mut body = perms(true);
     body["userEmail"] = json!(format!("ghost-{}@contract.test", uniq()));
+    let v = repo.put("/permissions", &body).send().ok();
+    assert_eq!(v["pending"], json!(true));
+    // unknown uid: nothing to invite
+    let mut body = perms(true);
+    body["userUid"] = json!(format!("no-such-sub-{}", uniq()));
     let v = expect_error(repo.put("/permissions", &body).send(), 400, "invalid_request");
     assert_eq!(v["message"], json!("User not found"));
     // flags are mandatory

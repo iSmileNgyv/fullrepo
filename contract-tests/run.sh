@@ -19,6 +19,7 @@ SERVER_BIN="$ROOT/cli/target/release/fullrepo-server"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/fullrepo-contract.XXXXXX")"
 SERVER_PID=""
+IDP_PID=""
 
 cleanup() {
   if [[ -n "$SERVER_PID" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
@@ -26,6 +27,7 @@ cleanup() {
     for _ in $(seq 1 50); do kill -0 "$SERVER_PID" 2>/dev/null || break; sleep 0.1; done
     kill -9 "$SERVER_PID" 2>/dev/null || true
   fi
+  if [[ -n "$IDP_PID" ]]; then kill "$IDP_PID" 2>/dev/null || true; fi
   if [[ -z "${KEEP_SERVER_LOG:-}" ]]; then rm -rf "$TMP"; else echo "server log kept in $TMP"; fi
 }
 trap cleanup EXIT
@@ -82,10 +84,27 @@ wait_for() {
   echo "server did not become ready; log:" >&2; tail -50 "$TMP/server.log" >&2; exit 1
 }
 
+# Fake Keycloak: a static file server publishing the test JWKS at <issuer>/protocol/openid-connect/certs.
+# The tests sign tokens with fixtures/test-rsa.pem. A server started elsewhere (SERVER_URL) must be
+# configured with the same issuer: set FULLREPO_TEST_ISSUER and point fullrepo.auth.issuer at it.
+start_idp() {
+  local port
+  port="$(free_port)"
+  (cd "$HERE/fixtures/idp" && exec python3 -m http.server "$port" --bind 127.0.0.1 >"$TMP/idp.log" 2>&1) &
+  IDP_PID=$!
+  export FULLREPO_TEST_ISSUER="http://127.0.0.1:$port/realms/iso"
+  for _ in $(seq 1 50); do
+    [[ "$(curl -s -o /dev/null -w '%{http_code}' "$FULLREPO_TEST_ISSUER/protocol/openid-connect/certs" || true)" == 200 ]] && return 0
+    sleep 0.1
+  done
+  echo "fake IdP did not start" >&2; exit 1
+}
+
 if [[ -n "${SERVER_URL:-}" ]]; then
   export FULLREPO_BASE_URL="$SERVER_URL"
-  echo "using running server $FULLREPO_BASE_URL"
+  echo "using running server $FULLREPO_BASE_URL (FULLREPO_TEST_ISSUER=${FULLREPO_TEST_ISSUER:?set it to the issuer of that server})"
 else
+  start_idp
   PORT="$(free_port)"
   mkdir -p "$TMP/blobs"
   export FULLREPO_BASE_URL="http://127.0.0.1:$PORT"
@@ -98,6 +117,9 @@ else
   [[ -z "${KEEP_DB:-}" ]] && reset_schema "$DB"
   FULLREPO_DATABASE_URL="postgres://$PG_USER@$PG_HOST:$PG_PORT/$DB" \
   FULLREPO_PORT="$PORT" \
+  FULLREPO_AUTH_ISSUER="$FULLREPO_TEST_ISSUER" \
+  FULLREPO_PUBLIC_BASE_URL="$FULLREPO_BASE_URL" \
+  FULLREPO_AUTH_COOKIE_SECURE=false \
   FULLREPO_BLOB_PATH="$TMP/blobs" \
     "$SERVER_BIN" >"$TMP/server.log" 2>&1 &
   SERVER_PID=$!

@@ -22,14 +22,10 @@ fn missing_required_query_parameter_is_400() {
 #[test]
 fn malformed_json_is_400() {
     let repo = new_repo();
-    let r = req("POST", "/api/auth/register").fresh_ip().raw(b"{nope".to_vec(), "application/json").send();
-    assert_eq!(r.status, 400, "{}", r.text());
     let r = req("POST", &repo.api("/branches")).auth(&repo.auth()).raw(b"{nope".to_vec(), "application/json").send();
     assert_eq!(r.status, 400);
     let r = req("POST", &repo.api("/branches")).auth(&repo.auth()).send();
     assert_eq!(r.status, 400);
-    let r = req("POST", "/api/auth/refresh").fresh_ip().json(&json!({})).send();
-    assert_eq!(r.status, 400, "refresh without a token");
 }
 
 #[test]
