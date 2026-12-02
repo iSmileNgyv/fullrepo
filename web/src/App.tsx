@@ -10,6 +10,7 @@ import BlamePage from './pages/BlamePage'
 import CommitsPage from './pages/CommitsPage'
 import CommitPage from './pages/CommitPage'
 import ComparePage from './pages/ComparePage'
+import ActivityPage from './pages/ActivityPage'
 import ReleasesPage from './pages/ReleasesPage'
 import Placeholder from './pages/Placeholder'
 import SettingsLayout from './pages/settings/SettingsLayout'
@@ -56,6 +57,7 @@ export default function App() {
                 <Route path="branches" element={<BranchesPage />} />
                 <Route path="tags" element={<TagsPage />} />
                 <Route path="releases" element={<ReleasesPage />} />
+                <Route path="activity" element={<ActivityPage />} />
                 <Route path="compare/*" element={<ComparePage />} />
                 <Route
                   path="pulls/*"

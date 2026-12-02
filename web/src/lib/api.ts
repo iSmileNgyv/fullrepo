@@ -323,7 +323,11 @@ export interface TaskTokenInput {
   ttlMinutes: number
   writablePaths: string[]
   canMerge: boolean
+  kind?: TokenKind
+  agent?: string
 }
+
+export type TokenKind = 'human' | 'ai'
 
 export interface TaskToken {
   id: number
@@ -337,6 +341,8 @@ export interface TaskToken {
   lastUsedAt: string | null
   revoked: boolean
   parentTokenId: number | null
+  kind?: TokenKind
+  agent?: string | null
 }
 
 export interface CreatedTaskToken {
@@ -348,6 +354,56 @@ export interface CreatedTaskToken {
   repoKey: string
   writablePaths: string[]
   canMerge: boolean
+  kind?: TokenKind
+  agent?: string | null
+}
+
+export type AuditOutcome = 'allowed' | 'blocked' | 'failed'
+
+export interface AuditEvent {
+  id: number
+  occurredAt: string
+  actorKind: TokenKind
+  agent: string | null
+  userEmail: string | null
+  tokenId: number | null
+  tokenName: string | null
+  tokenPrefix: string | null
+  action: string
+  target: string | null
+  outcome: AuditOutcome
+  reason: string | null
+  details: Record<string, unknown> | null
+}
+
+export interface AuditPage {
+  events: AuditEvent[]
+  nextBefore: number | null
+}
+
+export interface AuditQuery {
+  actor?: 'ai' | 'human'
+  outcome?: AuditOutcome
+  action?: string
+  tokenId?: number
+  before?: number
+  limit?: number
+}
+
+export interface AuditAgentSummary {
+  agent: string | null
+  tokens: number
+  events: number
+  blocked: number
+  lastSeenAt: string | null
+}
+
+export interface AuditSummary {
+  since: string
+  total: number
+  ai: number
+  blocked: number
+  agents: AuditAgentSummary[]
 }
 
 export interface RepoToken {
@@ -545,6 +601,9 @@ export const api = {
   createTaskToken: (key: string, body: TaskTokenInput) =>
     post<CreatedTaskToken>(`${repoBase(key)}/task-tokens`, body),
   revokeTaskToken: (key: string, id: number) => del(`${repoBase(key)}/task-tokens/${id}`),
+  audit: (key: string, q: AuditQuery) => json<AuditPage>(`${repoBase(key)}/audit${qs({ ...q })}`),
+  auditSummary: (key: string, days = 7) =>
+    json<AuditSummary>(`${repoBase(key)}/audit/summary${qs({ days })}`),
   repoTokens: (key: string) => json<{ tokens: RepoToken[] }>(`${repoBase(key)}/tokens`),
   effectivePathRules: (key: string) => json<EffectivePathRules>(`${repoBase(key)}/path-rules/effective`),
 
