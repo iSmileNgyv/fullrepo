@@ -47,6 +47,7 @@ pub struct Fullrepo {
     pub database: Database,
     pub storage: Storage,
     pub security: Security,
+    pub auth: Auth,
     pub cors: Cors,
     pub rate_limits: RateLimits,
     pub gc: Gc,
@@ -83,24 +84,62 @@ impl Default for LocalStorage {
 #[derive(Clone, Default, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Security {
-    pub jwt: Jwt,
     pub master_key: String,
 }
 
+/// Identity provider (Keycloak, realm `iso`) and web-login settings. Keycloak only says who the
+/// caller is; every permission lives in FullRepo's database. Keys may be written in kebab-case
+/// (`web-client-id`) or snake_case (`web_client_id`).
 #[derive(Clone, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
-pub struct Jwt {
-    pub secret: String,
-    pub access_ttl_seconds: u64,
-    pub refresh_ttl_seconds: i64,
+pub struct Auth {
+    /// Issuer URL (`iss`); endpoints are derived as `<issuer>/protocol/openid-connect/...`.
+    pub issuer: String,
+    /// Server-side base for calls to the IdP (JWKS, token endpoint) when it differs from the
+    /// public issuer, e.g. a container-network address. Empty = use `issuer`.
+    #[serde(alias = "internal_issuer")]
+    pub internal_issuer: String,
+    /// Required `aud` of bearer tokens.
+    pub audience: String,
+    /// Confidential client used by the web login (BFF).
+    #[serde(alias = "web_client_id")]
+    pub web_client_id: String,
+    #[serde(alias = "web_client_secret")]
+    pub web_client_secret: String,
+    /// Public client used by `fr login` (Device Authorization Grant).
+    #[serde(alias = "cli_client_id")]
+    pub cli_client_id: String,
+    /// Emails (verified at the IdP) that become platform admins on first login.
+    #[serde(alias = "bootstrap_admins")]
+    pub bootstrap_admins: Vec<String>,
+    /// Externally visible base URL of this server (redirect, post-logout and cookie origin).
+    #[serde(alias = "public_base_url")]
+    pub public_base_url: String,
+    /// `Secure` attribute of the session cookie. Turn off only for plain-http local development.
+    #[serde(alias = "cookie_secure")]
+    pub cookie_secure: bool,
+    /// Allowed clock skew for `exp`/`nbf`.
+    #[serde(alias = "leeway_seconds")]
+    pub leeway_seconds: u64,
+    /// Minimum time between JWKS refetches triggered by unknown key ids.
+    #[serde(alias = "jwks_refetch_cooldown_seconds")]
+    pub jwks_refetch_cooldown_seconds: u64,
 }
 
-impl Default for Jwt {
+impl Default for Auth {
     fn default() -> Self {
         Self {
-            secret: "VGhpcyBJcyBBIFZlcnkgTG9uZyBBbmQgU2VjdXJlIFNlY3JldCBLZXkgRm9yIENocm9ub1ZDUyBBcHBsaWNhdGlvbiAyMDI1".into(),
-            access_ttl_seconds: 900,
-            refresh_ttl_seconds: 604800,
+            issuer: "https://auth.iso.com.az/realms/iso".into(),
+            internal_issuer: String::new(),
+            audience: "fullrepo-api".into(),
+            web_client_id: "fullrepo-web".into(),
+            web_client_secret: String::new(),
+            cli_client_id: "fullrepo-cli".into(),
+            bootstrap_admins: Vec::new(),
+            public_base_url: "http://localhost:8081".into(),
+            cookie_secure: true,
+            leeway_seconds: 30,
+            jwks_refetch_cooldown_seconds: 10,
         }
     }
 }
@@ -132,18 +171,15 @@ impl Default for Cors {
 #[derive(Clone, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct RateLimits {
+    /// `/auth/login` and `/auth/callback` attempts per IP per minute.
     pub login: u32,
-    pub register: u32,
-    pub refresh: u32,
     pub concurrent_uploads: u32,
 }
 
 impl Default for RateLimits {
     fn default() -> Self {
         Self {
-            login: 5,
-            register: 3,
-            refresh: 10,
+            login: 30,
             concurrent_uploads: 8,
         }
     }
@@ -226,9 +262,14 @@ impl Config {
             "FULLREPO_DATABASE_URL" => config.fullrepo.database.url,
             "FULLREPO_BLOB_PATH" => config.fullrepo.storage.local.base_path,
             "FULLREPO_SECURITY_MASTER_KEY" => config.fullrepo.security.master_key,
-            "FULLREPO_JWT_SECRET" => config.fullrepo.security.jwt.secret,
-            "FULLREPO_SECURITY_JWT_ACCESS_TTL_SECONDS" => config.fullrepo.security.jwt.access_ttl_seconds,
-            "FULLREPO_SECURITY_JWT_REFRESH_TTL_SECONDS" => config.fullrepo.security.jwt.refresh_ttl_seconds,
+            "FULLREPO_AUTH_ISSUER" => config.fullrepo.auth.issuer,
+            "FULLREPO_AUTH_INTERNAL_ISSUER" => config.fullrepo.auth.internal_issuer,
+            "FULLREPO_AUTH_AUDIENCE" => config.fullrepo.auth.audience,
+            "FULLREPO_AUTH_WEB_CLIENT_ID" => config.fullrepo.auth.web_client_id,
+            "FULLREPO_AUTH_WEB_CLIENT_SECRET" => config.fullrepo.auth.web_client_secret,
+            "FULLREPO_AUTH_CLI_CLIENT_ID" => config.fullrepo.auth.cli_client_id,
+            "FULLREPO_PUBLIC_BASE_URL" => config.fullrepo.auth.public_base_url,
+            "FULLREPO_AUTH_COOKIE_SECURE" => config.fullrepo.auth.cookie_secure,
             "FULLREPO_CORS_ALLOWED_ORIGINS" => config.fullrepo.cors.allowed_origins,
             "FULLREPO_CORS_ALLOWED_METHODS" => config.fullrepo.cors.allowed_methods,
             "FULLREPO_CORS_ALLOWED_HEADERS" => config.fullrepo.cors.allowed_headers,
@@ -239,10 +280,15 @@ impl Config {
             "FULLREPO_GC_GRACE_PERIOD" => config.fullrepo.gc.grace_period,
             "FULLREPO_GC_INTERVAL" => config.fullrepo.gc.interval,
             "FULLREPO_RATE_LIMITS_LOGIN" => config.fullrepo.rate_limits.login,
-            "FULLREPO_RATE_LIMITS_REGISTER" => config.fullrepo.rate_limits.register,
-            "FULLREPO_RATE_LIMITS_REFRESH" => config.fullrepo.rate_limits.refresh,
             "FULLREPO_RATE_LIMITS_CONCURRENT_UPLOADS" => config.fullrepo.rate_limits.concurrent_uploads,
         );
+        if let Ok(value) = env::var("FULLREPO_AUTH_BOOTSTRAP_ADMINS") {
+            config.fullrepo.auth.bootstrap_admins = value
+                .split(',')
+                .map(|email| email.trim().to_owned())
+                .filter(|email| !email.is_empty())
+                .collect();
+        }
         if let Ok(value) = env::var("FULLREPO_DB_USERNAME") {
             config.fullrepo.database.username = Some(value);
         }

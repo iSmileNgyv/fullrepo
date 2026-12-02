@@ -1,10 +1,21 @@
+//! Request authentication.
+//!
+//! Three credentials identify a caller, all resolving to a row in `fullrepo_users`:
+//! * `Authorization: Bearer <JWT>` issued by Keycloak (realm `iso`) for audience `fullrepo-api`;
+//! * the `fr_session` cookie of the web login (see `web_auth`);
+//! * `Authorization: Basic <email|uid>:fr_<token>`, a personal access token (PAT) for CI, scripts
+//!   and the CLI. PATs can only be minted by a caller who signed in through SSO.
+//!
+//! Keycloak says who the caller is; what they may do is decided from FullRepo's own tables.
+
 use crate::{
     error::{ApiError, Input, Result},
-    AppState,
+    oidc::Identity,
+    web_auth, AppState,
 };
 use axum::{
     extract::{Extension, Path, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, Method, StatusCode},
     routing::{delete, get, post},
     Json, Router,
 };
@@ -13,12 +24,22 @@ use base64::{
     Engine,
 };
 use chrono::{Duration, NaiveDateTime, Utc};
-use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use sqlx::{PgConnection, PgPool};
+use sqlx::PgPool;
+
+/// How the caller proved who they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Via {
+    /// Keycloak access token in `Authorization: Bearer`.
+    Bearer,
+    /// Server-side web session (cookie).
+    Session,
+    /// Personal access token (`fr_...`, HTTP Basic).
+    Pat,
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,58 +47,52 @@ pub struct User {
     pub user_id: i64,
     pub user_uid: String,
     pub email: String,
+    pub display_name: Option<String>,
+    pub is_admin: bool,
     pub token_id: Option<i64>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Claims {
-    user_id: i64,
-    user_uid: String,
-    sub: String,
-    iat: u64,
-    exp: u64,
+    pub auth_method: Via,
 }
 
 pub fn now() -> NaiveDateTime {
     Utc::now().naive_utc()
 }
 
+/// Routes behind the authentication middleware.
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/auth/register", post(register))
-        .route("/api/auth/login", post(login))
-        .route("/api/auth/refresh", post(refresh))
         .route("/api/auth/self", get(current_user))
         .route("/api/auth/tokens", post(create_token).get(list_tokens))
         .route("/api/auth/tokens/{token_id}", delete(revoke_token))
+}
+
+/// Routes that need no credentials.
+pub fn public_routes() -> Router<AppState> {
+    Router::new().route("/api/auth/config", get(auth_config))
 }
 
 pub fn unauthorized() -> ApiError {
     ApiError::new(401, "unauthorized", "Unauthorized")
 }
 
-fn invalid_credentials() -> ApiError {
-    ApiError::new(401, "invalid_credentials", "Invalid email or password")
-}
-
-pub async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<User> {
-    let value = headers
+pub async fn authenticate(state: &AppState, headers: &HeaderMap, method: &Method) -> Result<User> {
+    let Some(value) = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .ok_or_else(unauthorized)?;
+    else {
+        if headers.contains_key(header::AUTHORIZATION) {
+            return Err(unauthorized());
+        }
+        return match web_auth::cookie(headers, web_auth::SESSION_COOKIE) {
+            Some(cookie) => web_auth::authenticate_session(state, headers, method, &cookie).await,
+            None => Err(unauthorized()),
+        };
+    };
     if let Some(jwt) = value.strip_prefix("Bearer ") {
-        let mut validation = Validation::new(Algorithm::HS256);
-        validation.leeway = 0;
-        let claims = decode::<Claims>(jwt, &DecodingKey::from_secret(&state.jwt_key), &validation)
-            .map_err(|_| unauthorized())?
-            .claims;
-        return Ok(User {
-            user_id: claims.user_id,
-            user_uid: claims.user_uid,
-            email: claims.sub,
-            token_id: None,
-        });
+        let claims = state
+            .oidc
+            .validate(jwt.trim(), &state.config.fullrepo.auth.audience)
+            .await?;
+        return provision(state, &claims.identity()?, Via::Bearer).await;
     }
     let Some((scheme, encoded)) = value.split_once(' ') else {
         return Err(unauthorized());
@@ -93,14 +108,14 @@ pub async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<User>
     }
 
     let prefix: String = token.chars().take(10).collect();
-    let candidates = sqlx::query_as::<_, (i64, String, String, i64, String)>(
-        "SELECT u.id, u.user_uid, u.email, t.id, t.token_hash
+    let candidates = sqlx::query_as::<_, (i64, String, String, Option<String>, bool, i64, String)>(
+        "SELECT u.id, u.user_uid, u.email, u.display_name, u.is_admin, t.id, t.token_hash
          FROM fullrepo_users u JOIN fullrepo_user_tokens t ON t.user_id = u.id
          WHERE (u.email = lower($1) OR u.user_uid = $1) AND u.is_active
            AND t.token_prefix = $2 AND NOT t.is_revoked AND (t.expires_at IS NULL OR t.expires_at > $3)",
     ).bind(identifier).bind(prefix).bind(now()).fetch_all(&state.pool).await?;
-    for (user_id, user_uid, email, token_id, hash) in candidates {
-        if check_password(token.to_owned(), hash).await? {
+    for (user_id, user_uid, email, display_name, is_admin, token_id, hash) in candidates {
+        if verify_token(token.to_owned(), hash).await? {
             let updated = sqlx::query("UPDATE fullrepo_user_tokens SET last_used_at = $2 WHERE id = $1 AND NOT is_revoked")
                 .bind(token_id).bind(now()).execute(&state.pool).await?;
             if updated.rows_affected() == 1 {
@@ -108,7 +123,10 @@ pub async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<User>
                     user_id,
                     user_uid,
                     email,
+                    display_name,
+                    is_admin,
                     token_id: Some(token_id),
+                    auth_method: Via::Pat,
                 });
             }
         }
@@ -116,7 +134,146 @@ pub async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<User>
     Err(unauthorized())
 }
 
-async fn check_password(raw: String, hash: String) -> Result<bool> {
+#[derive(sqlx::FromRow)]
+struct UserRow {
+    id: i64,
+    user_uid: String,
+    email: String,
+    display_name: Option<String>,
+    is_active: bool,
+    email_verified: bool,
+    is_admin: bool,
+}
+
+const USER_COLUMNS: &str = "id,user_uid,email,display_name,is_active,email_verified,is_admin";
+
+/// Just-in-time provisioning: maps a verified token identity (`sub` = `user_uid`) to its
+/// `fullrepo_users` row, creating it on the first request and refreshing email and name on
+/// later ones. Pending email invitations are bound when the email is (newly) verified.
+pub async fn provision(state: &AppState, identity: &Identity, via: Via) -> Result<User> {
+    let seed_admin = identity.email_verified
+        && state
+            .config
+            .fullrepo
+            .auth
+            .bootstrap_admins
+            .iter()
+            .any(|email| email.trim().eq_ignore_ascii_case(&identity.email));
+    let existing: Option<UserRow> = sqlx::query_as(&format!(
+        "SELECT {USER_COLUMNS} FROM fullrepo_users WHERE user_uid = $1"
+    ))
+    .bind(&identity.sub)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (row, bind_invites) = match existing {
+        Some(row) => {
+            if !row.is_active {
+                return Err(ApiError::new(
+                    401,
+                    "account_disabled",
+                    "This account is disabled",
+                ));
+            }
+            let name = identity.name.clone().or(row.display_name.clone());
+            let unchanged = row.email == identity.email
+                && row.email_verified == identity.email_verified
+                && row.display_name == name
+                && (row.is_admin || !seed_admin);
+            let bind = identity.email_verified
+                && (!row.email_verified || row.email != identity.email);
+            if unchanged {
+                (row, false)
+            } else {
+                let updated = sqlx::query_as(&format!(
+                    "UPDATE fullrepo_users SET email=$2,email_verified=$3,display_name=$4,
+                     is_admin=is_admin OR $5,updated_at=$6 WHERE id=$1 RETURNING {USER_COLUMNS}"
+                ))
+                .bind(row.id)
+                .bind(&identity.email)
+                .bind(identity.email_verified)
+                .bind(name)
+                .bind(seed_admin)
+                .bind(now())
+                .fetch_one(&state.pool)
+                .await
+                .map_err(email_conflict)?;
+                (updated, bind)
+            }
+        }
+        None => {
+            let row = sqlx::query_as(&format!(
+                "INSERT INTO fullrepo_users
+                 (user_uid,email,display_name,is_active,email_verified,is_admin,created_at)
+                 VALUES ($1,$2,$3,true,$4,$5,$6)
+                 ON CONFLICT (user_uid) DO UPDATE SET updated_at=excluded.created_at
+                 RETURNING {USER_COLUMNS}"
+            ))
+            .bind(&identity.sub)
+            .bind(&identity.email)
+            .bind(&identity.name)
+            .bind(identity.email_verified)
+            .bind(seed_admin)
+            .bind(now())
+            .fetch_one(&state.pool)
+            .await
+            .map_err(email_conflict)?;
+            (row, identity.email_verified)
+        }
+    };
+    if bind_invites {
+        bind_pending_invites(&state.pool, row.id, &row.email).await?;
+    }
+    Ok(User {
+        user_id: row.id,
+        user_uid: row.user_uid,
+        email: row.email,
+        display_name: row.display_name,
+        is_admin: row.is_admin,
+        token_id: None,
+        auth_method: via,
+    })
+}
+
+fn email_conflict(error: sqlx::Error) -> ApiError {
+    if error
+        .as_database_error()
+        .is_some_and(|error| error.is_unique_violation())
+    {
+        return ApiError::new(
+            409,
+            "email_conflict",
+            "Another account already uses this email address",
+        );
+    }
+    error.into()
+}
+
+/// Turns invitations sent to a now-verified email into repository memberships.
+async fn bind_pending_invites(pool: &PgPool, user_id: i64, email: &str) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO fullrepo_repo_permissions
+         (repository_id,user_id,can_read,can_pull,can_push,can_create_branch,can_delete_branch,
+          can_merge,can_create_tag,can_delete_tag,can_manage_repo,can_bypass_task_policy,created_at)
+         SELECT repository_id,$1,can_read,can_pull,can_push,can_create_branch,can_delete_branch,
+          can_merge,can_create_tag,can_delete_tag,can_manage_repo,can_bypass_task_policy,$3
+         FROM fullrepo_pending_invites WHERE email=$2
+         ON CONFLICT (user_id,repository_id) DO NOTHING",
+    )
+    .bind(user_id)
+    .bind(email)
+    .bind(now())
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM fullrepo_pending_invites WHERE email=$1")
+        .bind(email)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn verify_token(raw: String, hash: String) -> Result<bool> {
     if raw.len() > 72 {
         return Ok(false);
     }
@@ -126,9 +283,9 @@ async fn check_password(raw: String, hash: String) -> Result<bool> {
         .map_err(ApiError::internal)
 }
 
-async fn hash_password(raw: String) -> Result<String> {
+async fn hash_token(raw: String) -> Result<String> {
     if raw.len() > 72 {
-        return Err(ApiError::bad("password cannot be more than 72 bytes"));
+        return Err(ApiError::bad("token cannot be more than 72 bytes"));
     }
     tokio::task::spawn_blocking(move || bcrypt::hash_with_result(raw, 10))
         .await
@@ -137,7 +294,7 @@ async fn hash_password(raw: String) -> Result<String> {
         .map_err(ApiError::internal)
 }
 
-fn random_token() -> Result<String> {
+pub fn random_token() -> Result<String> {
     let mut random = [0; 32];
     OsRng
         .try_fill_bytes(&mut random)
@@ -145,204 +302,24 @@ fn random_token() -> Result<String> {
     Ok(URL_SAFE_NO_PAD.encode(random))
 }
 
-fn refresh_hash(token: &str) -> String {
-    STANDARD.encode(Sha256::digest(token))
-}
-
-async fn session(
-    state: &AppState,
-    connection: &mut PgConnection,
-    user: User,
-) -> Result<Json<Value>> {
-    let refresh_token = random_token()?;
-    let created = now();
-    let ttl = Duration::try_seconds(state.config.fullrepo.security.jwt.refresh_ttl_seconds)
-        .and_then(|ttl| created.checked_add_signed(ttl))
-        .ok_or_else(|| ApiError::internal("invalid refresh TTL"))?;
-    sqlx::query("INSERT INTO fullrepo_refresh_tokens (user_id,token_hash,created_at,expires_at) VALUES ($1,$2,$3,$4)")
-        .bind(user.user_id).bind(refresh_hash(&refresh_token)).bind(created).bind(ttl)
-        .execute(connection).await?;
-    let iat = Utc::now().timestamp() as u64;
-    let mut header = Header::new(Algorithm::HS256);
-    header.typ = None;
-    let claims = Claims {
-        user_id: user.user_id,
-        user_uid: user.user_uid,
-        sub: user.email,
-        iat,
-        exp: iat.saturating_add(state.config.fullrepo.security.jwt.access_ttl_seconds),
-    };
-    let access_token = encode(&header, &claims, &EncodingKey::from_secret(&state.jwt_key))
-        .map_err(ApiError::internal)?;
-    Ok(Json(
-        json!({"accessToken":access_token,"refreshToken":refresh_token,"email":claims.sub,"userUid":claims.user_uid}),
-    ))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Credentials {
-    email: Option<String>,
-    password: Option<String>,
-    display_name: Option<String>,
-}
-
-impl Credentials {
-    fn validate(self, registering: bool) -> Result<(String, String, Option<String>)> {
-        let email = self
-            .email
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| ApiError::validation("email", "Email is required"))?
-            .to_lowercase();
-        if email.encode_utf16().count() > 255 {
-            return Err(ApiError::validation(
-                "email",
-                "Email must not exceed 255 characters",
-            ));
-        }
-        if email.split_once('@').is_none_or(|(local, domain)| {
-            local.is_empty()
-                || domain.is_empty()
-                || domain.contains('@')
-                || domain.starts_with('.')
-                || domain.ends_with('.')
-                || domain.contains("..")
-                || email
-                    .chars()
-                    .any(|ch| ch.is_whitespace() || ch.is_control())
-        }) {
-            return Err(ApiError::validation("email", "Email must be valid"));
-        }
-        let password = self
-            .password
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| ApiError::validation("password", "Password is required"))?;
-        let minimum = if registering { 6 } else { 1 };
-        if !(minimum..=255).contains(&password.encode_utf16().count()) {
-            return Err(ApiError::validation(
-                "password",
-                &format!("Password must be between {minimum} and 255 characters"),
-            ));
-        }
-        if registering
-            && self
-                .display_name
-                .as_ref()
-                .is_some_and(|value| value.encode_utf16().count() > 255)
-        {
-            return Err(ApiError::validation(
-                "displayName",
-                "Display name must not exceed 255 characters",
-            ));
-        }
-        Ok((email, password, self.display_name))
-    }
-}
-
-async fn register(
-    State(state): State<AppState>,
-    Input(input): Input<Credentials>,
-) -> Result<Json<Value>> {
-    let (email, password, display_name) = input.validate(true)?;
-    let password_hash = hash_password(password).await?;
-    let mut tx = state.pool.begin().await?;
-    let user_uid = uuid::Uuid::new_v4().to_string();
-    let user_id = sqlx::query_scalar(
-        "INSERT INTO fullrepo_users (email,password_hash,display_name,user_uid,is_active,email_verified,created_at)
-         VALUES ($1,$2,$3,$4,true,false,$5) ON CONFLICT (email) DO NOTHING RETURNING id",
-    ).bind(&email).bind(password_hash).bind(display_name).bind(&user_uid).bind(now())
-        .fetch_optional(&mut *tx).await?.ok_or_else(invalid_credentials)?;
-    let response = session(
-        &state,
-        &mut tx,
-        User {
-            user_id,
-            user_uid,
-            email,
-            token_id: None,
-        },
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(response)
-}
-
-async fn login(
-    State(state): State<AppState>,
-    Input(input): Input<Credentials>,
-) -> Result<Json<Value>> {
-    let (email, password, _) = input.validate(false)?;
-    let (user_id, user_uid, hash) = sqlx::query_as::<_, (i64, String, Option<String>)>(
-        "SELECT id,user_uid,password_hash FROM fullrepo_users WHERE email = $1 AND is_active",
-    )
-    .bind(&email)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or_else(invalid_credentials)?;
-    if !check_password(password, hash.ok_or_else(invalid_credentials)?).await? {
-        return Err(invalid_credentials());
-    }
-    let mut tx = state.pool.begin().await?;
-    let response = session(
-        &state,
-        &mut tx,
-        User {
-            user_id,
-            user_uid,
-            email,
-            token_id: None,
-        },
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(response)
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Refresh {
-    refresh_token: Option<String>,
-}
-
-async fn refresh(
-    State(state): State<AppState>,
-    Input(input): Input<Refresh>,
-) -> Result<Json<Value>> {
-    let token = input
-        .refresh_token
-        .ok_or_else(|| ApiError::validation("refreshToken", "refreshToken is required"))?;
-    let mut tx = state.pool.begin().await?;
-    let user_id = sqlx::query_scalar(
-        "UPDATE fullrepo_refresh_tokens SET revoked_at = $2, updated_at = $2
-         WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > $2 RETURNING user_id",
-    )
-    .bind(refresh_hash(&token))
-    .bind(now())
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(invalid_credentials)?;
-    let (user_uid, email) =
-        sqlx::query_as("SELECT user_uid,email FROM fullrepo_users WHERE id = $1")
-            .bind(user_id)
-            .fetch_one(&mut *tx)
-            .await?;
-    let response = session(
-        &state,
-        &mut tx,
-        User {
-            user_id,
-            user_uid,
-            email,
-            token_id: None,
-        },
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(response)
-}
-
 async fn current_user(Extension(user): Extension<User>) -> Json<User> {
     Json(user)
+}
+
+/// What a client needs to start a login without hard-coding the identity provider.
+async fn auth_config(State(state): State<AppState>) -> Json<Value> {
+    let auth = &state.config.fullrepo.auth;
+    Json(json!({
+        "issuer": auth.issuer,
+        "audience": auth.audience,
+        "cliClientId": auth.cli_client_id,
+        "scopes": "openid profile email",
+        "authorizationEndpoint": state.oidc.public_endpoint("auth"),
+        "tokenEndpoint": state.oidc.public_endpoint("token"),
+        "deviceAuthorizationEndpoint": state.oidc.public_endpoint("auth/device"),
+        "loginUrl": "/auth/login",
+        "logoutUrl": "/auth/logout",
+    }))
 }
 
 #[derive(Deserialize)]
@@ -389,7 +366,7 @@ async fn new_token(pool: &PgPool, user: &User, input: TokenRequest) -> Result<Va
     }
     let raw_token = format!("fr_{}", random_token()?);
     let prefix: String = raw_token.chars().take(10).collect();
-    let hash = hash_password(raw_token.clone()).await?;
+    let hash = hash_token(raw_token.clone()).await?;
     let created = now();
     let expires = input
         .expires_in_days
@@ -410,11 +387,20 @@ async fn new_token(pool: &PgPool, user: &User, input: TokenRequest) -> Result<Va
     )
 }
 
+/// PATs are minted only by callers who signed in through SSO (bearer token or web session); a PAT
+/// cannot create further PATs.
 async fn create_token(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Input(input): Input<TokenRequest>,
 ) -> Result<Json<Value>> {
+    if user.auth_method == Via::Pat {
+        return Err(ApiError::new(
+            403,
+            "sso_required",
+            "Personal access tokens can only be created by a user signed in through SSO",
+        ));
+    }
     Ok(Json(new_token(&state.pool, &user, input).await?))
 }
 

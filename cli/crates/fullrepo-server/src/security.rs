@@ -159,32 +159,33 @@ pub async fn authenticate(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let limits = &state.config.fullrepo.rate_limits;
-    let limited = match request.uri().path() {
-        "/api/auth/login" => Some(("login", limits.login, MINUTE)),
-        "/api/auth/register" => Some(("register", limits.register, HOUR)),
-        "/api/auth/refresh" => Some(("refresh", limits.refresh, MINUTE)),
-        _ => None,
-    };
-    if let Some((action, limit, interval)) = limited.filter(|_| request.method() == Method::POST) {
-        if !state
-            .security
-            .allowed(client_ip(&request), action, limit, interval)
-        {
-            return ApiError::new(
-                429,
-                "rate_limit_exceeded",
-                "Too many requests. Please try again later.",
-            )
-            .into_response();
-        }
-    } else if request.method() != Method::OPTIONS {
-        match auth::authenticate(&state, request.headers()).await {
+    if request.method() != Method::OPTIONS {
+        match auth::authenticate(&state, request.headers(), request.method()).await {
             Ok(user) => {
                 request.extensions_mut().insert(user);
             }
             Err(error) => return error.into_response(),
         }
+    }
+    next.run(request).await
+}
+
+/// Per-IP limit for the browser login endpoints.
+pub async fn throttle(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    if matches!(request.uri().path(), "/auth/login" | "/auth/callback")
+        && !state.security.allowed(
+            client_ip(&request),
+            "login",
+            state.config.fullrepo.rate_limits.login,
+            MINUTE,
+        )
+    {
+        return ApiError::new(
+            429,
+            "rate_limit_exceeded",
+            "Too many requests. Please try again later.",
+        )
+        .into_response();
     }
     next.run(request).await
 }
@@ -210,13 +211,13 @@ pub async fn request(State(state): State<AppState>, request: Request, next: Next
             .await;
         }
         let cors = &state.config.fullrepo.cors;
-        let mut response = if invalid_cors(&request, cors) {
+        let mut response = if invalid_cors(&request, cors, &crate::web_auth::public_origin(&state)) {
             ApiError::new(403, "cors_rejected", "Origin not allowed").into_response()
         } else {
             next.run(request).await
         };
         let status = response.status();
-        if status == StatusCode::TOO_MANY_REQUESTS && path.starts_with("/api/auth/") {
+        if status == StatusCode::TOO_MANY_REQUESTS && (path.starts_with("/api/auth/") || path.starts_with("/auth/")) {
             audit(
                 &state,
                 &ip,
@@ -262,7 +263,7 @@ pub async fn request(State(state): State<AppState>, request: Request, next: Next
     }
 }
 
-fn invalid_cors(request: &Request, config: &Cors) -> bool {
+fn invalid_cors(request: &Request, config: &Cors, public_origin: &str) -> bool {
     let Some(origin) = request
         .headers()
         .get(header::ORIGIN)
@@ -270,6 +271,9 @@ fn invalid_cors(request: &Request, config: &Cors) -> bool {
     else {
         return false;
     };
+    if public_origin == origin {
+        return false;
+    }
     if !config
         .allowed_origins
         .split(',')
