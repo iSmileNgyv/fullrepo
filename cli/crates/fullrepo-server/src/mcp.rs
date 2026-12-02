@@ -230,7 +230,7 @@ async fn handle(
                 .unwrap_or(PRIMARY_VERSION);
             json!({"protocolVersion":version.name,"capabilities":{"tools":{"listChanged":false}},
                 "serverInfo":{"name":"fullrepo","version":env!("CARGO_PKG_VERSION")},
-                "instructions":"FullRepo tools are read-only and scoped to the caller's repository access."})
+                "instructions":"FullRepo tools are read-only, except the findings tools that report and update findings, and are scoped to the caller's repository access."})
         }
         "ping" => json!({}),
         "tools/list" => {
@@ -331,11 +331,11 @@ async fn call(
                 "Unknown tool or invalid arguments",
             ));
         };
-        if !tool.read_only {
+        if !tool.read_only && !tool.write_enabled {
             return Err(Failure::new(
                 StatusCode::FORBIDDEN,
                 "read_only",
-                "Only read-only tools may be called",
+                "Only read-only or write-enabled tools may be called",
             ));
         }
         tool.run(state, router, user, args, structured_objects)

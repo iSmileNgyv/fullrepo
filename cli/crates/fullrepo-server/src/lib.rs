@@ -11,6 +11,7 @@ pub mod config;
 mod diff;
 mod error;
 mod files;
+mod findings;
 pub mod gc;
 mod integrations;
 mod mcp;
@@ -136,6 +137,7 @@ impl AppState {
             .merge(authoring::routes())
             .merge(branches::routes())
             .merge(files::routes())
+            .merge(findings::routes())
             .merge(diff::routes())
             .merge(integrations::routes())
             .merge(mcp::routes(&self.config.fullrepo.mcp))

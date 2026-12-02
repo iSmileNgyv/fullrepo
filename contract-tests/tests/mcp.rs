@@ -77,11 +77,32 @@ fn transport_and_authentication() {
     names.sort_unstable();
     assert_eq!(
         names,
-        ["compare", "get_commit", "get_pull", "get_tree", "list_branches", "list_commits", "list_pulls", "list_repositories", "read_file",]
+        [
+            "compare",
+            "confirm_finding",
+            "get_commit",
+            "get_finding",
+            "get_pull",
+            "get_tree",
+            "list_branches",
+            "list_commits",
+            "list_findings",
+            "list_pulls",
+            "list_repositories",
+            "read_file",
+            "report_finding",
+            "update_finding_status",
+        ]
     );
     for tool in tools {
         assert!(tool["description"].is_string());
-        assert_eq!(tool["annotations"], json!({"readOnlyHint":true,"openWorldHint":false}));
+        let writes = ["report_finding", "confirm_finding", "update_finding_status"].contains(&tool["name"].as_str().unwrap());
+        let expected = if writes {
+            json!({"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false})
+        } else {
+            json!({"readOnlyHint":true,"openWorldHint":false})
+        };
+        assert_eq!(tool["annotations"], expected);
         assert_eq!(tool["inputSchema"]["type"], "object");
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         assert!(tool["inputSchema"]["properties"].is_object());

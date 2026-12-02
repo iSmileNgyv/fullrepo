@@ -582,6 +582,7 @@ async fn push(
         json!({"branch":branch,"from":current,"to":new_head,"commits":batch.len(),"paths":paths}),
     )
     .await;
+    crate::findings::recheck(&state, repo.id, branch, current.as_deref(), &new_head).await;
     Ok(Json(
         json!({"branch":branch,"oldHead":current,"newHead":new_head}),
     ))
