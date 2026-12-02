@@ -6,7 +6,7 @@
 > "Cari vəziyyət" bölməsini yenilə.
 >
 > Mənbə: Notion "Product Ideas — AI-native FullRepo" (8 konsept mockup) + müzakirə,
-> həmçinin docs müəllifinin tənqidi (2026-12-02). Status: **plan; kod hələ yazılmayıb.**
+> həmçinin docs müəllifinin tənqidi (2026-12-02). Status: **A tamamlandı (2026-12-02); növbəti B.**
 
 ---
 
@@ -112,10 +112,10 @@ auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
 ## 7. İş planı (development to-do — FullRepo funksiyası deyil)
 
 ### A — Bünövrə: agent kimliyi + audit
-- [ ] A1. Token-ə `kind` (human / ai) və `agent` (ad/model) sahəsi; Task Token-lərlə uyğunlaşdırma
-- [ ] A2. Audit Log cədvəli + yazıcı: token, agent, əməliyyat, obyekt, nəticə (icazə / blok); məzmun yazılmır
-- [ ] A3. Mövcud əməliyyatları audit-ə qoşmaq: push, read, path-rule bloku, merge, token yaratma/ləğvi
-- [ ] A4. Web UI: repo üzrə "AI activity" səhifəsi
+- [x] A1. Token-ə `kind` (human / ai) və `agent` (ad/model) sahəsi; Task Token-lərlə uyğunlaşdırma
+- [x] A2. Audit Log cədvəli + yazıcı: token, agent, əməliyyat, obyekt, nəticə (icazə / blok); məzmun yazılmır
+- [x] A3. Mövcud əməliyyatları audit-ə qoşmaq: push, read, path-rule bloku, merge, token yaratma/ləğvi
+- [x] A4. Web UI: repo üzrə "AI activity" səhifəsi
 
 ### B — MCP skeleti (read-only)
 - [ ] B1. MCP server: server daxilində `/mcp` endpoint və ya ayrıca binary (qərar B1-də verilir); PAT/Task Token ilə auth
@@ -176,10 +176,17 @@ auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
 
 ## 8. Cari vəziyyət (yenilə)
 
-- 2026-12-02: plan yazıldı, kod yoxdur. Növbəti addım: **A1**.
-- Bu planla əlaqəsiz, commit olunmamış dəyişikliklər: VS Code plugin 0.4.3 (commit
-  düyməsinin spinneri, `argv.json`-da yeni extension ID, logo ikon), web UI logosu
-  (`web/src/assets/`, yazısız logo).
+- 2026-12-02: plan yazıldı.
+- 2026-12-02: **A (A1–A4) bitdi.** Müqavilə: `docs/AI-NATIVE-A-CONTRACT.md`. Migrasiya
+  `0005_agent_audit` (token `kind`/`agent`, `fullrepo_audit_events`), `audit.rs` (yazıcı,
+  middleware: 403 → blocked, AI read/failed; `GET /api/repositories/{key}/audit` və `/audit/summary`),
+  hook-lar: push, commit.create, branch/tag create/delete, merge, token.create/revoke.
+  Web: repo tab "AI activity" (`:repo/activity`), Task Token formasında kind/agent.
+  Testlər: server testləri hamısı keçir, contract 179/179, clippy təmiz, web build/lint təmiz.
+  Brauzerdə əl ilə yoxlanmayıb. UI ingiliscədir (mövcud UI ilə uyğun).
+- Qeyd: push artıq hər dəfə dəyişən path-ları hesablayır (audit-də `paths` sayı üçün), əvvəl
+  yalnız Protected Paths aktiv olanda hesablanırdı.
+- Növbəti addım: **B1** (MCP: server daxilində `/mcp` və ya ayrıca binary qərarı).
 
 ## 9. İş qaydası
 
