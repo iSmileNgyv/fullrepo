@@ -2,6 +2,7 @@ use crate::{
     api_date,
     auth::{now, ActorKind, User},
     error::{ApiError, ErrorMetadata, Params, Result},
+    mcp::InternalUser,
     repositories::{authorized, Access},
     AppState,
 };
@@ -56,6 +57,36 @@ struct Event<'a> {
     outcome: &'static str,
     reason: Option<&'static str>,
     details: Value,
+}
+
+pub async fn mcp_call(
+    pool: &PgPool,
+    user: &User,
+    repo_key: Option<&str>,
+    target: &str,
+    status: StatusCode,
+    reason: Option<&'static str>,
+    details: Value,
+) {
+    let outcome = match status {
+        StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS => "blocked",
+        status if status.is_success() => "allowed",
+        _ => "failed",
+    };
+    write(
+        pool,
+        user,
+        None,
+        repo_key,
+        Event {
+            action: "mcp.call",
+            target,
+            outcome,
+            reason,
+            details,
+        },
+    )
+    .await;
 }
 
 async fn write(
@@ -128,6 +159,9 @@ fn action(route: &str, method: &Method, read: bool) -> &'static str {
 }
 
 pub async fn observe(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
+    if request.extensions().get::<InternalUser>().is_some() {
+        return next.run(request).await;
+    }
     let Some(user) = request.extensions().get::<User>().cloned() else {
         return next.run(request).await;
     };

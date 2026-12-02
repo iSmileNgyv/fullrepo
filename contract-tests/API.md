@@ -41,11 +41,12 @@ password login or refresh endpoint.
 | Keycloak bearer | `Authorization: Bearer <access token>` | RS256, verified against the realm JWKS (cached; one refetch per unknown `kid`). `iss` must equal the configured issuer, `aud` must contain `fullrepo-api`, `exp`/`nbf` are checked (30 s leeway). The token needs the `email` claim. ID/logout tokens (`typ` other than `Bearer`) are refused. Invalid -> 401 `unauthorized`; no email -> 401 `email_required`; disabled account -> 401 `account_disabled`; email owned by another account -> 409 `email_conflict`. |
 | Session cookie | `Cookie: fr_session=...` | Web login (BFF, section 2.1). State-changing requests (anything but GET/HEAD/OPTIONS) must also send an `X-Requested-With` header and, if the browser sends `Origin`, it must be this server's public origin or an allowed CORS origin; otherwise 403 `csrf_rejected`. |
 | Basic email:token | `Authorization: Basic base64(email:fr_...)` | The password must be a personal access token or a repository task token (`fr_` + 43 URL-safe base64 chars). Revoked/expired/unknown -> 401. `tokenPrefix` = first 10 chars; tokens are stored hashed; `lastUsedAt` is updated on use. |
+| PAT bearer | `Authorization: Bearer fr_...` | Looks up a personal or task token by prefix and verifies its hash. The same account, expiry, revocation and parent-token lineage checks apply as for Basic. |
 | none | - | `GET /api/auth/config`, `GET /auth/login`, `/auth/callback`, `/auth/logout`, `POST /auth/backchannel-logout`, `/healthz` and CORS preflight. |
 
 * Missing or bad credentials anywhere else: 401 `unauthorized`.
-* `GET /api/auth/self` returns `tokenId` = the PAT or task token id for Basic auth (`null` otherwise) and `authMethod` (`bearer`, `session` or `pat`).
-  `actorKind` and `agent` come from the token for Basic auth. SSO bearers and sessions return `human` and `null`.
+* `GET /api/auth/self` returns `tokenId` = the PAT or task token id when authenticating with either PAT mode (`null` otherwise) and `authMethod` (`bearer`, `session` or `pat`).
+  `actorKind` and `agent` come from the PAT or task token. SSO bearers and sessions return `human` and `null`.
 * Emails are case-insensitive (stored lower-case).
 * **PATs are created only by SSO-authenticated callers** (bearer or session): `POST /api/auth/tokens` with a PAT -> 403 `sso_required`.
 * **Platform admin**: `fullrepo_users.is_admin`. Seeded from `fullrepo.auth.bootstrap_admins` (emails; only when the IdP reports `email_verified`). Admins have full rights on every repository (`source: PLATFORM_ADMIN`) and list all repositories.
@@ -204,10 +205,10 @@ The branch heads and PR status stay unchanged on denial.
 | `DELETE /{repoKey}/task-tokens/{id}` | own or manage | - | 204, idempotent while the token is retained |
 | `GET /{repoKey}/tokens` | manage | - | 200 `{"tokens":[RepositoryToken…]}` for the Protected paths picker |
 
-Task tokens can be issued using an SSO session, an SSO bearer token, or Basic auth with an existing token.
+Task tokens can be issued using an SSO session, an SSO bearer token, or an existing token sent through Basic or Bearer auth.
 Task tokens default to `kind: ai`. An AI parent can only issue AI task tokens (`kind: human` -> 400
 `invalid_request` on `kind`). The child inherits the AI parent's agent when omitted.
-The creation response is the only place the raw token is returned. Use its `email` and `token` as Basic credentials.
+The creation response is the only place the raw token is returned. Use `email` and `token` for Basic auth or `token` for Bearer auth.
 Names must be nonblank and at most 255 characters. `ttlMinutes` is an integer from 1 through 10080.
 `writablePaths` contains 1–50 Protected paths patterns (section 4.2.1). Each requested pattern must be writable
 throughout the caller's effective path policy. For example, a protected file inside `src/` prevents delegating
@@ -216,13 +217,13 @@ all of `src/`. The token may read any path when it has repository read permissio
 Task tokens inherit only the caller's read, pull, push, branch and tag permissions. Merge is granted only if
 requested and allowed for the caller. Task tokens cannot manage the repository or bypass task policy.
 A task token's original write scope is fixed. Protected paths rules can further restrict it, including via
-rules on an ancestor token. When Basic auth is used to issue a token, the new token records its parent
+rules on an ancestor token. When an existing token is used to issue a token, the new token records its parent
 and expires no later than the parent. Revoking any token revokes its descendants, and an expired ancestor
 makes descendants unusable. Expired and revoked task tokens remain visible in their summaries until
 garbage collection purges them and their permissions and path rules, seven days after they became unusable.
 
 The picker includes active PATs and active task tokens for this repository owned by its owner or its members.
-An expired or revoked token uses the standard Basic auth failure (`401 unauthorized`).
+An expired or revoked token returns `401 unauthorized`.
 
 ### 4.2.3 Repository audit
 
@@ -240,11 +241,12 @@ are recorded after persistence. PAT mutations are account-level events. AI GET/H
 routes record `repo.read` with the path suffix (without the query) and the matched route template.
 Authenticated 403s on repository and PAT management routes record `blocked` with the API error code.
 A `path_forbidden` event includes up to 20 denied paths in `details.paths`. Other AI 4xx/5xx on repository
-routes record `failed`. Audit events store metadata only, including the token prefix when Basic auth is used.
+routes record `failed`. Audit events store metadata only, including the prefix of the authenticated token.
 
 | Action | Target | Details |
 |---|---|---|
 | `repo.read` | repository path suffix | `{route}` |
+| `mcp.call` | tool name | `{tool,ref?,path?,id?}` |
 | `push` | branch | `{branch, from, to, commits, paths}` (counts for commits and paths) |
 | `commit.create` | branch | `{branch, commit, paths}` (path count) |
 | `branch.create`, `branch.delete` | branch | `{}` |
@@ -410,6 +412,59 @@ SSRF: targets that are or resolve to loopback, private, link-local, CGNAT, multi
 `fullrepo.webhooks.allow-private` (env `FULLREPO_WEBHOOKS_ALLOW_PRIVATE`) is true. Other settings:
 `fullrepo.webhooks.enabled` (worker on/off, default true), `poll-interval` (default `5s`). Errors: 404 `webhook_not_found`,
 404 `delivery_not_found`.
+
+### 4.10 MCP - `/mcp`
+
+`POST /mcp` accepts one JSON-RPC 2.0 message and returns 200 with an `application/json` result or error.
+Notifications return 202 with an empty body. The endpoint is stateless, with no session ID or SSE stream.
+`GET` and `DELETE` return 405 `method_not_allowed`. A 401 includes a Bearer challenge with `resource_metadata` and adds `error="invalid_token"` for rejected credentials.
+Disallowed browser origins return 403 `cors_rejected`.
+The public RFC 9728 metadata is available at `/.well-known/oauth-protected-resource` and its `/mcp` variant.
+JWTs on `/mcp` also accept the configured MCP audience. REST keeps its API audience requirement.
+An unsupported `MCP-Protocol-Version` returns 400, an `Accept` excluding JSON returns 406, and oversized
+POSTs return 413. A call above the shared per-token or per-user quota returns 429 with JSON-RPC
+`-32000` (`rate_limited`). Call timeouts return a tool error with code `timeout`.
+
+| Method | Params | Result |
+|---|---|---|
+| `initialize` | `{protocolVersion}` | Supported versions are `2025-11-25`, `2025-06-18`, and `2025-03-26`. An unsupported or absent version falls back to `2025-06-18`. Returns tool capabilities, server info and instructions. |
+| `ping` | - | `{}` |
+| `tools/list` | - | `{tools:[...]}` with JSON Schemas and read-only annotations for the nine tools below |
+| `tools/call` | `{name,arguments?}` | Tool result with `content` and `isError`, plus `structuredContent` on success |
+
+| Tool | Arguments |
+|---|---|
+| `list_repositories` | `{}` (a task token sees only its repository) |
+| `get_tree` | `{repo, ref?, path?}` |
+| `read_file` | `{repo, path, ref?}` |
+| `list_commits` | `{repo, branch?, limit? (1..100, default 30), fromCommit?}` |
+| `get_commit` | `{repo, ref, patch? (default false)}`; `ref` is a branch, tag or commit ID (`id` is a legacy alias). Omits `fileEntries` and uses the resolved commit ID for `diff` when `patch` is true. |
+| `compare` | `{repo, base, head, patch? (default true)}` |
+| `list_branches` | `{repo}` |
+| `list_pulls` | `{repo, status? (open, closed, merged), limit? (1..100, default 30), offset? (default 0)}` |
+| `get_pull` | `{repo, id (integer)}` |
+
+`repo` is the repository key. Tools use the same permissions and task-token scope as the REST endpoints.
+Results include one `{type:"text",text}` item. Successful JSON results provide compact JSON text and the
+corresponding structured value. Above 256 KiB, the text ends with a truncation line within that limit and
+the structured value contains `{truncated:true,message,partial}`, with the same capped text in `partial`.
+`read_file` returns UTF-8 text or a prefix up to 256 KiB in both views. The structured fields are
+`{path,ref,commit,size,truncated,binary,content}`. Files containing NUL or invalid UTF-8 return
+`Binary file, N bytes` as text plus `binary:true` and `content:null` in the structured result.
+
+API errors return `isError:true` and text `<error code>: <message>`. JSON-RPC errors are `-32700` for
+invalid JSON, `-32600` for an invalid request (including batches), `-32601` for an unknown method, and
+`-32602` for an unknown tool or invalid arguments.
+
+`list_commits` returns `nextCursor` for use as `fromCommit`. `list_pulls` returns `nextOffset` for
+use as `offset`. `get_tree` caps entries at 1,000 and reports `truncated`. The modern protocol
+versions return `{repositories:[...]}` for `list_repositories`, while the 2025-03-26 and headerless
+responses keep the array. See [contract B5](../docs/AI-NATIVE-B-CONTRACT.md#b5-hardening-owner-requirements-2026-12-02)
+for configuration and output schemas.
+
+Each `tools/call` records one `mcp.call` audit event for any actor. The target is the tool name and
+details contain only `tool` and any applicable `ref`, `path`, or `id`. Internal reads do not add
+`repo.read` events.
 
 ## 5. Response shapes
 

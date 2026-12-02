@@ -48,11 +48,36 @@ pub struct Fullrepo {
     pub storage: Storage,
     pub security: Security,
     pub auth: Auth,
+    pub mcp: Mcp,
     pub cors: Cors,
     pub rate_limits: RateLimits,
     pub gc: Gc,
     pub web: Web,
     pub webhooks: Webhooks,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Mcp {
+    pub audience: String,
+    pub scopes_supported: Vec<String>,
+    pub calls_per_minute: u32,
+    pub call_timeout: String,
+    pub max_request_bytes: usize,
+    pub max_response_bytes: usize,
+}
+
+impl Default for Mcp {
+    fn default() -> Self {
+        Self {
+            audience: String::new(),
+            scopes_supported: vec!["fullrepo-mcp".into()],
+            calls_per_minute: 120,
+            call_timeout: "30s".into(),
+            max_request_bytes: 1024 * 1024,
+            max_response_bytes: 256 * 1024,
+        }
+    }
 }
 
 /// Optional directory with the built web UI (`web/dist`), served at `/`.
@@ -305,12 +330,25 @@ impl Config {
             "FULLREPO_WEBHOOKS_POLL_INTERVAL" => config.fullrepo.webhooks.poll_interval,
             "FULLREPO_RATE_LIMITS_LOGIN" => config.fullrepo.rate_limits.login,
             "FULLREPO_RATE_LIMITS_CONCURRENT_UPLOADS" => config.fullrepo.rate_limits.concurrent_uploads,
+            "FULLREPO_MCP_AUDIENCE" => config.fullrepo.mcp.audience,
+            "FULLREPO_MCP_CALLS_PER_MINUTE" => config.fullrepo.mcp.calls_per_minute,
+            "FULLREPO_MCP_CALL_TIMEOUT" => config.fullrepo.mcp.call_timeout,
+            "FULLREPO_MCP_MAX_REQUEST_BYTES" => config.fullrepo.mcp.max_request_bytes,
+            "FULLREPO_MCP_MAX_RESPONSE_BYTES" => config.fullrepo.mcp.max_response_bytes,
         );
         if let Ok(value) = env::var("FULLREPO_AUTH_BOOTSTRAP_ADMINS") {
             config.fullrepo.auth.bootstrap_admins = value
                 .split(',')
                 .map(|email| email.trim().to_owned())
                 .filter(|email| !email.is_empty())
+                .collect();
+        }
+        if let Ok(value) = env::var("FULLREPO_MCP_SCOPES_SUPPORTED") {
+            config.fullrepo.mcp.scopes_supported = value
+                .split(',')
+                .map(str::trim)
+                .filter(|scope| !scope.is_empty())
+                .map(str::to_owned)
                 .collect();
         }
         if let Ok(value) = env::var("FULLREPO_DB_USERNAME") {

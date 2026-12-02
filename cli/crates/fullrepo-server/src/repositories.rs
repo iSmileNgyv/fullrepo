@@ -102,6 +102,19 @@ pub enum Access {
     Manage = 8,
 }
 
+impl Access {
+    pub(crate) fn flag(self) -> &'static str {
+        PERMISSIONS[self as usize].1
+    }
+}
+
+pub(crate) async fn key_for_id(pool: &PgPool, id: i64) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT repo_key FROM fullrepo_repositories WHERE id=$1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
 const ACCESS_MESSAGES: [&str; 10] = [
     "Read",
     "Pull",
