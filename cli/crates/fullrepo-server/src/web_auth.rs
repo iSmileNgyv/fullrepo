@@ -369,6 +369,7 @@ pub async fn authenticate_session(
         token_prefix: None,
         actor_kind: ActorKind::Human,
         agent: None,
+        task_branch: None,
         task_repository_id: None,
         auth_method: Via::Session,
     };

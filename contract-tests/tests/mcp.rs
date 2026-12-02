@@ -80,12 +80,15 @@ fn transport_and_authentication() {
         [
             "compare",
             "confirm_finding",
+            "finish_task",
             "get_commit",
             "get_finding",
             "get_project_context",
             "get_pull",
             "get_pull_checks",
             "get_rules",
+            "get_task",
+            "get_task_scope",
             "get_tree",
             "list_branches",
             "list_commits",
@@ -104,7 +107,7 @@ fn transport_and_authentication() {
     for tool in tools {
         assert!(tool["description"].is_string());
         let name = tool["name"].as_str().unwrap();
-        let writes = ["report_finding", "confirm_finding", "update_finding_status", "write_doc", "mark_doc_outdated"].contains(&name);
+        let writes = ["report_finding", "confirm_finding", "update_finding_status", "write_doc", "mark_doc_outdated", "finish_task"].contains(&name);
         match name {
             "write_doc" | "mark_doc_outdated" => assert_eq!(tool["_meta"]["fullrepo/requiredPermission"], "canPush"),
             "get_project_context" | "list_docs" | "read_doc" => assert_eq!(tool["_meta"]["fullrepo/requiredPermission"], "canRead"),

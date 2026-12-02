@@ -28,6 +28,7 @@ mod storage;
 mod sync;
 mod tags;
 mod task_tokens;
+mod tasks;
 mod web;
 mod web_auth;
 pub mod webhooks;
@@ -135,6 +136,7 @@ impl AppState {
         let router = Router::new()
             .merge(auth::routes())
             .merge(audit::routes())
+            .merge(tasks::routes())
             .merge(access::routes())
             .merge(authoring::routes())
             .merge(branches::routes())

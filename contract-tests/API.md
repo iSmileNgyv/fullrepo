@@ -200,9 +200,10 @@ The branch heads and PR status stay unchanged on denial.
 
 | Method & path | Perm | Request | Success |
 |---|---|---|---|
-| `POST /{repoKey}/task-tokens` | push | `{name, ttlMinutes?=120, writablePaths, canMerge?=false, kind?=ai, agent?}` | 201 TaskTokenCreated |
+| `POST /{repoKey}/task-tokens` | push | `{name, ttlMinutes?=120, writablePaths, canMerge?=false, kind?=ai, agent?, taskRef?, from?}` | 201 TaskTokenCreated |
 | `GET /{repoKey}/task-tokens` | own or manage | - | 200 `{"tokens":[TaskTokenSummary…]}`, newest first |
 | `DELETE /{repoKey}/task-tokens/{id}` | own or manage | - | 204, idempotent while the token is retained |
+| `POST /{repoKey}/task-tokens/{id}/finish` | the token itself, its owner or manage | `{status: done\|failed\|cancelled, summary (markdown, 1-50000 chars)}` | 200 `{token: TaskTokenSummary, report: {pageId, version}}` |
 | `GET /{repoKey}/tokens` | manage | - | 200 `{"tokens":[RepositoryToken…]}` for the Protected paths picker |
 
 Task tokens can be issued using an SSO session, an SSO bearer token, or an existing token sent through Basic or Bearer auth.
@@ -224,6 +225,39 @@ garbage collection purges them and their permissions and path rules, seven days 
 
 The picker includes active PATs and active task tokens for this repository owned by its owner or its members.
 An expired or revoked token returns `401 unauthorized`.
+
+#### Task workspace
+
+FullRepo has no task entity. A task lives in an external system; a task token only carries its plain-text reference.
+
+* `taskRef` (`[A-Za-z0-9][A-Za-z0-9._-]{0,99}`, else 400 `invalid_request` on `taskRef`) binds the token to the branch
+  `ai/<taskRef>`. A missing branch is created from `from` (branch, tag or commit; default: default-branch head) and needs
+  the caller's `createBranch` permission (403 `forbidden`); it writes the usual `branch.create` audit event and fires
+  `branch.created`. An existing branch is reused, so several tokens can work on one task. A token derived from a bound
+  token inherits its `taskRef` and branch; asking for another `taskRef` is 403 `task_branch_only`. Without `taskRef`
+  nothing is restricted.
+* Branch lock: a bound token (and every token derived from it) may move only its branch head. Push, web commit and
+  merges (branch or pull request) targeting another branch, branch create and delete, and tag create and delete return
+  403 `task_branch_only` (the message names the allowed branch; the audit middleware records the block). Reading and
+  opening pull requests are allowed. `writablePaths` and repository rules (4.13) still apply inside the branch.
+* `TaskTokenCreated` and `TaskTokenSummary` add `taskRef|null`, `branch|null`, `finishedAt|null` and
+  `finishStatus|null` (`done|failed|cancelled`).
+* Finish: in one transaction the summary is saved in the Docs `reports` section as the page `Task <taskRef>` (slug
+  `task-<taskref>`; if that page exists a new version is saved), `finishedAt`/`finishStatus` are set, the token and its
+  descendants are revoked, the audit event `task.finish` `{tokenId, taskRef, status, reportPageId}` is written (never the
+  summary) and the webhook `task.finished` is queued. A task token may only finish itself. Errors: 400 `invalid_request`
+  (bad status or summary, token without `taskRef`), 403 (stranger), 404 `token_not_found`, 409 `task_already_finished`
+  (already finished or revoked).
+
+`GET /{repoKey}/tasks?before=&limit=` (read; `limit` 1..200, default 50) returns `{tasks:[{taskRef, branch, tokens,
+activeTokens, lastActivityAt, finishStatus}], nextBefore|null}` for the task references of the retained task tokens, newest
+activity first (`nextBefore` is an opaque cursor for `before`). `finishStatus` is the status of the latest finished token.
+`GET /{repoKey}/tasks/{taskRef}` (read; 404 `task_not_found`) returns `{taskRef, branch, branchHead|null, defaultBranch,
+tokens:[TaskTokenSummary], changes:{baseCommitId|null, headCommitId|null, files:[{path, change: ADDED|MODIFIED|DELETED}],
+truncated}, blocked:[AuditEvent], findings:[Finding], pulls:[{id, title, status, targetBranch}], reports:[{pageId, title,
+version, updatedAt}]}`. `changes` compares the merge base with the default branch to the task branch head (at most 1000
+files). `blocked` lists up to 100 blocked audit events of the task's tokens, newest first. `tokens` follows the task token
+list rule (own tokens, or all for a manager); other readers get `[]` and the rest of the view. Secrets never appear.
 
 ### 4.2.3 Repository audit
 
@@ -377,7 +411,7 @@ is queued in the same transaction as the action and sent by a background worker.
 2000 chars), createdAt, deliveredAt, payload}`.
 
 Events: `push`, `branch.created`, `branch.deleted`, `tag.created`, `release.created`, `pull_request.opened`,
-`pull_request.merged`, `pull_request.closed`, `file.added`, `file.modified`, `file.deleted`, `file.moved`. Unknown event,
+`pull_request.merged`, `pull_request.closed`, `file.added`, `file.modified`, `file.deleted`, `file.moved`, `task.finished`. Unknown event,
 empty list, non-http(s) URL -> 400 `invalid_request`.
 
 Filters: `branchFilter` is an exact branch name, or a prefix ending in `*` (`release/*`); it applies to push/file events,
@@ -406,7 +440,14 @@ oldest first (at most the last 100). A webhook subscribed to `push` receives eve
 subscribed only to `file.*` events receives only the subscribed change types, and `event` is `file.<change>` of the first
 change in the order moved, added, modified, deleted. Other events carry `repository`, `sender` (`{uid,email,name}`) and:
 `branch.created|deleted` `{branch, head}`, `tag.created` `{tag, commitId, message}`, `release.created` `{release}`,
-`pull_request.*` `{pullRequest}` (the pull-request JSON); `ping` carries `{hook}`.
+`pull_request.*` `{pullRequest}` (the pull-request JSON); `ping` carries `{hook}`. `task.finished` (the branch filter
+applies to the task branch; the sender is whoever finished the task):
+
+```json
+{"event":"task.finished","deliveryId":"uuid","repository":{"key":"r","name":"R"},"taskRef":"MT-227","branch":"ai/MT-227",
+ "status":"done|failed|cancelled","tokenId":42,"report":{"pageId":7,"version":1},
+ "sender":{"uid":"","email":"","name":""},"finishedAt":"2026-12-03T10:00:00.000Z"}
+```
 
 SSRF: targets that are or resolve to loopback, private, link-local, CGNAT, multicast or unspecified addresses are refused
 (create/update -> 400 `webhook_target_forbidden`; at delivery time the delivery fails) unless
@@ -433,12 +474,15 @@ POSTs return 413. A call above the shared per-token or per-user quota returns 42
 |---|---|---|
 | `initialize` | `{protocolVersion}` | Supported versions are `2025-11-25`, `2025-06-18`, and `2025-03-26`. An unsupported or absent version falls back to `2025-06-18`. Returns tool capabilities, server info and instructions. |
 | `ping` | - | `{}` |
-| `tools/list` | - | `{tools:[...]}` with JSON Schemas and annotations for the tools below (read-only except the finding and docs write tools) |
+| `tools/list` | - | `{tools:[...]}` with JSON Schemas and annotations for the tools below (read-only except the finding, docs and `finish_task` write tools) |
 | `tools/call` | `{name,arguments?}` | Tool result with `content` and `isError`, plus `structuredContent` on success |
 
 | Tool | Arguments |
 |---|---|
 | `list_repositories` | `{}` (a task token sees only its repository) |
+| `get_task_scope` | `{}`; for a task token `{repo, taskRef, branch, writablePaths, canMerge, expiresAt}` (`taskRef` and `branch` are null for a token without task reference); any other caller gets `isError:true` `not_task_token` |
+| `finish_task` | `{status: done\|failed\|cancelled, summary}` (write); finishes the calling task token (POST `/task-tokens/{id}/finish`); returns the finish response; not a task token -> `isError:true` `not_task_token` |
+| `get_task` | `{repo, taskRef}`; the REST task view |
 | `get_tree` | `{repo, ref?, path?}` |
 | `read_file` | `{repo, path, ref?}` |
 | `list_commits` | `{repo, branch?, limit? (1..100, default 30), fromCommit?}` |
@@ -461,8 +505,9 @@ POSTs return 413. A call above the shared per-token or per-user quota returns 42
 | `mark_doc_outdated` | `{repo, id (integer), reason}` (write, `push`) |
 
 `repo` is the repository key. Tools use the same permissions and task-token scope as the REST endpoints.
-The finding and docs write tools have `readOnlyHint:false` and `destructiveHint:false`.
+The finding, docs and `finish_task` write tools have `readOnlyHint:false` and `destructiveHint:false`.
 An AI closing a blocking finding receives `isError:true` and `human_approval_required`.
+A task token should call `get_task_scope` first and `finish_task` at the end (the `initialize` instructions say so).
 Call `get_project_context` when starting work on a repository and `get_rules` before changing code, so commits are not
 rejected by repository rules. AI actors cannot approve pull requests. For `write_doc` updates, obtain the
 `baseVersion` from `read_doc`. A conflicting edit returns `doc_version_conflict` and `currentVersion`

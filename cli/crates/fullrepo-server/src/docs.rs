@@ -349,6 +349,101 @@ async fn save_version(
     Ok(())
 }
 
+/// Creates the `Task <taskRef>` report page, or saves a new version of it. Runs in the caller's
+/// transaction under the repository lock; returns the page id and its new version.
+pub(crate) async fn save_report(
+    conn: &mut PgConnection,
+    repo: i64,
+    user: &User,
+    task_ref: &str,
+    content: &str,
+    message: &str,
+) -> Result<(i64, i32)> {
+    let title = format!("Task {task_ref}");
+    let existing: Option<(i64, i32)> = sqlx::query_as(
+        "SELECT id,version FROM fullrepo_doc_pages
+         WHERE repository_id=$1 AND section='reports' AND title=$2 AND NOT archived
+         ORDER BY id LIMIT 1 FOR UPDATE",
+    )
+    .bind(repo)
+    .bind(&title)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let (id, version) = if let Some((id, version)) = existing {
+        sqlx::query(
+            "UPDATE fullrepo_doc_pages SET content=$2,version=$3,updated_at=$4,
+               outdated=false,outdated_reason=NULL,outdated_at=NULL WHERE id=$1",
+        )
+        .bind(id)
+        .bind(content)
+        .bind(version + 1)
+        .bind(now())
+        .execute(&mut *conn)
+        .await?;
+        (id, version + 1)
+    } else {
+        let base: String = title
+            .split(|ch: char| !ch.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join("-")
+            .to_ascii_lowercase();
+        let base = base[..base.len().min(90)].trim_end_matches('-').to_owned();
+        let mut slug = base.clone();
+        let mut number = 1;
+        while sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM fullrepo_doc_pages
+             WHERE repository_id=$1 AND parent_id IS NULL AND slug=$2 AND NOT archived)",
+        )
+        .bind(repo)
+        .bind(&slug)
+        .fetch_one(&mut *conn)
+        .await?
+        {
+            number += 1;
+            slug = format!("{base}-{number}");
+        }
+        let id = sqlx::query_scalar(
+            "INSERT INTO fullrepo_doc_pages
+             (repository_id,section,title,slug,content,position,version,created_at,updated_at)
+             VALUES ($1,'reports',$2,$3,$4,0,1,$5,$5) RETURNING id",
+        )
+        .bind(repo)
+        .bind(&title)
+        .bind(&slug)
+        .bind(content)
+        .bind(now())
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(conflicts)?;
+        (id, 1)
+    };
+    save_version(conn, id, user, Some(message)).await?;
+    Ok((id, version))
+}
+
+/// Report pages of a task, for the task view.
+pub(crate) async fn task_reports(
+    conn: &mut PgConnection,
+    repo: i64,
+    task_ref: &str,
+) -> Result<Vec<Value>> {
+    let rows: Vec<(i64, String, i32, NaiveDateTime)> = sqlx::query_as(
+        "SELECT id,title,version,updated_at FROM fullrepo_doc_pages
+         WHERE repository_id=$1 AND section='reports' AND title=$2 AND NOT archived ORDER BY id",
+    )
+    .bind(repo)
+    .bind(format!("Task {task_ref}"))
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, title, version, at)| {
+            json!({"pageId":id,"title":title,"version":version,"updatedAt":api_date::format(at)})
+        })
+        .collect())
+}
+
 async fn audit_page(
     state: &AppState,
     user: &User,

@@ -386,6 +386,7 @@ async fn push(
             ),
         ));
     }
+    user.require_task_branch(branch)?;
     let new_head = input
         .new_head
         .filter(|id| valid_commit_id_syntax(id))

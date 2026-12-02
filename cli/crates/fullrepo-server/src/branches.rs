@@ -188,7 +188,7 @@ fn body_name<'a>(value: Option<&'a str>, field: &str, message: &str) -> Result<&
     Ok(name)
 }
 
-fn validate_start(from: Option<&str>) -> Result<()> {
+pub(crate) fn validate_start(from: Option<&str>) -> Result<()> {
     if from.is_some_and(|reference| reference.encode_utf16().count() > 255) {
         return Err(ApiError::validation(
             "from",
@@ -210,6 +210,7 @@ async fn create(
         "Branch name is required",
     )?;
     let repo = permission(&state, &user, &key, Access::CreateBranch).await?;
+    user.require_task_branch(name)?;
     let mut tx = state.pool.begin().await?;
     lock(&mut tx, repo.id).await?;
     if read(&mut *tx, repo.id, name).await?.is_some() {
@@ -249,7 +250,7 @@ async fn create(
     ))
 }
 
-async fn insert(
+pub(crate) async fn insert(
     conn: &mut PgConnection,
     repo: i64,
     name: &str,
@@ -274,6 +275,7 @@ async fn delete(
 ) -> Result<Json<Value>> {
     branch_name(&name)?;
     let repo = permission(&state, &user, &key, Access::DeleteBranch).await?;
+    user.forbid_outside_task_branch()?;
     let mut tx = state.pool.begin().await?;
     lock(&mut tx, repo.id).await?;
     if name == repo.default_branch {
@@ -467,6 +469,7 @@ pub async fn perform_merge(
         .ok_or_else(|| ApiError::bad("Source branch name is required"))?;
     let (source, target) =
         branch_pair(conn, repo, source_name, input.target_branch.as_deref()).await?;
+    user.require_task_branch(&target.branch)?;
     let (Some(source_id), Some(target_id)) = (
         source.head_commit_id.as_deref(),
         target.head_commit_id.as_deref(),

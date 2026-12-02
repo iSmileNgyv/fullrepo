@@ -21,6 +21,10 @@ fn task_tokens_match_wire_contract_and_enforce_delegated_writes() {
             ("canMerge", T::Bool),
             ("kind", T::Str),
             ("agent", T::OptStr),
+            ("taskRef", T::OptStr),
+            ("branch", T::OptStr),
+            ("finishedAt", T::OptDt),
+            ("finishStatus", T::OptStr),
         ]),
     );
     assert_eq!(response["repoKey"], repo.key);
@@ -66,6 +70,10 @@ fn task_tokens_match_wire_contract_and_enforce_delegated_writes() {
                 ("lastUsedAt", T::OptDt),
                 ("revoked", T::Bool),
                 ("parentTokenId", T::OptInt),
+                ("taskRef", T::OptStr),
+                ("branch", T::OptStr),
+                ("finishedAt", T::OptDt),
+                ("finishStatus", T::OptStr),
             ])),
         )]),
     );

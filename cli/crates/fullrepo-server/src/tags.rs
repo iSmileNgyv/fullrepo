@@ -73,6 +73,7 @@ async fn create(
     Input(input): Input<Create>,
 ) -> Result<(StatusCode, Json<Value>)> {
     let repo = authorized(&state.pool, &user, &key, Access::CreateTag).await?;
+    user.forbid_outside_task_branch()?;
     validate_name(&name)?;
     commit_id(&input.commit_id)?;
     let mut tx = state.pool.begin().await?;
@@ -139,6 +140,7 @@ async fn remove(
     Path((key, name)): Path<(String, String)>,
 ) -> Result<StatusCode> {
     let repo = authorized(&state.pool, &user, &key, Access::DeleteTag).await?;
+    user.forbid_outside_task_branch()?;
     validate_name(&name)?;
     let mut tx = state.pool.begin().await?;
     lock(&mut tx, repo.id).await?;
