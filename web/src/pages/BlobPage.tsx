@@ -3,9 +3,11 @@ import { useQuery } from '@tanstack/react-query'
 import { FileText, History, Lock, Users } from 'lucide-react'
 import { api, pathAccess, rawUrl } from '../lib/api'
 import { baseName, formatBytes } from '../lib/format'
-import { blameUrl, commitsUrl } from '../lib/refs'
+import { useFindings } from '../lib/queries'
+import { blameUrl, commitsUrl, findingsUrl } from '../lib/refs'
 import { CodeView } from '../components/CodeView'
 import { Breadcrumb, LatestCommit, useRefPath, useSwitchRef } from '../components/codeParts'
+import { FindingSeverityBadge, FindingStatusBadge } from '../components/findingParts'
 import { useRepoCtx } from '../components/RepoLayout'
 import { RefSelector } from '../components/RefSelector'
 import { Box, btn, Empty, ErrorBox, Spinner } from '../components/ui'
@@ -15,6 +17,35 @@ const MAX_VIEW_BYTES = 2 * 1024 * 1024
 function isBinary(bytes: ArrayBuffer): boolean {
   const view = new Uint8Array(bytes, 0, Math.min(bytes.byteLength, 8000))
   return view.includes(0)
+}
+
+function FileFindings({ repo, branch, path }: { repo: string; branch: string; path: string }) {
+  const list = useFindings(repo, { branch, path, status: ['open', 'confirmed', 'needs_recheck'] })
+  if (list.isError || !list.data) return null
+
+  const findings = list.data.pages.flatMap((page) => page.findings)
+  if (findings.length === 0) return null
+
+  return (
+    <Box title="Findings for this file" className="mb-3">
+      <ul className="max-h-40 space-y-1.5 overflow-y-auto px-3 py-2 text-sm">
+        {findings.map((finding) => (
+          <li key={finding.id} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <FindingSeverityBadge severity={finding.severity} />
+            <FindingStatusBadge status={finding.status} />
+            <Link className="min-w-0 wrap-anywhere" to={findingsUrl(repo, finding.id)}>{finding.title}</Link>
+          </li>
+        ))}
+      </ul>
+      {list.hasNextPage && (
+        <div className="border-t border-line px-3 py-2">
+          <button type="button" className={btn} onClick={() => void list.fetchNextPage()} disabled={list.isFetching}>
+            {list.isFetchingNextPage ? 'Loading…' : 'Load more findings'}
+          </button>
+        </div>
+      )}
+    </Box>
+  )
 }
 
 export default function BlobPage() {
@@ -59,6 +90,7 @@ export default function BlobPage() {
         <RefSelector refs={refs} current={ref} onSelect={(r) => switchRef(r, path)} />
         <Breadcrumb repo={key} name={info.name} refName={ref} path={path} isFile />
       </div>
+      {file.isSuccess && <FileFindings repo={key} branch={ref} path={path} />}
       <Box>
         <LatestCommit repo={key} refName={ref} path={path} />
         <div className="flex flex-wrap items-center gap-2 border-b border-line bg-subtle px-3 py-1.5 text-xs text-muted">

@@ -429,6 +429,84 @@ export interface AuditSummary {
   agents: AuditAgentSummary[]
 }
 
+export type FindingStatus = 'open' | 'confirmed' | 'dismissed' | 'false_positive' | 'fixed' | 'needs_recheck'
+export type FindingSeverity = 'info' | 'low' | 'medium' | 'high' | 'critical'
+export type FindingCategory = 'security' | 'bug' | 'performance' | 'quality' | 'documentation' | 'other'
+
+export interface FindingActor {
+  email: string | null
+  actorKind: TokenKind | null
+  agent: string | null
+}
+
+type FindingUser = FindingActor & { email: string; actorKind: TokenKind }
+
+export interface Finding {
+  id: number
+  branch: string
+  commitId: string
+  pullId: number | null
+  path: string
+  lineStart: number | null
+  lineEnd: number | null
+  category: FindingCategory
+  severity: FindingSeverity
+  rule: string | null
+  title: string
+  description: string | null
+  fingerprint: string
+  status: FindingStatus
+  statusReason: string | null
+  statusChangedAt: string | null
+  blocking: boolean
+  createdAt: string
+  createdBy: FindingUser & { tokenName: string | null }
+  reporterCount: number
+}
+
+export interface FindingDetail extends Finding {
+  reporters: (FindingUser & { commitId: string; createdAt: string })[]
+  history: {
+    fromStatus: FindingStatus | null
+    toStatus: FindingStatus
+    reason: string
+    actor: FindingActor
+    createdAt: string
+  }[]
+}
+
+export interface FindingsQuery {
+  status?: FindingStatus[]
+  severity?: FindingSeverity[]
+  category?: FindingCategory
+  path?: string
+  branch?: string
+  pullId?: number
+  agent?: string
+  blocking?: boolean
+  before?: number
+  limit?: number
+}
+
+export interface FindingsResult {
+  findings: Finding[]
+  nextBefore: number | null
+}
+
+export interface FindingStats {
+  agents: {
+    agent: string | null
+    actorKind: TokenKind
+    reported: number
+    confirmed: number
+    falsePositive: number
+    dismissed: number
+    fixed: number
+    open: number
+    precision: number | null
+  }[]
+}
+
 export interface RepoToken {
   id: number
   name: string
@@ -630,6 +708,22 @@ export const api = {
   audit: (key: string, q: AuditQuery) => json<AuditPage>(`${repoBase(key)}/audit${qs({ ...q })}`),
   auditSummary: (key: string, days = 7) =>
     json<AuditSummary>(`${repoBase(key)}/audit/summary${qs({ days })}`),
+  findings: (key: string, { status, severity, ...q }: FindingsQuery = {}) =>
+    json<FindingsResult>(`${repoBase(key)}/findings${qs({ ...q, status: status?.join(','), severity: severity?.join(',') })}`),
+  finding: (key: string, id: number) =>
+    json<FindingDetail>(`${repoBase(key)}/findings/${id}`),
+  async confirmFinding(key: string, id: number): Promise<void> {
+    await send(`${repoBase(key)}/findings/${id}/confirm`, { method: 'POST' })
+  },
+  async updateFindingStatus(key: string, id: number, body: { status: FindingStatus; reason: string }): Promise<void> {
+    await send(`${repoBase(key)}/findings/${id}/status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  },
+  findingStats: (key: string, days = 90) =>
+    json<FindingStats>(`${repoBase(key)}/findings/stats${qs({ days })}`),
   repoTokens: (key: string) => json<{ tokens: RepoToken[] }>(`${repoBase(key)}/tokens`),
   effectivePathRules: (key: string) => json<EffectivePathRules>(`${repoBase(key)}/path-rules/effective`),
 
