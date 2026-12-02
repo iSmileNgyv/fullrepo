@@ -697,6 +697,89 @@ export function encodePath(path: string): string {
   return path.split('/').map(encodeURIComponent).join('/')
 }
 
+// ---------------------------------------------------------------- docs
+
+export type DocSection = 'docs' | 'context' | 'reports'
+export type ContextKind =
+  | 'overview' | 'architecture' | 'business_rules' | 'coding_standards' | 'access_rules' | 'known_issues'
+
+export interface DocActor {
+  email: string | null
+  actorKind: string | null
+  agent: string | null
+}
+
+export interface DocPageSummary {
+  id: number
+  section: DocSection
+  contextKind: ContextKind | null
+  parentId: number | null
+  slug: string
+  title: string
+  position: number
+  version: number
+  outdated: boolean
+  outdatedReason: string | null
+  outdatedAt: string | null
+  archived: boolean
+  createdAt: string
+  updatedAt: string
+  updatedBy: DocActor | null
+}
+
+export interface DocPage extends DocPageSummary {
+  content: string
+  paths: string[]
+}
+
+export interface DocVersionInfo {
+  version: number
+  title: string
+  message: string | null
+  author: DocActor | null
+  createdAt: string
+}
+
+export interface DocEvent {
+  id?: number
+  kind: 'outdated' | 'current' | 'archived' | 'paths'
+  reason: string
+  actor?: DocActor | null
+  user?: DocActor | null
+  createdBy?: DocActor | null
+  createdAt: string
+}
+
+export interface ContextSection {
+  kind: ContextKind
+  title: string
+  pageId: number | null
+  content: string | null
+  version: number | null
+  outdated: boolean
+  updatedAt: string | null
+}
+
+export interface DocCreate {
+  section?: DocSection
+  contextKind?: ContextKind
+  parentId?: number | null
+  title: string
+  slug?: string
+  content: string
+  message?: string
+  position?: number
+}
+
+export interface DocUpdate {
+  title?: string
+  content: string
+  baseVersion: number
+  message?: string
+  parentId?: number | null
+  position?: number
+}
+
 function qs(params: Record<string, string | number | boolean | undefined | null>): string {
   const p = new URLSearchParams()
   for (const [k, v] of Object.entries(params)) {
@@ -803,6 +886,23 @@ export const api = {
       body: JSON.stringify(body),
     })
   },
+  docs: (key: string, section?: DocSection) =>
+    json<{ pages: DocPageSummary[] }>(`${repoBase(key)}/docs${qs({ section })}`),
+  doc: (key: string, id: number, version?: number) =>
+    json<DocPage>(`${repoBase(key)}/docs/${id}${qs({ version })}`),
+  docVersions: (key: string, id: number) =>
+    json<{ versions: DocVersionInfo[] }>(`${repoBase(key)}/docs/${id}/versions`),
+  docEvents: (key: string, id: number) =>
+    json<{ events: DocEvent[] }>(`${repoBase(key)}/docs/${id}/events`),
+  createDoc: (key: string, body: DocCreate) => post<DocPage>(`${repoBase(key)}/docs`, body),
+  updateDoc: (key: string, id: number, body: DocUpdate) => put<DocPage>(`${repoBase(key)}/docs/${id}`, body),
+  setDocPaths: (key: string, id: number, paths: string[]) =>
+    put<DocPage>(`${repoBase(key)}/docs/${id}/paths`, { paths }),
+  setDocOutdated: (key: string, id: number, body: { outdated: boolean; reason: string }) =>
+    post<DocPage>(`${repoBase(key)}/docs/${id}/outdated`, body),
+  archiveDoc: (key: string, id: number, reason: string) =>
+    post<DocPage>(`${repoBase(key)}/docs/${id}/archive`, { reason }),
+  projectContext: (key: string) => json<{ sections: ContextSection[] }>(`${repoBase(key)}/context`),
   findingStats: (key: string, days = 90) =>
     json<FindingStats>(`${repoBase(key)}/findings/stats${qs({ days })}`),
   repoTokens: (key: string) => json<{ tokens: RepoToken[] }>(`${repoBase(key)}/tokens`),

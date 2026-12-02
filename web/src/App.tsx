@@ -25,6 +25,11 @@ import ProtectedPaths from './pages/settings/ProtectedPaths'
 import WebhooksSettings from './pages/settings/WebhooksSettings'
 import TaskTokens from './pages/settings/TaskTokens'
 import ReleasesSettings from './pages/settings/ReleasesSettings'
+import DocsLayout from './pages/docs/DocsLayout'
+import DocsHome from './pages/docs/DocsHome'
+import DocView from './pages/docs/DocView'
+import ContextPage from './pages/docs/ContextPage'
+import { EditDoc, NewDoc } from './pages/docs/DocEditor'
 import { BranchesPage, TagsPage } from './pages/RefLists'
 import { ThemeProvider } from './lib/theme'
 import { ApiError } from './lib/api'
@@ -66,6 +71,13 @@ export default function App() {
                 <Route path="activity" element={<ActivityPage />} />
                 <Route path="findings" element={<FindingsPage />} />
                 <Route path="findings/:id" element={<FindingPage />} />
+                <Route path="docs" element={<DocsLayout />}>
+                  <Route index element={<DocsHome />} />
+                  <Route path="context" element={<ContextPage />} />
+                  <Route path="new" element={<NewDoc />} />
+                  <Route path=":id" element={<DocView />} />
+                  <Route path=":id/edit" element={<EditDoc />} />
+                </Route>
                 <Route path="compare/*" element={<ComparePage />} />
                 <Route path="pulls" element={<PullsPage />} />
                 <Route path="pulls/new" element={<NewPullPage />} />
