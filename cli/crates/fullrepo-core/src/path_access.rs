@@ -59,7 +59,7 @@ impl EffectiveAccess {
                     || rule.path == path
                     || (rule.path.ends_with('/') && path.starts_with(&rule.path))
             })
-            .max_by_key(|rule| rule.path.len());
+            .max_by_key(|rule| if rule.path == "/" { 0 } else { rule.path.len() });
         rule.map_or(self.default, |rule| rule.access)
     }
 }

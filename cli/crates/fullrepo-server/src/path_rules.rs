@@ -341,9 +341,10 @@ mod tests {
             ("src/".into(), Write),
             ("src/secrets/".into(), Read),
             ("src/secrets/example".into(), Write),
+            ("-".into(), Write),
         ]);
         let policy = PathPolicy(flatten(&[&member]));
-        for path in ["src/public/", "src/secrets/example"] {
+        for path in ["src/public/", "src/secrets/example", "-"] {
             assert!(policy.permits_patterns(&[path.into()]), "{path}");
         }
         for path in ["/", "src/", "src/secrets/", "src-sibling/"] {
@@ -351,6 +352,10 @@ mod tests {
         }
         let root_write = BTreeMap::from([("/".into(), Write)]);
         assert!(PathPolicy(flatten(&[&root_write])).permits_patterns(&["/".into()]));
+        let exact_deny = BTreeMap::from([("-".into(), Read)]);
+        let policy = PathPolicy(flatten(&[&root_write, &exact_deny]));
+        assert!(!policy.permits_patterns(&["-".into()]));
+        assert!(policy.check(["-"]).is_err());
     }
 
     #[test]
