@@ -58,3 +58,8 @@ export function pullsUrl(repo: string, id?: number | 'new'): string {
   const base = `${repoPath(repo)}/pulls`
   return id === undefined ? base : `${base}/${id}`
 }
+
+export function docsUrl(repo: string, id?: number | 'context' | 'new', query = ''): string {
+  const base = `${repoPath(repo)}/docs`
+  return `${id === undefined ? base : `${base}/${id}`}${query}`
+}

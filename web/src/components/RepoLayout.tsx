@@ -1,6 +1,7 @@
 import { Link, Outlet, useLocation, useOutletContext, useParams } from 'react-router-dom'
 import {
   Activity,
+  BookOpen,
   Code2,
   ClipboardList,
   GitBranch,
@@ -45,6 +46,9 @@ export function RepoLayout() {
     { to: `${base}/pulls`, label: 'Pull requests', icon: GitPullRequest, on: section === 'pulls' },
     ...(perms.data?.permissions.canRead
       ? [{ to: findingsUrl(repo), label: 'Findings', icon: ClipboardList, on: section === 'findings' }]
+      : []),
+    ...(perms.data?.permissions.canRead
+      ? [{ to: `${base}/docs`, label: 'Docs', icon: BookOpen, on: section === 'docs' }]
       : []),
     {
       to: commitsUrl(repo, info.data.defaultBranch),
