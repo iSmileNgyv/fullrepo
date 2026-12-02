@@ -3,7 +3,7 @@
 //! browser; the refresh token is encrypted at rest and used to renew the session transparently.
 
 use crate::{
-    auth::{now, provision, random_token, unauthorized, User, Via},
+    auth::{now, provision, random_token, unauthorized, ActorKind, User, Via},
     error::{ApiError, Params, Result},
     oidc::{idp_unavailable, pkce_challenge, TokenError, TokenSet},
     AppState,
@@ -365,6 +365,10 @@ pub async fn authenticate_session(
         display_name: row.display_name.clone(),
         is_admin: row.is_admin,
         token_id: None,
+        token_name: None,
+        token_prefix: None,
+        actor_kind: ActorKind::Human,
+        agent: None,
         task_repository_id: None,
         auth_method: Via::Session,
     };

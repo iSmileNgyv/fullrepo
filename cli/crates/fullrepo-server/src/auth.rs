@@ -9,6 +9,7 @@
 //! Keycloak says who the caller is; what they may do is decided from FullRepo's own tables.
 
 use crate::{
+    audit,
     error::{ApiError, Input, Result},
     oidc::Identity,
     web_auth, AppState,
@@ -41,6 +42,55 @@ pub enum Via {
     Pat,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ActorKind {
+    Human,
+    Ai,
+}
+
+impl ActorKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Human => "human",
+            Self::Ai => "ai",
+        }
+    }
+}
+
+pub fn token_identity(
+    kind: Option<&str>,
+    default: ActorKind,
+    agent: Option<String>,
+) -> Result<(ActorKind, Option<String>)> {
+    let kind = match kind {
+        None => default,
+        Some("human") => ActorKind::Human,
+        Some("ai") => ActorKind::Ai,
+        Some(_) => return Err(ApiError::validation("kind", "Use human or ai")),
+    };
+    let agent = agent
+        .map(|value| {
+            if kind != ActorKind::Ai {
+                return Err(ApiError::validation(
+                    "agent",
+                    "Only AI tokens may have an agent",
+                ));
+            }
+            let trimmed = value.trim();
+            if !(1..=100).contains(&trimmed.chars().count()) || value.chars().any(char::is_control)
+            {
+                return Err(ApiError::validation(
+                    "agent",
+                    "Use 1–100 characters without control characters",
+                ));
+            }
+            Ok(trimmed.to_owned())
+        })
+        .transpose()?;
+    Ok((kind, agent))
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct User {
@@ -50,6 +100,12 @@ pub struct User {
     pub display_name: Option<String>,
     pub is_admin: bool,
     pub token_id: Option<i64>,
+    #[serde(skip)]
+    pub token_name: Option<String>,
+    #[serde(skip)]
+    pub token_prefix: Option<String>,
+    pub actor_kind: ActorKind,
+    pub agent: Option<String>,
     #[serde(skip)]
     pub task_repository_id: Option<i64>,
     pub auth_method: Via,
@@ -111,7 +167,7 @@ pub async fn authenticate(state: &AppState, headers: &HeaderMap, method: &Method
 
     let candidates = sqlx::query_as::<_, TokenCandidate>(
         "SELECT u.id AS user_id, u.user_uid, u.email, u.display_name, u.is_admin,
-                t.id AS token_id, t.token_hash, t.repository_id
+                t.id AS token_id, t.token_hash, t.repository_id, t.token_name, t.token_prefix, t.kind, t.agent
          FROM fullrepo_users u JOIN fullrepo_user_tokens t ON t.user_id = u.id
          WHERE (u.email = lower($1) OR u.user_uid = $1) AND u.is_active
            AND t.token_prefix = $2 AND NOT t.is_revoked AND (t.expires_at IS NULL OR t.expires_at > $3)",
@@ -136,6 +192,14 @@ pub async fn authenticate(state: &AppState, headers: &HeaderMap, method: &Method
                     display_name: candidate.display_name,
                     is_admin: candidate.is_admin,
                     token_id: Some(candidate.token_id),
+                    token_name: Some(candidate.token_name),
+                    token_prefix: Some(candidate.token_prefix),
+                    actor_kind: if candidate.kind == "ai" {
+                        ActorKind::Ai
+                    } else {
+                        ActorKind::Human
+                    },
+                    agent: candidate.agent,
                     task_repository_id: candidate.repository_id,
                     auth_method: Via::Pat,
                 });
@@ -154,6 +218,10 @@ struct TokenCandidate {
     is_admin: bool,
     token_id: i64,
     token_hash: String,
+    token_name: String,
+    token_prefix: String,
+    kind: String,
+    agent: Option<String>,
     repository_id: Option<i64>,
 }
 
@@ -253,6 +321,10 @@ pub async fn provision(state: &AppState, identity: &Identity, via: Via) -> Resul
         display_name: row.display_name,
         is_admin: row.is_admin,
         token_id: None,
+        token_name: None,
+        token_prefix: None,
+        actor_kind: ActorKind::Human,
+        agent: None,
         task_repository_id: None,
         auth_method: via,
     })
@@ -362,12 +434,16 @@ async fn auth_config(State(state): State<AppState>) -> Json<Value> {
 struct TokenRequest {
     token_name: Option<String>,
     expires_in_days: Option<i32>,
+    kind: Option<String>,
+    agent: Option<String>,
 }
 
 #[derive(sqlx::FromRow, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TokenSummary {
     id: i64,
+    kind: String,
+    agent: Option<String>,
     token_name: String,
     token_prefix: String,
     #[serde(serialize_with = "crate::api_date::optional")]
@@ -399,6 +475,7 @@ async fn new_token(pool: &PgPool, user: &User, input: TokenRequest) -> Result<Va
             ));
         }
     }
+    let (kind, agent) = token_identity(input.kind.as_deref(), ActorKind::Human, input.agent)?;
     let (raw_token, prefix, hash) = generate_token().await?;
     let created = now();
     let expires = input
@@ -410,12 +487,23 @@ async fn new_token(pool: &PgPool, user: &User, input: TokenRequest) -> Result<Va
         })
         .transpose()?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO fullrepo_user_tokens (user_id,token_name,token_hash,token_prefix,created_at,expires_at,is_revoked)
-         VALUES ($1,$2,$3,$4,$5,$6,false) RETURNING id",
-    ).bind(user.user_id).bind(&name).bind(hash).bind(&prefix).bind(created).bind(expires).fetch_one(pool).await?;
+        "INSERT INTO fullrepo_user_tokens (user_id,token_name,token_hash,token_prefix,created_at,expires_at,is_revoked,kind,agent)
+         VALUES ($1,$2,$3,$4,$5,$6,false,$7,$8) RETURNING id",
+    ).bind(user.user_id).bind(&name).bind(hash).bind(&prefix).bind(created).bind(expires)
+    .bind(kind.as_str()).bind(&agent).fetch_one(pool).await?;
+    let expires_at = expires.map(crate::api_date::format);
+    audit::allowed(
+        pool,
+        user,
+        None,
+        "token.create",
+        &name,
+        json!({"tokenId":id,"kind":kind,"agent":agent,"expiresAt":expires_at}),
+    )
+    .await;
     Ok(
         json!({"id":id,"tokenName":name,"rawToken":raw_token,"tokenPrefix":prefix,
-        "expiresAt":expires.map(crate::api_date::format),"createdAt":crate::api_date::format(created),
+        "kind":kind,"agent":agent,"expiresAt":expires_at,"createdAt":crate::api_date::format(created),
         "lastUsedAt":null,"revoked":false}),
     )
 }
@@ -443,7 +531,7 @@ async fn list_tokens(
 ) -> Result<Json<Vec<TokenSummary>>> {
     Ok(Json(
         sqlx::query_as(
-            "SELECT id,token_name,token_prefix,expires_at,created_at,last_used_at,is_revoked
+            "SELECT id,token_name,token_prefix,expires_at,created_at,last_used_at,is_revoked,kind,agent
          FROM fullrepo_user_tokens WHERE user_id = $1 AND repository_id IS NULL ORDER BY created_at DESC",
         )
         .bind(user.user_id)
@@ -459,19 +547,26 @@ async fn revoke_token(
 ) -> Result<StatusCode> {
     let mut tx = state.pool.begin().await?;
     lock_token_owner(&mut tx, user.user_id).await?;
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM fullrepo_user_tokens
-                        WHERE user_id=$1 AND id=$2 AND repository_id IS NULL)",
+    let name: String = sqlx::query_scalar(
+        "SELECT token_name FROM fullrepo_user_tokens
+         WHERE user_id=$1 AND id=$2 AND repository_id IS NULL",
     )
     .bind(user.user_id)
     .bind(token_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if !exists {
-        return Err(ApiError::bad("Token not found"));
-    }
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| ApiError::bad("Token not found"))?;
     revoke_tree(&mut tx, token_id).await?;
     tx.commit().await?;
+    audit::allowed(
+        &state.pool,
+        &user,
+        None,
+        "token.revoke",
+        &name,
+        json!({"tokenId":token_id}),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 

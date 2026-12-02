@@ -1,5 +1,6 @@
 mod access;
 mod api_date;
+mod audit;
 mod auth;
 mod authoring;
 mod authors;
@@ -93,8 +94,20 @@ impl AppState {
 
     pub fn router(&self) -> Result<Router> {
         let cors = security::cors(&self.config.fullrepo.cors)?;
+        let method_not_allowed =
+            || async { error::ApiError::new(405, "method_not_allowed", "Method not allowed") };
+        let public = auth::public_routes()
+            .merge(
+                web_auth::routes().route_layer(middleware::from_fn_with_state(
+                    self.clone(),
+                    security::throttle,
+                )),
+            )
+            .route("/healthz", axum::routing::get(|| async { "ok" }))
+            .method_not_allowed_fallback(method_not_allowed);
         Ok(Router::new()
             .merge(auth::routes())
+            .merge(audit::routes())
             .merge(access::routes())
             .merge(authoring::routes())
             .merge(branches::routes())
@@ -110,23 +123,16 @@ impl AppState {
             .merge(releases::routes())
             .merge(webhooks::routes())
             .merge(repositories::routes())
+            .method_not_allowed_fallback(method_not_allowed)
+            .route_layer(middleware::from_fn(security::task_scope))
+            .route_layer(middleware::from_fn_with_state(self.clone(), audit::observe))
             .layer(DefaultBodyLimit::max(128 * 1024 * 1024))
             .route_layer(middleware::from_fn_with_state(
                 self.clone(),
                 security::authenticate,
             ))
-            .merge(auth::public_routes())
-            .merge(
-                web_auth::routes().route_layer(middleware::from_fn_with_state(
-                    self.clone(),
-                    security::throttle,
-                )),
-            )
-            .route("/healthz", axum::routing::get(|| async { "ok" }))
+            .merge(public)
             .fallback(web::fallback)
-            .method_not_allowed_fallback(|| async {
-                error::ApiError::new(405, "method_not_allowed", "Method not allowed")
-            })
             .layer(cors)
             .layer(middleware::from_fn_with_state(
                 self.clone(),

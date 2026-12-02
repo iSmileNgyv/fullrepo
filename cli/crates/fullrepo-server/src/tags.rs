@@ -1,4 +1,5 @@
 use crate::{
+    audit,
     auth::User,
     browse::{commit_id, commit_not_found},
     error::{ApiError, Input, Result},
@@ -117,6 +118,15 @@ async fn create(
     )
     .await?;
     tx.commit().await?;
+    audit::allowed(
+        &state.pool,
+        &user,
+        Some(repo.id),
+        "tag.create",
+        &name,
+        json!({}),
+    )
+    .await;
     Ok((
         StatusCode::CREATED,
         Json(json!({"name":name,"commitId":input.commit_id,"message":input.message})),
@@ -146,5 +156,14 @@ async fn remove(
         ));
     }
     tx.commit().await?;
+    audit::allowed(
+        &state.pool,
+        &user,
+        Some(repo.id),
+        "tag.delete",
+        &name,
+        json!({}),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }

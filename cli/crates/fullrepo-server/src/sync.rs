@@ -1,4 +1,5 @@
 use crate::{
+    audit,
     auth::User,
     commits::{self, Graph, Snapshot, Stored},
     error::{ApiError, Input, Result},
@@ -549,17 +550,15 @@ async fn push(
         }
     }
     let policy = PathPolicy::load(&mut tx, &repo, &user).await?;
-    if policy.restricted() {
-        check_push_paths(
-            &mut tx,
-            repo.id,
-            &policy,
-            &batch,
-            expected.as_deref(),
-            &new_head,
-        )
-        .await?;
-    }
+    let paths = check_push_paths(
+        &mut tx,
+        repo.id,
+        &policy,
+        &batch,
+        expected.as_deref(),
+        &new_head,
+    )
+    .await?;
     commits::save(&mut tx, repo.id, branch, &batch).await?;
     commits::set_head(&mut tx, repo.id, branch, Some(&new_head)).await?;
     crate::webhooks::push(
@@ -574,6 +573,15 @@ async fn push(
     )
     .await?;
     tx.commit().await?;
+    audit::allowed(
+        &state.pool,
+        &user,
+        Some(repo.id),
+        "push",
+        branch,
+        json!({"branch":branch,"from":current,"to":new_head,"commits":batch.len(),"paths":paths}),
+    )
+    .await;
     Ok(Json(
         json!({"branch":branch,"oldHead":current,"newHead":new_head}),
     ))
@@ -586,7 +594,7 @@ async fn check_push_paths(
     batch: &[Snapshot],
     expected: Option<&str>,
     new_head: &str,
-) -> Result<()> {
+) -> Result<usize> {
     let new: HashMap<_, _> = batch
         .iter()
         .map(|commit| (commit.id.as_str(), &commit.files))
@@ -635,5 +643,9 @@ async fn check_push_paths(
     if let Some(old_head) = head_moved {
         changed.extend(changed_paths(files(old_head)?, files(new_head)?));
     }
-    policy.check(changed)
+    let count = changed.len();
+    if policy.restricted() {
+        policy.check(changed)?;
+    }
+    Ok(count)
 }

@@ -19,6 +19,8 @@ fn task_tokens_match_wire_contract_and_enforce_delegated_writes() {
             ("repoKey", T::Str),
             ("writablePaths", arr(T::Str)),
             ("canMerge", T::Bool),
+            ("kind", T::Str),
+            ("agent", T::OptStr),
         ]),
     );
     assert_eq!(response["repoKey"], repo.key);
@@ -57,6 +59,8 @@ fn task_tokens_match_wire_contract_and_enforce_delegated_writes() {
                 ("prefix", T::Str),
                 ("writablePaths", arr(T::Str)),
                 ("canMerge", T::Bool),
+                ("kind", T::Str),
+                ("agent", T::OptStr),
                 ("createdAt", T::Dt),
                 ("expiresAt", T::Dt),
                 ("lastUsedAt", T::OptDt),
