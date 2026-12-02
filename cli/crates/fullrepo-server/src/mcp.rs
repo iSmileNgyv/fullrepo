@@ -1,25 +1,21 @@
-use crate::{
-    audit,
-    auth::User,
-    error::{ApiError, ErrorMetadata},
-    files::ContentRef,
-    AppState,
-};
+mod tools;
+
+use crate::{audit, auth::User, config::Mcp, error::ApiError, AppState};
 use axum::{
-    body::{to_bytes, Body, Bytes},
-    extract::{Request, State},
-    http::StatusCode,
+    body::Bytes,
+    extract::{rejection::BytesRejection, DefaultBodyLimit, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{get, post},
     Extension, Json, Router,
 };
-use serde_json::{json, Map, Value};
-use std::{fmt::Write, sync::LazyLock};
-use tower::ServiceExt;
-use url::form_urlencoded;
+use serde_json::{json, Value};
+use tools::{capped_text, TOOLS};
 
-const REPOSITORIES: &str = "/api/repositories";
-const TEXT_LIMIT: usize = 256 * 1024;
+const PRIMARY_VERSION: &str = "2025-06-18";
+const LEGACY_VERSION: &str = "2025-03-26";
+const VERSIONS: &[&str] = &[PRIMARY_VERSION, LEGACY_VERSION, "2025-11-25"];
+const METADATA: &str = "/.well-known/oauth-protected-resource";
 
 #[derive(Clone)]
 pub(crate) struct InternalUser(User);
@@ -30,98 +26,158 @@ impl InternalUser {
     }
 }
 
-pub fn routes() -> Router<AppState> {
-    Router::new().route("/mcp", post(handle))
+pub fn routes(config: &Mcp) -> Router<AppState> {
+    Router::new().route(
+        "/mcp",
+        post(handle).layer(DefaultBodyLimit::max(config.max_request_bytes)),
+    )
 }
 
-static TOOLS: LazyLock<[Value; 9]> = LazyLock::new(|| {
-    let string = json!({"type":"string"});
-    let segment = json!({"type":"string","minLength":1});
-    [
-        tool(
-            "list_repositories",
-            "List repositories visible to the caller.",
-            &[],
-            json!({}),
-        ),
-        tool(
-            "get_tree",
-            "Browse entries at a ref and repository path.",
-            &["repo"],
-            json!({"repo":segment,"ref":string,"path":string}),
-        ),
-        tool(
-            "read_file",
-            "Read a repository file at a ref.",
-            &["repo", "path"],
-            json!({"repo":segment,"path":segment,"ref":string}),
-        ),
-        tool(
-            "list_commits",
-            "Walk commit history from a branch tip or commit.",
-            &["repo"],
-            json!({"repo":segment,"branch":string,"fromCommit":string,
-                "limit":{"type":"integer","minimum":1,"maximum":100,"default":30}}),
-        ),
-        tool(
-            "get_commit",
-            "Inspect a commit or tag, optionally including its diff.",
-            &["repo", "id"],
-            json!({"repo":segment,"id":segment,"patch":{"type":"boolean","default":false}}),
-        ),
-        tool(
-            "compare",
-            "Compare two refs and inspect their changes.",
-            &["repo", "base", "head"],
-            json!({"repo":segment,"base":string,"head":string,"patch":{"type":"boolean","default":true}}),
-        ),
-        tool(
-            "list_branches",
-            "List repository branches and their tips.",
-            &["repo"],
-            json!({"repo":segment}),
-        ),
-        tool(
-            "list_pulls",
-            "List pull requests, optionally filtered by status.",
-            &["repo"],
-            json!({"repo":segment,"status":{"type":"string","enum":["open","closed","merged"]}}),
-        ),
-        tool(
-            "get_pull",
-            "Look up a pull request by its numeric ID.",
-            &["repo", "id"],
-            json!({"repo":segment,"id":{"type":"integer"}}),
-        ),
-    ]
-});
-
-fn tool(name: &str, description: &str, required: &[&str], properties: Value) -> Value {
-    json!({"name":name,"description":description,
-        "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
-        "annotations":{"readOnlyHint":true,"openWorldHint":false}})
+pub fn public_routes() -> Router<AppState> {
+    Router::new()
+        .route(METADATA, get(metadata))
+        .route("/.well-known/oauth-protected-resource/mcp", get(metadata))
 }
 
-fn rpc_error(id: &Value, code: i32, message: &str) -> Response {
-    Json(json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})).into_response()
+fn public_base(state: &AppState) -> &str {
+    state
+        .config
+        .fullrepo
+        .auth
+        .public_base_url
+        .trim_end_matches('/')
+}
+
+async fn metadata(State(state): State<AppState>) -> Json<Value> {
+    let config = &state.config.fullrepo;
+    Json(json!({"resource":format!("{}/mcp", public_base(&state)),
+        "authorization_servers":[config.auth.issuer.trim_end_matches('/')],
+        "bearer_methods_supported":["header"],"scopes_supported":config.mcp.scopes_supported,
+        "resource_name":"FullRepo"}))
+}
+
+pub(crate) fn challenge(state: &AppState, rejected: bool) -> HeaderValue {
+    let error = if rejected {
+        ", error=\"invalid_token\""
+    } else {
+        ""
+    };
+    let base = public_base(state).replace('"', "%22").replace('\\', "%5C");
+    HeaderValue::from_str(&format!(
+        "Bearer resource_metadata=\"{base}{METADATA}/mcp\"{error}"
+    ))
+    .unwrap_or_else(|_| HeaderValue::from_static("Bearer"))
+}
+
+fn accepts_json(headers: &HeaderMap) -> bool {
+    if !headers.contains_key(header::ACCEPT) {
+        return true;
+    }
+    let mut best: Option<(u8, f32)> = None;
+    for item in headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|header| header.to_str().ok())
+        .flat_map(|header| header.split(','))
+    {
+        let mut parts = item.split(';');
+        let media = parts.next().unwrap_or_default().trim();
+        let specificity = if media.eq_ignore_ascii_case("application/json") {
+            2
+        } else if media.eq_ignore_ascii_case("application/*") {
+            1
+        } else if media == "*/*" {
+            0
+        } else {
+            continue;
+        };
+        let quality = parts
+            .find_map(|param| {
+                let (name, value) = param.split_once('=')?;
+                name.trim().eq_ignore_ascii_case("q").then(|| {
+                    value
+                        .trim()
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|q| (0.0..=1.0).contains(q))
+                        .unwrap_or(0.0)
+                })
+            })
+            .unwrap_or(1.0);
+        if best.is_none_or(|(current, q)| {
+            specificity > current || (specificity == current && quality > q)
+        }) {
+            best = Some((specificity, quality));
+        }
+    }
+    best.is_some_and(|(_, quality)| quality > 0.0)
+}
+
+fn rpc_error(id: &Value, status: StatusCode, code: i32, message: &str) -> Response {
+    (
+        status,
+        Json(json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})),
+    )
+        .into_response()
+}
+
+pub(crate) fn protocol(headers: &HeaderMap) -> Option<&str> {
+    let mut versions = headers.get_all("mcp-protocol-version").iter();
+    match versions.next() {
+        None => Some(LEGACY_VERSION),
+        Some(value) => value
+            .to_str()
+            .ok()
+            .filter(|version| VERSIONS.contains(version) && versions.next().is_none()),
+    }
+}
+
+pub(crate) fn unsupported_version() -> Response {
+    rpc_error(
+        &Value::Null,
+        StatusCode::BAD_REQUEST,
+        -32600,
+        "Unsupported MCP-Protocol-Version",
+    )
 }
 
 async fn handle(
     State(state): State<AppState>,
     Extension(router): Extension<Router>,
     Extension(user): Extension<User>,
-    body: Bytes,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
+    let Some(protocol) = protocol(&headers) else {
+        return unsupported_version();
+    };
+    if !accepts_json(&headers) {
+        return ApiError::new(406, "not_acceptable", "Accept must allow application/json")
+            .into_response();
+    }
+    let body = match body {
+        Ok(body) => body,
+        Err(error) => {
+            let status = error.status();
+            let code = if status == StatusCode::PAYLOAD_TOO_LARGE {
+                "payload_too_large"
+            } else {
+                "invalid_request"
+            };
+            return ApiError::new(status.as_u16(), code, error.body_text()).into_response();
+        }
+    };
+    let error = |id, code, message| rpc_error(id, StatusCode::OK, code, message);
     let Ok(request) = serde_json::from_slice::<Value>(&body) else {
-        return rpc_error(&Value::Null, -32700, "Parse error");
+        return error(&Value::Null, -32700, "Parse error");
     };
     let method = request["method"].as_str();
     let id = request.get("id");
     if request["jsonrpc"] != "2.0"
         || method.is_none()
-        || id.is_some_and(|id| !(id.is_string() || id.is_number() || id.is_null()))
+        || id.is_some_and(|id| !(id.is_string() || id.is_number()))
     {
-        return rpc_error(&Value::Null, -32600, "Invalid request");
+        return error(&Value::Null, -32600, "Invalid request");
     }
     let method = method.unwrap();
     let params = &request["params"];
@@ -130,88 +186,151 @@ async fn handle(
             .get("params")
             .is_some_and(|params| !(params.is_object() || params.is_array()))
     {
-        return rpc_error(&Value::Null, -32600, "Invalid request");
+        return error(&Value::Null, -32600, "Invalid request");
     }
     if id.is_none() && method != "tools/call" {
         return StatusCode::ACCEPTED.into_response();
     }
+    let structured_objects = protocol != LEGACY_VERSION;
     let result = match method {
         "initialize" => {
             let version = params["protocolVersion"]
                 .as_str()
-                .filter(|version| matches!(*version, "2025-11-25" | "2025-06-18" | "2025-03-26"))
-                .unwrap_or("2025-06-18");
+                .filter(|v| VERSIONS.contains(v))
+                .unwrap_or(PRIMARY_VERSION);
             json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":false}},
                 "serverInfo":{"name":"fullrepo","version":env!("CARGO_PKG_VERSION")},
                 "instructions":"FullRepo tools are read-only and scoped to the caller's repository access."})
         }
         "ping" => json!({}),
-        "tools/list" => json!({"tools":*TOOLS}),
+        "tools/list" => {
+            if request
+                .get("params")
+                .is_some_and(|params| !params.is_object())
+                || params.get("cursor").is_some()
+            {
+                return error(
+                    id.unwrap(),
+                    -32602,
+                    "Invalid tools/list cursor or parameters",
+                );
+            }
+            let tools: Vec<_> = TOOLS
+                .iter()
+                .map(|tool| tool.wire(structured_objects))
+                .collect();
+            json!({"tools":tools})
+        }
         "tools/call" => {
-            let result = call(&state, &router, &user, params).await;
+            let result = call(&state, &router, &user, params, structured_objects).await;
+            if matches!(&result, Err(failure) if failure.code == "rate_limited") {
+                return rpc_error(
+                    id.unwrap_or(&Value::Null),
+                    StatusCode::TOO_MANY_REQUESTS,
+                    -32000,
+                    "rate_limited",
+                );
+            }
             let Some(id) = id else {
                 return StatusCode::ACCEPTED.into_response();
             };
             match result {
-                Some(result) => result,
-                None => return rpc_error(id, -32602, "Unknown tool or invalid arguments"),
+                Ok(value) => value,
+                Err(failure) if failure.code == "invalid_params" => {
+                    return error(id, -32602, &failure.message);
+                }
+                Err(failure) => {
+                    let limit = state.config.fullrepo.mcp.max_response_bytes;
+                    let message = format!("{}: {}", failure.code, failure.message);
+                    let text = capped_text(&message, limit);
+                    json!({"content":[{"type":"text","text":text}],
+                        "structuredContent":{"error":failure.code,"truncated":message.len()>limit},"isError":true})
+                }
             }
         }
-        _ => return rpc_error(id.unwrap(), -32601, "Method not found"),
+        _ => return error(id.unwrap(), -32601, "Method not found"),
     };
     Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response()
 }
 
-fn matches_schema(name: &str, args: &Value) -> bool {
-    let Some(schema) = TOOLS.iter().find(|tool| tool["name"] == name) else {
-        return false;
-    };
-    let Some(args) = args.as_object() else {
-        return false;
-    };
-    let schema = &schema["inputSchema"];
-    schema["required"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|key| args.contains_key(key.as_str().unwrap()))
-        && args.iter().all(|(key, value)| {
-            let field = &schema["properties"][key];
-            match field["type"].as_str() {
-                Some("string") => value.as_str().is_some_and(|text| {
-                    (!text.is_empty() || field["minLength"].is_null())
-                        && field["enum"]
-                            .as_array()
-                            .is_none_or(|allowed| allowed.contains(value))
-                }),
-                Some("integer") => value.as_i64().is_some_and(|n| {
-                    n >= field["minimum"].as_i64().unwrap_or(i64::MIN)
-                        && n <= field["maximum"].as_i64().unwrap_or(i64::MAX)
-                }),
-                Some("boolean") => value.is_boolean(),
-                _ => false,
-            }
-        })
+async fn admit(state: &AppState, user_id: i64, token_id: Option<i64>) -> sqlx::Result<bool> {
+    let accepted: Option<i64> = sqlx::query_scalar(
+        "INSERT INTO fullrepo_mcp_call_windows (window_start,is_token,caller_id,calls)
+         VALUES (date_trunc('minute', statement_timestamp()), $1, $2, 1)
+         ON CONFLICT (window_start,is_token,caller_id) DO UPDATE
+         SET calls=fullrepo_mcp_call_windows.calls+1
+         WHERE fullrepo_mcp_call_windows.calls < $3
+         RETURNING calls",
+    )
+    .bind(token_id.is_some())
+    .bind(token_id.unwrap_or(user_id))
+    .bind(i64::from(state.config.fullrepo.mcp.calls_per_minute))
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(accepted.is_some())
 }
 
-async fn call(state: &AppState, router: &Router, user: &User, params: &Value) -> Option<Value> {
+async fn call(
+    state: &AppState,
+    router: &Router,
+    user: &User,
+    params: &Value,
+    structured_objects: bool,
+) -> Result<Value, Failure> {
     let name = params["name"].as_str().unwrap_or_default();
     let empty = json!({});
     let args = params.get("arguments").unwrap_or(&empty);
-    let valid = matches_schema(name, args);
-    let result = if valid {
-        run(state, router, user, name, args).await
-    } else {
-        Err(Failure {
-            status: StatusCode::BAD_REQUEST,
-            code: "invalid_params",
-            message: "Unknown tool or invalid arguments".into(),
-        })
-    };
+    let tool = TOOLS
+        .iter()
+        .find(|tool| tool.name == name && tool.accepts(args));
+    let result = tokio::time::timeout(state.mcp_timeout, async {
+        if !admit(state, user.user_id, user.token_id)
+            .await
+            .map_err(Failure::internal)?
+        {
+            return Err(Failure::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "Too many tool calls",
+            ));
+        }
+        let Some(tool) = tool else {
+            return Err(Failure::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_params",
+                "Unknown tool or invalid arguments",
+            ));
+        };
+        if !tool.read_only {
+            return Err(Failure::new(
+                StatusCode::FORBIDDEN,
+                "read_only",
+                "Only read-only tools may be called",
+            ));
+        }
+        tool.run(state, router, user, args, structured_objects)
+            .await
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(Failure::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            "timeout",
+            "Tool call timed out",
+        ))
+    });
+
+    let (status, reason) = result
+        .as_ref()
+        .err()
+        .map_or((StatusCode::OK, None), |error| {
+            (error.status, Some(error.code))
+        });
     let clean = |text: &str| text.replace('\0', "\u{fffd}");
     let repo = args["repo"].as_str().filter(|key| !key.contains('\0'));
-    let mut details = json!({"tool":clean(name)});
-    if valid {
+    let target = clean(name);
+    let mut details = json!({"tool":target});
+    if tool.is_some() {
         for key in ["ref", "path", "id"] {
             if let Some(value) = args.get(key) {
                 details[key] = value
@@ -220,138 +339,8 @@ async fn call(state: &AppState, router: &Router, user: &User, params: &Value) ->
             }
         }
     }
-    let (status, reason) = match &result {
-        Ok(_) => (StatusCode::OK, None),
-        Err(error) => (error.status, Some(error.code)),
-    };
-    audit::mcp_call(
-        &state.pool,
-        user,
-        repo,
-        &clean(name),
-        status,
-        reason,
-        details,
-    )
-    .await;
-    valid.then(|| match result {
-        Ok(result) => result,
-        Err(error) => {
-            let text = capped_text(&format!("{}: {}", error.code, error.message));
-            json!({"content":[{"type":"text","text":text}],"isError":true})
-        }
-    })
-}
-
-fn segment(text: &str) -> String {
-    let mut encoded = String::new();
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'~') {
-            encoded.push(char::from(byte));
-        } else {
-            let _ = write!(encoded, "%{byte:02X}");
-        }
-    }
-    encoded
-}
-
-async fn run(
-    state: &AppState,
-    router: &Router,
-    user: &User,
-    name: &str,
-    args: &Value,
-) -> Result<Value, Failure> {
-    let get = |path| dispatch(router, user, path);
-    if name == "list_repositories" {
-        let value = if let Some(id) = user.task_repository_id {
-            let key: Option<String> =
-                sqlx::query_scalar("SELECT repo_key FROM fullrepo_repositories WHERE id=$1")
-                    .bind(id)
-                    .fetch_optional(&state.pool)
-                    .await
-                    .map_err(Failure::internal)?;
-            let key = key.ok_or_else(|| Failure {
-                status: StatusCode::NOT_FOUND,
-                code: "repository_not_found",
-                message: "Task repository not found".into(),
-            })?;
-            let value = get(format!("{REPOSITORIES}/{}/info", segment(&key)))
-                .await?
-                .json()?;
-            json!([value])
-        } else {
-            get(REPOSITORIES.to_owned()).await?.json()?
-        };
-        return Ok(json_result(value));
-    }
-
-    let string = |key: &str| args[key].as_str().unwrap_or_default();
-    let repo = format!("{REPOSITORIES}/{}", segment(string("repo")));
-    let mut pairs = Map::new();
-    let (path, fields): (String, &[&str]) = match name {
-        "get_tree" => (format!("{repo}/tree"), &["ref", "path"]),
-        "read_file" => (
-            format!("{repo}/content/{}", segment(string("path"))),
-            &["ref"],
-        ),
-        "list_commits" => {
-            pairs.insert("limit".into(), json!(30));
-            (
-                format!("{repo}/commits"),
-                &["branch", "limit", "fromCommit"],
-            )
-        }
-        "get_commit" => (format!("{repo}/commits/{}", segment(string("id"))), &[]),
-        "compare" => {
-            pairs.insert("patch".into(), json!(true));
-            (format!("{repo}/compare"), &["base", "head", "patch"])
-        }
-        "list_branches" => (format!("{repo}/branches"), &[]),
-        "list_pulls" => (format!("{repo}/pull-requests"), &["status"]),
-        "get_pull" => (format!("{repo}/pull-requests/{}", args["id"]), &[]),
-        _ => unreachable!("validated tool"),
-    };
-    for &field in fields {
-        if let Some(value) = args.get(field) {
-            pairs.insert(field.into(), value.clone());
-        }
-    }
-    let query = form_urlencoded::Serializer::new(String::new())
-        .extend_pairs(pairs.iter().map(|(key, value)| {
-            (
-                key,
-                value
-                    .as_str()
-                    .map_or_else(|| value.to_string(), str::to_owned),
-            )
-        }))
-        .finish();
-    let uri = if query.is_empty() {
-        path
-    } else {
-        format!("{path}?{query}")
-    };
-    let response = get(uri).await?;
-    if name == "read_file" {
-        return Ok(file_result(response, string("path")));
-    }
-    let mut value = response.json()?;
-    if name == "get_commit" {
-        let commit = value
-            .as_object_mut()
-            .ok_or_else(|| Failure::internal("commit response is not an object"))?;
-        commit.remove("fileEntries");
-        if args["patch"] == true {
-            let id = commit
-                .get("id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| Failure::internal("commit response has no ID"))?;
-            let path = format!("{repo}/commits/{}/diff?patch=true", segment(id));
-            commit.insert("diff".into(), get(path).await?.json()?);
-        }
-    }
-    Ok(json_result(value))
+    audit::mcp_call(&state.pool, user, repo, &target, status, reason, details).await;
+    result
 }
 
 struct Failure {
@@ -361,123 +350,67 @@ struct Failure {
 }
 
 impl Failure {
-    fn internal(error: impl std::fmt::Display) -> Self {
+    fn new(status: StatusCode, code: &'static str, message: &str) -> Self {
         Self {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            code: ApiError::internal(error).code(),
-            message: "Internal server error".into(),
+            status,
+            code,
+            message: message.into(),
         }
     }
-}
 
-struct ReadResponse {
-    body: Bytes,
-    reference: Option<String>,
-    commit: Option<String>,
-}
-
-impl ReadResponse {
-    fn json(self) -> Result<Value, Failure> {
-        serde_json::from_slice(&self.body).map_err(Failure::internal)
-    }
-}
-
-async fn dispatch(router: &Router, user: &User, path: String) -> Result<ReadResponse, Failure> {
-    let mut request = Request::builder()
-        .uri(path)
-        .body(Body::empty())
-        .map_err(Failure::internal)?;
-    request.extensions_mut().insert(InternalUser(user.clone()));
-    let response = router.clone().oneshot(request).await.unwrap();
-    let (parts, body) = response.into_parts();
-    let body = to_bytes(body, usize::MAX)
-        .await
-        .map_err(Failure::internal)?;
-    if !parts.status.is_success() {
-        let error = serde_json::from_slice::<Value>(&body).unwrap_or_default();
-        return Err(Failure {
-            status: parts.status,
-            code: parts
-                .extensions
-                .get::<ErrorMetadata>()
-                .map_or("http_error", |error| error.code),
-            message: error["message"]
-                .as_str()
-                .unwrap_or_else(|| parts.status.canonical_reason().unwrap_or("Request failed"))
-                .to_owned(),
-        });
-    }
-    Ok(ReadResponse {
-        body,
-        reference: parts
-            .extensions
-            .get::<ContentRef>()
-            .map(|reference| reference.0.clone()),
-        commit: parts
-            .headers
-            .get("x-fullrepo-commit")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned),
-    })
-}
-
-fn success(text: &str, value: Value) -> Value {
-    json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
-}
-
-fn capped_text(text: &str) -> String {
-    const NOTE: &str = "\n[Output truncated]";
-    if text.len() <= TEXT_LIMIT {
-        return text.to_owned();
-    }
-    let end = text.floor_char_boundary(TEXT_LIMIT - NOTE.len());
-    format!("{}{NOTE}", &text[..end])
-}
-
-fn json_result(value: Value) -> Value {
-    let text = value.to_string();
-    if text.len() > TEXT_LIMIT {
-        return success(&capped_text(&text), json!({"truncated":true}));
-    }
-    success(&text, value)
-}
-
-fn file_result(response: ReadResponse, path: &str) -> Value {
-    let size = response.body.len();
-    let text = std::str::from_utf8(&response.body)
-        .ok()
-        .filter(|text| !text.contains('\0'));
-    let meta = json!({"path":path,"ref":response.reference,"commit":response.commit,"size":size,
-        "truncated":text.is_some() && size > TEXT_LIMIT});
-    match text {
-        Some(text) => success(
-            &text[..text.floor_char_boundary(TEXT_LIMIT.min(size))],
-            meta,
-        ),
-        None => success(&format!("Binary file, {size} bytes"), meta),
+    fn internal(error: impl std::fmt::Display) -> Self {
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ApiError::internal(error).code(),
+            "Internal server error",
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{
+        body::{to_bytes, Body},
+        extract::Request,
+    };
+    use tower::ServiceExt;
 
     #[tokio::test]
     async fn app_router_enforces_mcp_transport_and_authentication() {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://unused@127.0.0.1/unused")
             .unwrap();
-        let router = AppState::new(pool, crate::config::Config::default())
-            .unwrap()
-            .router()
-            .unwrap();
+        let mut config = crate::config::Config::default();
+        config.fullrepo.mcp.max_request_bytes = 128;
+        config.fullrepo.mcp.scopes_supported = vec!["custom-mcp".into()];
+        let router = AppState::new(pool, config).unwrap().router().unwrap();
         let unauthenticated = router
             .clone()
             .oneshot(Request::post("/mcp").body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(unauthenticated.headers()["www-authenticate"], "Bearer");
+        assert_eq!(
+            unauthenticated.headers()["www-authenticate"],
+            format!(
+                "Bearer resource_metadata=\"{}{METADATA}/mcp\"",
+                crate::config::Config::default()
+                    .fullrepo
+                    .auth
+                    .public_base_url
+                    .trim_end_matches('/')
+            )
+        );
+        let response = router
+            .clone()
+            .oneshot(Request::get(METADATA).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let meta: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap()).unwrap();
+        assert_eq!(meta["scopes_supported"], json!(["custom-mcp"]));
         for method in ["GET", "DELETE"] {
             let response = router
                 .clone()
@@ -506,50 +439,46 @@ mod tests {
             task_repository_id: Some(3),
             auth_method: crate::auth::Via::Pat,
         };
+        for (name, value, body, status) in [
+            (
+                "mcp-protocol-version",
+                "2099-01-01",
+                "",
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "accept",
+                "text/event-stream",
+                "",
+                StatusCode::NOT_ACCEPTABLE,
+            ),
+            (
+                "accept",
+                "application/json",
+                &" ".repeat(129),
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+        ] {
+            let mut request = Request::post("/mcp")
+                .header(name, value)
+                .body(Body::from(body.to_owned()))
+                .unwrap();
+            request.extensions_mut().insert(InternalUser(user.clone()));
+            assert_eq!(
+                router.clone().oneshot(request).await.unwrap().status(),
+                status
+            );
+        }
         let mut request = Request::post("/mcp")
             .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
             .unwrap();
         request.extensions_mut().insert(InternalUser(user));
         let response = router.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), TEXT_LIMIT).await.unwrap();
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
         assert_eq!(
             serde_json::from_slice::<Value>(&body).unwrap(),
             json!({"jsonrpc":"2.0","id":1,"result":{}})
-        );
-    }
-
-    #[test]
-    fn caps_text_at_a_utf8_boundary_with_a_truncation_line() {
-        let text = "é".repeat(TEXT_LIMIT);
-        let capped = capped_text(&text);
-        assert!(capped.len() <= TEXT_LIMIT);
-        assert!(capped.ends_with("\n[Output truncated]"));
-        assert!(text.starts_with(capped.lines().next().unwrap()));
-    }
-
-    #[tokio::test]
-    async fn path_arguments_stay_inside_their_router_parameters() {
-        use axum::{extract::Path, routing::get};
-
-        let router =
-            Router::new().route(
-                "/api/repositories/{repo}/content/{*path}",
-                get(|Path((repo, path)): Path<(String, String)>| async move {
-                    Json(json!([repo, path]))
-                }),
-            );
-        let repo = "x/a";
-        let path = "dir/../a +%?#.txt";
-        let uri = format!("{REPOSITORIES}/{}/content/{}", segment(repo), segment(path));
-        let response = router
-            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        let body = to_bytes(response.into_body(), TEXT_LIMIT).await.unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Value>(&body).unwrap(),
-            json!([repo, path])
         );
     }
 }

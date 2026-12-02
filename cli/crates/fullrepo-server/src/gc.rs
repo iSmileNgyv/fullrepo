@@ -33,6 +33,9 @@ pub async fn run(state: AppState, stop: CancellationToken) -> anyhow::Result<()>
 }
 
 pub async fn sweep(state: &AppState, cutoff: NaiveDateTime) -> anyhow::Result<()> {
+    let mcp_windows = sqlx::query("DELETE FROM fullrepo_mcp_call_windows WHERE window_start < statement_timestamp() - interval '1 hour'")
+        .execute(&state.pool)
+        .await;
     let tokens = crate::task_tokens::purge(&state.pool, now() - Duration::days(7)).await;
     let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM fullrepo_repositories ORDER BY id")
         .fetch_all(&state.pool)
@@ -46,6 +49,7 @@ pub async fn sweep(state: &AppState, cutoff: NaiveDateTime) -> anyhow::Result<()
         }
     }
     tokens?;
+    mcp_windows?;
     Ok(())
 }
 

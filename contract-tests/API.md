@@ -417,8 +417,13 @@ SSRF: targets that are or resolve to loopback, private, link-local, CGNAT, multi
 
 `POST /mcp` accepts one JSON-RPC 2.0 message and returns 200 with an `application/json` result or error.
 Notifications return 202 with an empty body. The endpoint is stateless, with no session ID or SSE stream.
-`GET` and `DELETE` return 405 `method_not_allowed`. A 401 includes `WWW-Authenticate: Bearer`.
+`GET` and `DELETE` return 405 `method_not_allowed`. A 401 includes a Bearer challenge with `resource_metadata` and adds `error="invalid_token"` for rejected credentials.
 Disallowed browser origins return 403 `cors_rejected`.
+The public RFC 9728 metadata is available at `/.well-known/oauth-protected-resource` and its `/mcp` variant.
+JWTs on `/mcp` also accept the configured MCP audience. REST keeps its API audience requirement.
+An unsupported `MCP-Protocol-Version` returns 400, an `Accept` excluding JSON returns 406, and oversized
+POSTs return 413. A call above the shared per-token or per-user quota returns 429 with JSON-RPC
+`-32000` (`rate_limited`). Call timeouts return a tool error with code `timeout`.
 
 | Method | Params | Result |
 |---|---|---|
@@ -436,7 +441,7 @@ Disallowed browser origins return 403 `cors_rejected`.
 | `get_commit` | `{repo, id, patch? (default false)}`; omits `fileEntries`, includes `diff` when `patch` is true |
 | `compare` | `{repo, base, head, patch? (default true)}` |
 | `list_branches` | `{repo}` |
-| `list_pulls` | `{repo, status? (open, closed, merged)}` |
+| `list_pulls` | `{repo, status? (open, closed, merged), limit? (1..100, default 30), offset? (default 0)}` |
 | `get_pull` | `{repo, id (integer)}` |
 
 `repo` is the repository key. Tools use the same permissions and task-token scope as the REST endpoints.
@@ -448,6 +453,12 @@ the structured value is `{truncated:true}`. `read_file` returns a UTF-8 prefix u
 API errors return `isError:true` and text `<error code>: <message>`. JSON-RPC errors are `-32700` for
 invalid JSON, `-32600` for an invalid request (including batches), `-32601` for an unknown method, and
 `-32602` for an unknown tool or invalid arguments.
+
+`list_commits` returns `nextCursor` for use as `fromCommit`. `list_pulls` returns `nextOffset` for
+use as `offset`. `get_tree` caps entries at 1,000 and reports `truncated`. The modern protocol
+versions return `{repositories:[...]}` for `list_repositories`, while the 2025-03-26 and headerless
+responses keep the array. See [contract B5](../docs/AI-NATIVE-B-CONTRACT.md#b5-hardening-owner-requirements-2026-12-02)
+for configuration and output schemas.
 
 Each `tools/call` records one `mcp.call` audit event for any actor. The target is the tool name and
 details contain only `tool` and any applicable `ref`, `path`, or `id`. Internal reads do not add

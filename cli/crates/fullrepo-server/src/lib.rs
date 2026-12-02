@@ -33,7 +33,7 @@ use anyhow::{ensure, Result};
 use axum::{extract::DefaultBodyLimit, middleware, Extension, Router};
 use config::Config;
 use sqlx::{postgres::PgPoolOptions, PgPool};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 pub const MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
 
@@ -45,6 +45,7 @@ pub struct AppState {
     oidc: Arc<oidc::Oidc>,
     security: Arc<security::Security>,
     uploads: Arc<storage::Uploads>,
+    mcp_timeout: Duration,
 }
 
 impl AppState {
@@ -57,7 +58,7 @@ impl AppState {
         Self::new(pool, config)
     }
 
-    pub fn new(pool: PgPool, config: Config) -> Result<Self> {
+    pub fn new(pool: PgPool, mut config: Config) -> Result<Self> {
         let auth = &config.fullrepo.auth;
         ensure!(
             auth.issuer.starts_with("http://") || auth.issuer.starts_with("https://"),
@@ -69,6 +70,18 @@ impl AppState {
         );
         url::Url::parse(&auth.public_base_url)
             .map_err(|error| anyhow::anyhow!("invalid fullrepo.auth.public-base-url: {error}"))?;
+        let mcp = &mut config.fullrepo.mcp;
+        if mcp.audience.is_empty() {
+            mcp.audience = format!("{}/mcp", auth.public_base_url.trim_end_matches('/'));
+        }
+        let mcp_timeout = config::duration(&mcp.call_timeout)?;
+        ensure!(
+            !mcp_timeout.is_zero()
+                && mcp.calls_per_minute > 0
+                && mcp.max_request_bytes > 0
+                && mcp.max_response_bytes > 0,
+            "MCP limits must be positive"
+        );
         let gc = &config.fullrepo.gc;
         config::duration(&gc.grace_period)?;
         ensure!(
@@ -90,6 +103,7 @@ impl AppState {
             master_key,
             security: Arc::default(),
             uploads: Arc::default(),
+            mcp_timeout,
         })
     }
 
@@ -98,6 +112,7 @@ impl AppState {
         let method_not_allowed =
             || async { error::ApiError::new(405, "method_not_allowed", "Method not allowed") };
         let public = auth::public_routes()
+            .merge(mcp::public_routes())
             .merge(
                 web_auth::routes().route_layer(middleware::from_fn_with_state(
                     self.clone(),
@@ -115,7 +130,7 @@ impl AppState {
             .merge(files::routes())
             .merge(diff::routes())
             .merge(integrations::routes())
-            .merge(mcp::routes())
+            .merge(mcp::routes(&self.config.fullrepo.mcp))
             .merge(pulls::routes())
             .merge(path_rules::routes())
             .merge(sync::routes())

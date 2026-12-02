@@ -79,6 +79,7 @@ fn transport_and_authentication() {
         json!({"name":"list_repositories","arguments":{"extra":true}}),
         json!({"name":"list_repositories","arguments":null}),
         json!({"name":"read_file","arguments":{"repo":"example"}}),
+        json!({"name":"read_file","arguments":{"path":"README.md"}}),
         json!({"name":"list_commits","arguments":{"repo":"example","limit":101}}),
         json!({"name":"get_pull","arguments":{"repo":"example","id":"1"}}),
         json!({"name":"list_pulls","arguments":{"repo":"example","status":"OPEN"}}),
@@ -91,6 +92,7 @@ fn transport_and_authentication() {
         ("[]", -32600),
         (r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#, -32600),
         (r#"{"jsonrpc":"2.0","id":{},"method":"ping"}"#, -32600),
+        (r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#, -32600),
     ] {
         let response = req("POST", "/mcp").auth(&token).raw(body.as_bytes().to_vec(), "application/json").send().ok();
         assert!(response["id"].is_null());
@@ -108,7 +110,7 @@ fn transport_and_authentication() {
     bad_hash.push(replacement);
     for auth in [Auth::None, Auth::Bearer(bad_hash)] {
         let response = req("POST", "/mcp").auth(&auth).json(&ping).send();
-        assert_eq!(response.header("www-authenticate"), Some("Bearer"));
+        assert_challenge(&response, !matches!(auth, Auth::None));
         expect_error(response, 401, "unauthorized");
     }
     let response = req("POST", "/mcp").auth(&token).header("Origin", "https://untrusted.example").json(&ping).send();
@@ -153,6 +155,7 @@ fn tools_read_a_repository_and_audit_each_call() {
     assert_eq!(history["commits"].as_array().unwrap().len(), 1);
     assert_eq!(history["commits"][0]["id"], head.id);
     assert_eq!(history["hasMore"], true);
+    assert_eq!(history["nextCursor"], base.id);
     let commit = data(call(&auth, "get_commit", json!({"repo":repo.key,"id":head.id,"patch":true})));
     assert_eq!(commit["id"], head.id);
     assert!(commit.get("fileEntries").is_none());
@@ -250,4 +253,155 @@ fn task_bearer_is_scoped_to_its_repository() {
     assert_eq!(events[0]["outcome"], "blocked");
     assert_eq!(events[0]["reason"], "permission_denied");
     assert_eq!(events[0]["tokenId"], task["id"]);
+}
+
+fn assert_challenge(response: &Resp, invalid_token: bool) {
+    let suffix = if invalid_token { ", error=\"invalid_token\"" } else { "" };
+    let expected = format!("Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\"{suffix}", base_url());
+    assert_eq!(response.header("www-authenticate"), Some(expected.as_str()));
+}
+
+#[test]
+fn oauth_discovery_and_audience_are_scoped_to_mcp() {
+    let resource = format!("{}/mcp", base_url());
+    let metadata = json!({
+        "resource":resource,"authorization_servers":[issuer()],"bearer_methods_supported":["header"],
+        "scopes_supported":["fullrepo-mcp"],"resource_name":"FullRepo"
+    });
+    for path in ["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"] {
+        assert_eq!(req("GET", path).send().ok(), metadata);
+    }
+    let user = new_user();
+    let audience = std::env::var("FULLREPO_MCP_AUDIENCE").unwrap_or(resource);
+    let mcp_token = mint_with(&user.uid, &user.email, |claims| claims["aud"] = json!([audience]));
+    let repo = new_repo_for(&user, json!({}));
+    let list = data(call(&Auth::Bearer(mcp_token.clone()), "list_branches", json!({"repo":repo.key})));
+    assert_eq!(list["totalCount"], 0);
+    expect_error(req("GET", "/api/auth/self").bearer(&mcp_token).send(), 401, "unauthorized");
+    expect_error(repo.get("/info").bearer(&mcp_token).send(), 401, "unauthorized");
+    for token in [
+        "not-a-token".to_owned(),
+        mint_with(&user.uid, &user.email, |claims| claims["aud"] = json!(["other-service"])),
+        mint_with(&user.uid, &user.email, |claims| claims["exp"] = json!(now_secs() - 3600)),
+        mint_with(&user.uid, &user.email, |claims| {
+            claims["aud"] = json!([audience]);
+            claims["typ"] = json!("ID");
+        }),
+    ] {
+        let response = req("POST", "/mcp").bearer(&token).json(&json!({"jsonrpc":"2.0","id":1,"method":"ping"})).send();
+        assert_challenge(&response, true);
+        expect_error(response, 401, "unauthorized");
+    }
+}
+
+#[test]
+fn protocol_header_accept_and_request_size_are_enforced() {
+    let user = new_user();
+    let tools = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+    let post = || req("POST", "/mcp").auth(&user.jwt());
+    for version in ["2025-03-26", "2025-06-18", "2025-11-25"] {
+        let response =
+            post().header("MCP-Protocol-Version", version).header("Accept", "application/json, text/event-stream").json(&tools).send().ok();
+        let result = &response["result"];
+        assert!(result.get("nextCursor").is_none());
+        if version != "2025-03-26" {
+            assert!(result["tools"].as_array().unwrap().iter().all(|tool| tool["outputSchema"]["type"] == "object"));
+        }
+    }
+    let listing = post()
+        .header("MCP-Protocol-Version", "2025-06-18")
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_repositories"}}))
+        .send()
+        .ok();
+    assert!(data(listing["result"].clone())["repositories"].is_array());
+    let unknown = post().header("MCP-Protocol-Version", "2099-01-01").json(&tools).send().expect(400).json();
+    assert_eq!(unknown["error"]["code"], -32600);
+    expect_error(post().header("Accept", "application/json;q=0, */*;q=1").json(&tools).send(), 406, "not_acceptable");
+    let cursor = rpc(&user.jwt(), "tools/list", json!({"cursor":"unknown"}));
+    assert_eq!(cursor["error"]["code"], -32602);
+    let max = std::env::var("FULLREPO_MCP_MAX_REQUEST_BYTES").ok().map(|value| value.parse::<usize>().unwrap()).unwrap_or(1024 * 1024);
+    expect_error(post().raw(vec![b' '; max + 1], "application/json").send(), 413, "payload_too_large");
+}
+
+#[test]
+fn tokens_are_revoked_and_traversal_and_nonmember_pat_are_denied() {
+    let repo = new_repo();
+    push1(&repo, "main", None, "first", &[("README.md", b"hello")]);
+    tool_error(call(&repo.auth(), "read_file", json!({"repo":repo.key,"path":"../README.md"})), "invalid_request");
+    let nonmember = new_user();
+    let pat = new_pat(&nonmember, "mcp nonmember");
+    tool_error(call(&Auth::Bearer(pat.raw), "get_tree", json!({"repo":repo.key})), "permission_denied");
+    let parent = new_pat(&repo.owner, "mcp parent");
+    let parent_auth = Auth::Bearer(parent.raw.clone());
+    let task_body = json!({"name":"mcp child","writablePaths":["src/"]});
+    let task = repo.post("/task-tokens", &task_body).auth(&parent_auth).send().expect(201).json();
+    let independent = repo.post("/task-tokens", &task_body).send().expect(201).json();
+    repo.delete(&format!("/task-tokens/{}", independent["id"])).send().expect(204);
+    req("DELETE", &format!("/api/auth/tokens/{}", parent.id)).auth(&repo.owner.jwt()).send().expect(204);
+    for token in [&parent.raw, task["token"].as_str().unwrap(), independent["token"].as_str().unwrap()] {
+        let response = req("POST", "/mcp").bearer(token).json(&json!({"jsonrpc":"2.0","id":1,"method":"ping"})).send();
+        assert_challenge(&response, true);
+        expect_error(response, 401, "unauthorized");
+    }
+}
+
+#[test]
+fn rate_limit_has_a_json_rpc_error_and_a_blocked_audit_row() {
+    let repo = new_repo();
+    let calls = std::env::var("FULLREPO_MCP_CALLS_PER_MINUTE").ok().map(|value| value.parse::<usize>().unwrap()).unwrap_or(120);
+    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"list_branches","arguments":{"repo":repo.key}}});
+    let mut limited = None;
+    for _ in 0..(2 * calls + 1) {
+        let response = req("POST", "/mcp").auth(&repo.owner.jwt()).json(&body).send();
+        if response.status == 429 {
+            limited = Some(response.json());
+            break;
+        }
+        response.expect(200);
+    }
+    let limited = limited.expect("caller should exhaust its minute budget");
+    assert_eq!(limited["id"], 1);
+    assert_eq!(limited["error"], json!({"code":-32000,"message":"rate_limited"}));
+    let audit = repo.get("/audit").query("action", "mcp.call").query("outcome", "blocked").send().ok();
+    let events = audit["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["reason"], "rate_limited");
+    assert_eq!(events[0]["details"], json!({"tool":"list_branches"}));
+    let token = Auth::Bearer(repo.pat.raw);
+    data(call(&token, "list_branches", json!({"repo":repo.key})));
+}
+
+#[test]
+fn pull_pagination_returns_next_offset_and_preserves_the_rest_list() {
+    let repo = new_repo();
+    push1(&repo, "main", None, "base", &[("README.md", b"hello")]);
+    for branch in ["first", "second"] {
+        repo.post("/branches", &json!({"branchName":branch})).send().expect(201);
+        repo.post("/pull-requests", &json!({"title":branch,"sourceBranch":branch})).send().expect(201);
+    }
+    let page = data(call(&repo.auth(), "list_pulls", json!({"repo":repo.key,"limit":1})));
+    assert_eq!(page["pullRequests"].as_array().unwrap().len(), 1);
+    assert_eq!(page["nextOffset"], 1);
+    let next = data(call(&repo.auth(), "list_pulls", json!({"repo":repo.key,"limit":1,"offset":page["nextOffset"]})));
+    assert_eq!(next["pullRequests"].as_array().unwrap().len(), 1);
+    assert!(next["nextOffset"].is_null());
+    assert_ne!(page["pullRequests"][0]["id"], next["pullRequests"][0]["id"]);
+    let rest = repo.get("/pull-requests").send().ok();
+    assert_eq!(rest["totalCount"], 2);
+    assert!(rest.get("nextOffset").is_none());
+}
+
+#[test]
+fn tree_entries_are_bounded() {
+    let repo = new_repo();
+    let paths: Vec<_> = (0..1001).map(|i| format!("dir{i:04}/file")).collect();
+    let files: Vec<_> = paths.iter().map(|path| (path.as_str(), b"x".as_slice())).collect();
+    push1(&repo, "main", None, "large tree", &files);
+    let value = data(call(&repo.auth(), "get_tree", json!({"repo":repo.key})));
+    let entries = value["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1000);
+    assert_eq!(entries[0]["path"], "dir0000");
+    assert_eq!(entries[999]["path"], "dir0999");
+    assert_eq!(value["truncated"], true);
 }

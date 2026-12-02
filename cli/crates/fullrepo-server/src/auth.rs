@@ -132,7 +132,12 @@ pub fn unauthorized() -> ApiError {
     ApiError::new(401, "unauthorized", "Unauthorized")
 }
 
-pub async fn authenticate(state: &AppState, headers: &HeaderMap, method: &Method) -> Result<User> {
+pub async fn authenticate(
+    state: &AppState,
+    headers: &HeaderMap,
+    method: &Method,
+    audiences: &[&str],
+) -> Result<User> {
     let Some(value) = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -153,10 +158,7 @@ pub async fn authenticate(state: &AppState, headers: &HeaderMap, method: &Method
         if token.starts_with("fr_") {
             return authenticate_token(state, None, token).await;
         }
-        let claims = state
-            .oidc
-            .validate(token, &state.config.fullrepo.auth.audience)
-            .await?;
+        let claims = state.oidc.validate_access(token, audiences).await?;
         return provision(state, &claims.identity()?, Via::Bearer).await;
     }
     if !scheme.eq_ignore_ascii_case("basic") {

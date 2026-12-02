@@ -1,4 +1,10 @@
-use crate::{auth, config::Cors, error::ApiError, mcp::InternalUser, AppState};
+use crate::{
+    auth,
+    config::Cors,
+    error::ApiError,
+    mcp::{self, InternalUser},
+    AppState,
+};
 use axum::{
     extract::{ConnectInfo, MatchedPath, Request, State},
     http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
@@ -166,11 +172,33 @@ pub async fn authenticate(
         let user = user.user().clone();
         request.extensions_mut().insert(user);
     } else if request.method() != Method::OPTIONS {
-        match auth::authenticate(&state, request.headers(), request.method()).await {
+        let config = &state.config.fullrepo;
+        let audiences = [config.auth.audience.as_str(), config.mcp.audience.as_str()];
+        let count = if request.uri().path() == "/mcp" { 2 } else { 1 };
+        match auth::authenticate(
+            &state,
+            request.headers(),
+            request.method(),
+            &audiences[..count],
+        )
+        .await
+        {
             Ok(user) => {
                 request.extensions_mut().insert(user);
             }
-            Err(error) => return error.into_response(),
+            Err(error) => {
+                let mut response = error.into_response();
+                if request.uri().path() == "/mcp" && response.status() == StatusCode::UNAUTHORIZED {
+                    response.headers_mut().insert(
+                        header::WWW_AUTHENTICATE,
+                        mcp::challenge(
+                            &state,
+                            request.headers().contains_key(header::AUTHORIZATION),
+                        ),
+                    );
+                }
+                return response;
+            }
         }
     }
     next.run(request).await
@@ -245,15 +273,12 @@ pub async fn request(State(state): State<AppState>, request: Request, next: Next
         let mut response = if invalid_cors(&request, cors, &crate::web_auth::public_origin(&state))
         {
             ApiError::new(403, "cors_rejected", "Origin not allowed").into_response()
+        } else if path == "/mcp" && mcp::protocol(request.headers()).is_none() {
+            mcp::unsupported_version()
         } else {
             next.run(request).await
         };
         let status = response.status();
-        if path == "/mcp" && status == StatusCode::UNAUTHORIZED {
-            response
-                .headers_mut()
-                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-        }
         if status == StatusCode::TOO_MANY_REQUESTS
             && (path.starts_with("/api/auth/") || path.starts_with("/auth/"))
         {

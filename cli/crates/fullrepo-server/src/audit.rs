@@ -69,7 +69,7 @@ pub async fn mcp_call(
     details: Value,
 ) {
     let outcome = match status {
-        StatusCode::FORBIDDEN => "blocked",
+        StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS => "blocked",
         status if status.is_success() => "allowed",
         _ => "failed",
     };

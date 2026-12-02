@@ -177,6 +177,26 @@ impl Oidc {
         audience: &str,
         require_exp: bool,
     ) -> Result<Claims> {
+        self.validate_token(
+            token,
+            &[audience],
+            require_exp,
+            audience == self.config.audience,
+        )
+        .await
+    }
+
+    pub async fn validate_access(&self, token: &str, audiences: &[&str]) -> Result<Claims> {
+        self.validate_token(token, audiences, true, true).await
+    }
+
+    async fn validate_token(
+        &self,
+        token: &str,
+        audiences: &[&str],
+        require_exp: bool,
+        access_token: bool,
+    ) -> Result<Claims> {
         let header = decode_header(token).map_err(|_| unauthorized())?;
         if header.alg != Algorithm::RS256 {
             return Err(unauthorized());
@@ -187,7 +207,7 @@ impl Oidc {
         validation.leeway = self.config.leeway_seconds;
         validation.validate_nbf = true;
         validation.set_issuer(&[self.config.issuer.trim_end_matches('/')]);
-        validation.set_audience(&[audience]);
+        validation.set_audience(audiences);
         let required: &[&str] = if require_exp {
             &["exp", "iss", "aud", "sub"]
         } else {
@@ -201,9 +221,7 @@ impl Oidc {
             })?
             .claims;
         // ID and logout tokens are never API credentials, whatever their audience says.
-        if audience == self.config.audience
-            && claims.typ.as_deref().is_some_and(|typ| typ != "Bearer")
-        {
+        if access_token && claims.typ.as_deref().is_some_and(|typ| typ != "Bearer") {
             return Err(unauthorized());
         }
         Ok(claims)

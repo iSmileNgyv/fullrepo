@@ -97,11 +97,18 @@ struct Filter {
     status: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PullPage {
+    pub limit: i64,
+    pub offset: i64,
+}
+
 async fn list(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Path(key): Path<String>,
     Params(query): Params<Filter>,
+    page: Option<Extension<PullPage>>,
 ) -> Result<Json<Value>> {
     check_key(&key)?;
     let repo = authorized(&state.pool, &user, &key, Access::Read).await?;
@@ -115,15 +122,27 @@ async fn list(
     {
         return Err(ApiError::bad("Invalid pull request status"));
     }
-    let pulls: Vec<Pull> = sqlx::query_as(&format!(
+    let page = page.map(|Extension(page)| page);
+    let mut pulls: Vec<Pull> = sqlx::query_as(&format!(
         "{SELECT} WHERE p.repository_id=$1 AND ($2::varchar IS NULL OR p.status=$2)
-        ORDER BY p.created_at DESC"
+        ORDER BY p.created_at DESC, CASE WHEN $3::bigint IS NOT NULL THEN p.id END DESC
+        LIMIT $3 OFFSET $4"
     ))
     .bind(repo.id)
     .bind(status)
+    .bind(page.map(|page| page.limit + 1))
+    .bind(page.map_or(0, |page| page.offset))
     .fetch_all(&state.pool)
     .await?;
-    Ok(Json(json!({"pullRequests":pulls,"totalCount":pulls.len()})))
+    let next = page.filter(|page| pulls.len() as i64 > page.limit);
+    if next.is_some() {
+        pulls.pop();
+    }
+    let mut value = json!({"pullRequests":pulls,"totalCount":pulls.len()});
+    if let Some(page) = page {
+        value["nextOffset"] = json!(next.map(|_| page.offset + page.limit));
+    }
+    Ok(Json(value))
 }
 
 async fn get_pull(
