@@ -72,3 +72,12 @@ export function extOf(path: string): string {
   const i = name.lastIndexOf('.')
   return i <= 0 ? '' : name.slice(i + 1).toLowerCase()
 }
+
+/** Display name of a commit author: name, else email, else uid. */
+export function authorLabel(a: {
+  authorName?: string | null
+  authorEmail?: string | null
+  authorUid?: string | null
+}): string {
+  return a.authorName || a.authorEmail || a.authorUid || 'unknown'
+}

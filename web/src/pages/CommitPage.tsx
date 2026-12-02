@@ -2,7 +2,7 @@ import { Link, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { FolderOpen } from 'lucide-react'
 import { api } from '../lib/api'
-import { bodyLines, firstLine, fullDate, shortId, timeAgo } from '../lib/format'
+import { authorLabel, bodyLines, firstLine, fullDate, shortId, timeAgo } from '../lib/format'
 import { commitUrl, treeUrl } from '../lib/refs'
 import { DiffView } from '../components/DiffView'
 import { useRepoCtx } from '../components/RepoLayout'
@@ -28,8 +28,8 @@ export default function CommitPage() {
             {bodyLines(c?.message) && <pre className="mb-2 whitespace-pre-wrap font-sans text-sm text-muted">{bodyLines(c?.message)}</pre>}
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
               <span className="flex items-center gap-2">
-                <Avatar name={c?.authorUid ?? 'unknown'} />
-                <strong>{c?.authorUid ?? 'unknown'}</strong>
+                <Avatar name={c ? authorLabel(c) : 'unknown'} />
+                <strong>{c ? authorLabel(c) : 'unknown'}</strong>
                 <span className="text-muted" title={fullDate(c?.timestamp)}>
                   committed {timeAgo(c?.timestamp)}
                 </span>

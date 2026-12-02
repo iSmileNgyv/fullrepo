@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { History } from 'lucide-react'
 import { api } from '../lib/api'
 import type { CommitSnapshot } from '../lib/api'
-import { firstLine, timeAgo, fullDate } from '../lib/format'
+import { authorLabel, firstLine, timeAgo, fullDate } from '../lib/format'
 import { commitsUrl, commitUrl, repoPath, splitRef, treeUrl } from '../lib/refs'
 import { Avatar, CopyButton } from './ui'
 import { useRepoCtx } from './RepoLayout'
@@ -56,7 +56,7 @@ export function Breadcrumb({
 }
 
 export function CommitMeta({ c }: { c: CommitSnapshot }) {
-  const author = c.authorUid ?? 'unknown'
+  const author = authorLabel(c)
   return (
     <span className="flex min-w-0 items-center gap-2">
       <Avatar name={author} />

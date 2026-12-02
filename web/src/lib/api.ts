@@ -85,6 +85,8 @@ export interface CommitSnapshot {
   parent: string | null
   mergeParent: string | null
   authorUid: string | null
+  authorName?: string | null
+  authorEmail?: string | null
   branch: string | null
   message: string | null
   timestamp: string | null
@@ -151,6 +153,8 @@ export interface FileHistory {
     commitId: string
     message: string | null
     authorUid: string | null
+    authorName?: string | null
+    authorEmail?: string | null
     timestamp: string | null
     branch: string | null
     changeType: string
@@ -176,6 +180,8 @@ export interface Blame {
     commitId: string
     commitMessage: string | null
     authorUid: string | null
+    authorName?: string | null
+    authorEmail?: string | null
     timestamp: string | null
     content: string
   }[]
@@ -206,6 +212,132 @@ export interface CreateRepository {
   description?: string
   privateRepo: boolean
   defaultBranch?: string
+}
+
+
+export interface RepoUpdate {
+  name?: string
+  description?: string
+  privateRepo?: boolean
+  defaultBranch?: string
+}
+
+export interface RepoSettings {
+  releaseEnabled: boolean
+  taskRequired: boolean
+  autoIncrement: boolean
+  enforceSemanticVersioning: boolean
+}
+
+export interface Member extends Permissions {
+  repoKey: string
+  userUid: string | null
+  userEmail: string
+  owner: boolean
+  pending?: boolean
+}
+
+export interface TaskIntegration {
+  id: number
+  type: 'JIRA' | 'GENERIC'
+  name: string
+  enabled: boolean
+}
+
+export const WEBHOOK_EVENTS = [
+  'push',
+  'branch.created',
+  'branch.deleted',
+  'tag.created',
+  'release.created',
+  'pull_request.opened',
+  'pull_request.merged',
+  'pull_request.closed',
+  'file.added',
+  'file.modified',
+  'file.deleted',
+  'file.moved',
+] as const
+export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number]
+
+export interface WebhookDelivery {
+  id: number
+  deliveryId: string
+  event: string
+  status: 'pending' | 'ok' | 'failed'
+  attempts: number
+  nextAttemptAt: string | null
+  responseCode: number | null
+  responseBody: string | null
+  createdAt: string
+  deliveredAt: string | null
+  payload: unknown
+}
+
+export interface Webhook {
+  id: number
+  url: string
+  events: WebhookEvent[]
+  pathFilter: string | null
+  branchFilter: string | null
+  enabled: boolean
+  hasSecret: boolean
+  createdAt: string
+  updatedAt: string | null
+  lastDelivery: { id: number; status: WebhookDelivery['status']; responseCode: number | null; createdAt: string } | null
+}
+
+export interface WebhookInput {
+  url?: string
+  /** Write-only. Empty string clears the secret; omit to keep it. */
+  secret?: string
+  events?: WebhookEvent[]
+  pathFilter?: string
+  branchFilter?: string
+  enabled?: boolean
+}
+
+export type PathAccess = 'read' | 'write'
+
+export interface PathRule {
+  id: number
+  path: string
+  access: PathAccess
+  userUid: string | null
+  userEmail: string | null
+  tokenId: number | null
+  tokenName: string | null
+  createdAt: string
+}
+
+export interface PathRuleInput {
+  path: string
+  access: PathAccess
+  userUid?: string
+  email?: string
+  tokenId?: number
+}
+
+export interface EffectivePathRules {
+  default: PathAccess
+  rules: { path: string; access: PathAccess }[]
+}
+
+/** Access the caller has to `path` under the effective path rules (longest matching rule wins). */
+export function pathAccess(rules: EffectivePathRules | undefined, path: string): PathAccess {
+  if (!rules) return 'write'
+  let best = -1
+  let access: PathAccess = rules.default
+  for (const rule of rules.rules) {
+    const rp = rule.path
+    const hit = rp === '/' || rp === path || (rp.endsWith('/') && path.startsWith(rp))
+    const weight = rp === '/' ? 0 : rp.length
+    if (hit && weight > best) {
+      best = weight
+      access = rule.access
+    }
+  }
+  return access
 }
 
 // ---------------------------------------------------------------- transport
@@ -282,6 +414,18 @@ function post<T>(path: string, body: unknown): Promise<T> {
   })
 }
 
+function put<T>(path: string, body: unknown): Promise<T> {
+  return json<T>(path, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+async function del(path: string): Promise<void> {
+  await send(path, { method: 'DELETE' })
+}
+
 /** Encode every segment of a slash separated path (slashes stay literal). */
 export function encodePath(path: string): string {
   return path.split('/').map(encodeURIComponent).join('/')
@@ -327,6 +471,36 @@ export const api = {
     json<Blame>(`${repoBase(key)}/blame/${encodePath(path)}${qs({ ref })}`),
   branches: (key: string) => json<BranchList>(`${repoBase(key)}/branches`),
   releases: (key: string) => json<Release[]>(`${repoBase(key)}/releases`),
+
+  updateRepository: (key: string, body: RepoUpdate) => put<RepositoryInfo>(`${repoBase(key)}`, body),
+  deleteRepository: (key: string) => del(`${repoBase(key)}`),
+  settings: (key: string) => json<RepoSettings>(`${repoBase(key)}/settings`),
+  updateSettings: (key: string, body: Partial<RepoSettings>) =>
+    put<RepoSettings>(`${repoBase(key)}/settings`, body),
+  taskIntegrations: () => json<TaskIntegration[]>('/api/task-integrations'),
+
+  members: (key: string) => json<Member[]>(`${repoBase(key)}/permissions`),
+  setMember: (key: string, userEmail: string, permissions: Permissions) =>
+    put<Member>(`${repoBase(key)}/permissions`, { userEmail, ...permissions }),
+  removeMember: (key: string, userEmail: string) =>
+    del(`${repoBase(key)}/permissions${qs({ userEmail })}`),
+
+  webhooks: (key: string) => json<{ webhooks: Webhook[] }>(`${repoBase(key)}/webhooks`),
+  createWebhook: (key: string, body: WebhookInput) => post<Webhook>(`${repoBase(key)}/webhooks`, body),
+  updateWebhook: (key: string, id: number, body: WebhookInput) =>
+    put<Webhook>(`${repoBase(key)}/webhooks/${id}`, body),
+  deleteWebhook: (key: string, id: number) => del(`${repoBase(key)}/webhooks/${id}`),
+  testWebhook: (key: string, id: number) =>
+    post<WebhookDelivery>(`${repoBase(key)}/webhooks/${id}/test`, {}),
+  webhookDeliveries: (key: string, id: number, limit = 20) =>
+    json<{ deliveries: WebhookDelivery[] }>(`${repoBase(key)}/webhooks/${id}/deliveries${qs({ limit })}`),
+  redeliver: (key: string, id: number, delivery: number) =>
+    post<WebhookDelivery>(`${repoBase(key)}/webhooks/${id}/deliveries/${delivery}/redeliver`, {}),
+
+  pathRules: (key: string) => json<{ rules: PathRule[] }>(`${repoBase(key)}/path-rules`),
+  createPathRule: (key: string, body: PathRuleInput) => post<PathRule>(`${repoBase(key)}/path-rules`, body),
+  deletePathRule: (key: string, id: number) => del(`${repoBase(key)}/path-rules/${id}`),
+  effectivePathRules: (key: string) => json<EffectivePathRules>(`${repoBase(key)}/path-rules/effective`),
 
   async content(key: string, path: string, ref: string): Promise<FileContent> {
     const response = await send(`${repoBase(key)}/content/${encodePath(path)}${qs({ ref })}`, {

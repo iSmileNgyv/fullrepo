@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { FolderOpen } from 'lucide-react'
 import { api } from '../lib/api'
-import { dayLabel, firstLine, fullDate, shortId, timeAgo } from '../lib/format'
+import { authorLabel, dayLabel, firstLine, fullDate, shortId, timeAgo } from '../lib/format'
 import { commitUrl, treeUrl } from '../lib/refs'
 import { Breadcrumb, useRefPath, useSwitchRef } from '../components/codeParts'
 import { useRepoCtx } from '../components/RepoLayout'
@@ -75,7 +75,7 @@ function BranchHistory({ repo, refName }: { repo: string; refName: string }) {
   if (q.isPending) return <Spinner />
   if (q.isError) return <ErrorBox error={q.error} />
   const rows = q.data.pages.flatMap((p) =>
-    p.commits.map((c) => ({ id: c.id, message: c.message, author: c.authorUid ?? 'unknown', timestamp: c.timestamp })),
+    p.commits.map((c) => ({ id: c.id, message: c.message, author: authorLabel(c), timestamp: c.timestamp })),
   )
   if (rows.length === 0) return <Box><Empty>No commits.</Empty></Box>
   return (
@@ -96,7 +96,7 @@ function FileHistoryList({ repo, refName, path }: { repo: string; refName: strin
   const q = useQuery({ queryKey: ['history', repo, refName, path], queryFn: () => api.history(repo, path, refName, 100) })
   if (q.isPending) return <Spinner />
   if (q.isError) return <ErrorBox error={q.error} />
-  const rows = q.data.commits.map((c) => ({ id: c.commitId, message: c.message, author: c.authorUid ?? 'unknown', timestamp: c.timestamp ?? c.createdAt }))
+  const rows = q.data.commits.map((c) => ({ id: c.commitId, message: c.message, author: authorLabel(c), timestamp: c.timestamp ?? c.createdAt }))
   if (rows.length === 0) return <Box><Empty>No history for this file.</Empty></Box>
   return <CommitRows repo={repo} rows={rows} />
 }
