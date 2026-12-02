@@ -13,6 +13,7 @@ mod error;
 mod files;
 pub mod gc;
 mod integrations;
+mod mcp;
 mod merge;
 mod oidc;
 mod path_rules;
@@ -29,7 +30,7 @@ mod web_auth;
 pub mod webhooks;
 
 use anyhow::{ensure, Result};
-use axum::{extract::DefaultBodyLimit, middleware, Router};
+use axum::{extract::DefaultBodyLimit, middleware, Extension, Router};
 use config::Config;
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use std::sync::Arc;
@@ -105,7 +106,7 @@ impl AppState {
             )
             .route("/healthz", axum::routing::get(|| async { "ok" }))
             .method_not_allowed_fallback(method_not_allowed);
-        Ok(Router::new()
+        let router = Router::new()
             .merge(auth::routes())
             .merge(audit::routes())
             .merge(access::routes())
@@ -114,6 +115,7 @@ impl AppState {
             .merge(files::routes())
             .merge(diff::routes())
             .merge(integrations::routes())
+            .merge(mcp::routes())
             .merge(pulls::routes())
             .merge(path_rules::routes())
             .merge(sync::routes())
@@ -138,6 +140,8 @@ impl AppState {
                 self.clone(),
                 security::request,
             ))
-            .with_state(self.clone()))
+            .with_state(self.clone());
+        // Cache the app routes for MCP dispatch before adding the extension that holds them.
+        Ok(router.clone().layer(Extension(router)))
     }
 }

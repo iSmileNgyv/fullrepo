@@ -1,4 +1,4 @@
-use crate::{auth, config::Cors, error::ApiError, AppState};
+use crate::{auth, config::Cors, error::ApiError, mcp::InternalUser, AppState};
 use axum::{
     extract::{ConnectInfo, MatchedPath, Request, State},
     http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
@@ -159,7 +159,13 @@ pub async fn authenticate(
     mut request: Request,
     next: Next,
 ) -> Response {
-    if request.method() != Method::OPTIONS {
+    if request.uri().path() == "/mcp" && matches!(*request.method(), Method::GET | Method::DELETE) {
+        return next.run(request).await;
+    }
+    if let Some(user) = request.extensions().get::<InternalUser>() {
+        let user = user.user().clone();
+        request.extensions_mut().insert(user);
+    } else if request.method() != Method::OPTIONS {
         match auth::authenticate(&state, request.headers(), request.method()).await {
             Ok(user) => {
                 request.extensions_mut().insert(user);
@@ -183,7 +189,7 @@ pub async fn task_scope(request: Request, next: Next) -> Response {
         let scoped = route.is_some_and(|path| {
             path == "/api/repositories/{key}" || path.starts_with("/api/repositories/{key}/")
         });
-        let identity = matches!(route, Some("/api/auth/self" | "/api/me/access"))
+        let identity = matches!(route, Some("/api/auth/self" | "/api/me/access" | "/mcp"))
             || (route == Some("/api/auth/tokens") && request.method() == Method::POST);
         if !scoped && !identity {
             return ApiError::forbidden("Task token is scoped to a repository").into_response();
@@ -213,6 +219,9 @@ pub async fn throttle(State(state): State<AppState>, request: Request, next: Nex
 }
 
 pub async fn request(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    if request.extensions().get::<InternalUser>().is_some() {
+        return next.run(request).await;
+    }
     let path = request.uri().path().to_owned();
     {
         let ip = client_ip(&request);
@@ -240,6 +249,11 @@ pub async fn request(State(state): State<AppState>, request: Request, next: Next
             next.run(request).await
         };
         let status = response.status();
+        if path == "/mcp" && status == StatusCode::UNAUTHORIZED {
+            response
+                .headers_mut()
+                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        }
         if status == StatusCode::TOO_MANY_REQUESTS
             && (path.starts_with("/api/auth/") || path.starts_with("/auth/"))
         {

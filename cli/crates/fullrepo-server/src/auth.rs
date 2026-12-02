@@ -3,8 +3,8 @@
 //! Three credentials identify a caller, all resolving to a row in `fullrepo_users`:
 //! * `Authorization: Bearer <JWT>` issued by Keycloak (realm `iso`) for audience `fullrepo-api`;
 //! * the `fr_session` cookie of the web login (see `web_auth`);
-//! * `Authorization: Basic <email|uid>:fr_<token>`, a personal access token (PAT) for CI, scripts
-//!   and the CLI. PATs can only be minted by a caller who signed in through SSO.
+//! * a personal or task token, via `Bearer fr_<token>` or Basic with an email/UID and token
+//!   as the password. Personal tokens can only be minted by callers signed in through SSO.
 //!
 //! Keycloak says who the caller is; what they may do is decided from FullRepo's own tables.
 
@@ -38,7 +38,7 @@ pub enum Via {
     Bearer,
     /// Server-side web session (cookie).
     Session,
-    /// Personal access token (`fr_...`, HTTP Basic).
+    /// A personal or task token (`fr_...`, Basic or Bearer).
     Pat,
 }
 
@@ -145,22 +145,34 @@ pub async fn authenticate(state: &AppState, headers: &HeaderMap, method: &Method
             None => Err(unauthorized()),
         };
     };
-    if let Some(jwt) = value.strip_prefix("Bearer ") {
-        let claims = state
-            .oidc
-            .validate(jwt.trim(), &state.config.fullrepo.auth.audience)
-            .await?;
-        return provision(state, &claims.identity()?, Via::Bearer).await;
-    }
     let Some((scheme, encoded)) = value.split_once(' ') else {
         return Err(unauthorized());
     };
+    if scheme.eq_ignore_ascii_case("bearer") {
+        let token = encoded.trim();
+        if token.starts_with("fr_") {
+            return authenticate_token(state, None, token).await;
+        }
+        let claims = state
+            .oidc
+            .validate(token, &state.config.fullrepo.auth.audience)
+            .await?;
+        return provision(state, &claims.identity()?, Via::Bearer).await;
+    }
     if !scheme.eq_ignore_ascii_case("basic") {
         return Err(unauthorized());
     }
     let decoded = STANDARD.decode(encoded).map_err(|_| unauthorized())?;
     let credentials = std::str::from_utf8(&decoded).map_err(|_| unauthorized())?;
     let (identifier, token) = credentials.split_once(':').ok_or_else(unauthorized)?;
+    authenticate_token(state, Some(identifier), token).await
+}
+
+async fn authenticate_token(
+    state: &AppState,
+    identifier: Option<&str>,
+    token: &str,
+) -> Result<User> {
     if !token.starts_with("fr_") {
         return Err(unauthorized());
     }
@@ -169,7 +181,7 @@ pub async fn authenticate(state: &AppState, headers: &HeaderMap, method: &Method
         "SELECT u.id AS user_id, u.user_uid, u.email, u.display_name, u.is_admin,
                 t.id AS token_id, t.token_hash, t.repository_id, t.token_name, t.token_prefix, t.kind, t.agent
          FROM fullrepo_users u JOIN fullrepo_user_tokens t ON t.user_id = u.id
-         WHERE (u.email = lower($1) OR u.user_uid = $1) AND u.is_active
+         WHERE ($1::text IS NULL OR u.email = lower($1) OR u.user_uid = $1) AND u.is_active
            AND t.token_prefix = $2 AND NOT t.is_revoked AND (t.expires_at IS NULL OR t.expires_at > $3)",
     ).bind(identifier).bind(token_prefix(token)).bind(now()).fetch_all(&state.pool).await?;
     for candidate in candidates {

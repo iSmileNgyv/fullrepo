@@ -125,6 +125,9 @@ struct Options {
     limit: Option<i32>,
 }
 
+#[derive(Clone)]
+pub(crate) struct ContentRef(pub String);
+
 async fn content(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
@@ -137,6 +140,9 @@ async fn content(
     let (commit, hash, bytes) = open(&state, &repo, &path, reference, true).await?;
     let mut response =
         ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response();
+    response
+        .extensions_mut()
+        .insert(ContentRef(reference.to_owned()));
     response.headers_mut().insert(
         "x-fullrepo-commit",
         HeaderValue::from_str(&commit.id).map_err(ApiError::internal)?,
