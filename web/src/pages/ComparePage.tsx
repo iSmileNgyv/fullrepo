@@ -13,13 +13,7 @@ export default function ComparePage() {
   const { key, refs } = useRepoCtx()
   const { '*': spec = '' } = useParams()
   const navigate = useNavigate()
-  const diff = useQuery({
-    queryKey: ['compare', key, spec],
-    queryFn: () => api.compare(key, spec),
-    enabled: spec.includes('...'),
-    retry: false,
-  })
-  // Display split: prefer a split where both sides are known refs.
+  // Split `<base>...<head>`: prefer a split where both sides are known refs, else the first one.
   const names = [...Object.keys(refs?.branches ?? {}), ...Object.keys(refs?.tags ?? {})]
   let base = ''
   let head = ''
@@ -36,6 +30,12 @@ export default function ComparePage() {
       head = h
     }
   }
+  const diff = useQuery({
+    queryKey: ['compare', key, base, head],
+    queryFn: () => api.compare(key, base, head),
+    enabled: !!base && !!head,
+    retry: false,
+  })
 
   return (
     <div>

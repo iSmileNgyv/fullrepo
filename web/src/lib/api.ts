@@ -61,7 +61,7 @@ export interface EffectivePermission {
 export interface Refs {
   defaultBranch: string
   branches: Record<string, string>
-  tags?: Record<string, string>
+  tags: Record<string, string>
 }
 
 export interface TreeEntry {
@@ -101,7 +101,6 @@ export interface Branch {
   branchName: string
   headCommitId: string | null
   default: boolean
-  current: boolean
   updatedAt: string | null
   commitsAhead: number | null
   commitsBehind: number | null
@@ -151,7 +150,7 @@ export interface FileHistory {
   commits: {
     commitId: string
     message: string | null
-    author: string
+    authorUid: string | null
     timestamp: string | null
     branch: string | null
     changeType: string
@@ -176,10 +175,9 @@ export interface Blame {
     lineNumber: number
     commitId: string
     commitMessage: string | null
-    author: string
+    authorUid: string | null
     timestamp: string | null
     content: string
-    age: number
   }[]
   binary: boolean
   uniqueCommits: number
@@ -293,7 +291,7 @@ export const api = {
   repository: (key: string) => json<RepositoryInfo>(`${repoBase(key)}/info`),
   effectivePermissions: (key: string) =>
     json<EffectivePermission>(`${repoBase(key)}/permissions/effective`),
-  refs: (key: string) => json<Refs>(`${repoBase(key)}/refs`),
+  refs: (key: string) => json<Refs>(`${repoBase(key)}/sync/refs`),
 
   tree: (key: string, ref: string, path: string) =>
     json<Tree>(`${repoBase(key)}/tree${qs({ ref, path })}`),
@@ -303,13 +301,12 @@ export const api = {
     json<CommitSnapshot>(`${repoBase(key)}/commits/${encodeURIComponent(id)}`),
   commitDiff: (key: string, id: string) =>
     json<Diff>(`${repoBase(key)}/commits/${encodeURIComponent(id)}/diff${qs({ patch: true })}`),
-  /** `spec` = `<base>...<head>`; the server resolves ambiguous splits. */
-  compare: (key: string, spec: string) =>
-    json<Diff>(`${repoBase(key)}/compare/${encodePath(spec)}${qs({ patch: true })}`),
-  history: (key: string, path: string, branch: string, limit = 100) =>
-    json<FileHistory>(`${repoBase(key)}/history${qs({ path, branch, limit })}`),
-  blame: (key: string, path: string, commit: string) =>
-    json<Blame>(`${repoBase(key)}/blame${qs({ path, commit })}`),
+  compare: (key: string, base: string, head: string) =>
+    json<Diff>(`${repoBase(key)}/compare${qs({ base, head, patch: true })}`),
+  history: (key: string, path: string, ref: string, limit = 100) =>
+    json<FileHistory>(`${repoBase(key)}/history/${encodePath(path)}${qs({ ref, limit })}`),
+  blame: (key: string, path: string, ref: string) =>
+    json<Blame>(`${repoBase(key)}/blame/${encodePath(path)}${qs({ ref })}`),
   branches: (key: string) => json<BranchList>(`${repoBase(key)}/branches`),
   releases: (key: string) => json<Release[]>(`${repoBase(key)}/releases`),
 

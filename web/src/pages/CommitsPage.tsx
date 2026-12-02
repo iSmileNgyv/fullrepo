@@ -96,7 +96,7 @@ function FileHistoryList({ repo, refName, path }: { repo: string; refName: strin
   const q = useQuery({ queryKey: ['history', repo, refName, path], queryFn: () => api.history(repo, path, refName, 100) })
   if (q.isPending) return <Spinner />
   if (q.isError) return <ErrorBox error={q.error} />
-  const rows = q.data.commits.map((c) => ({ id: c.commitId, message: c.message, author: c.author, timestamp: c.timestamp ?? c.createdAt }))
+  const rows = q.data.commits.map((c) => ({ id: c.commitId, message: c.message, author: c.authorUid ?? 'unknown', timestamp: c.timestamp ?? c.createdAt }))
   if (rows.length === 0) return <Box><Empty>No history for this file.</Empty></Box>
   return <CommitRows repo={repo} rows={rows} />
 }
