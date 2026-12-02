@@ -17,6 +17,7 @@ import GeneralSettings from './pages/settings/GeneralSettings'
 import MembersSettings from './pages/settings/MembersSettings'
 import ProtectedPaths from './pages/settings/ProtectedPaths'
 import WebhooksSettings from './pages/settings/WebhooksSettings'
+import TaskTokens from './pages/settings/TaskTokens'
 import ReleasesSettings from './pages/settings/ReleasesSettings'
 import { BranchesPage, TagsPage } from './pages/RefLists'
 import { ThemeProvider } from './lib/theme'
@@ -65,6 +66,7 @@ export default function App() {
                   <Route path="members" element={<MembersSettings />} />
                   <Route path="protected-paths" element={<ProtectedPaths />} />
                   <Route path="webhooks" element={<WebhooksSettings />} />
+                  <Route path="task-tokens" element={<TaskTokens />} />
                   <Route path="releases" element={<ReleasesSettings />} />
                   <Route path="*" element={<NotFound />} />
                 </Route>

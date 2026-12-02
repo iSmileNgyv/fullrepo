@@ -1,5 +1,5 @@
-import { NavLink, Outlet } from 'react-router-dom'
-import { FolderLock, KeyRound, Settings, Tag, Users, Webhook } from 'lucide-react'
+import { NavLink, Outlet, useLocation } from 'react-router-dom'
+import { Bot, FolderLock, KeyRound, Settings, Tag, Users, Webhook } from 'lucide-react'
 import { useRepoCtx } from '../../components/RepoLayout'
 import { repoPath } from '../../lib/refs'
 import { Box, Empty } from '../../components/ui'
@@ -7,24 +7,38 @@ import { Box, Empty } from '../../components/ui'
 export default function SettingsLayout() {
   const ctx = useRepoCtx()
   const base = `${repoPath(ctx.key)}/settings`
-  if (ctx.perms && !ctx.perms.permissions.canManageRepo) {
+  const { pathname } = useLocation()
+  const canManage = ctx.perms?.permissions.canManageRepo ?? true
+  const canPush = ctx.perms?.permissions.canPush ?? true
+  const onTokens = pathname.replace(/\/$/, '') === `${base}/task-tokens`
+  if (ctx.perms && !canManage && !(canPush && onTokens)) {
     return (
       <Box>
-        <Empty>You need the manage permission to change repository settings.</Empty>
+        <Empty>
+          You need the manage permission to change repository settings.
+          {canPush && (
+            <>
+              {' '}
+              <NavLink to={`${base}/task-tokens`}>Task tokens</NavLink> are available with push access.
+            </>
+          )}
+        </Empty>
       </Box>
     )
   }
-  const items = [
+  const tokensItem = { to: `${base}/task-tokens`, label: 'Task tokens', icon: Bot }
+  const items = !canManage ? [tokensItem] : [
     { to: base, label: 'General', icon: Settings, end: true },
     { to: `${base}/members`, label: 'Members', icon: Users },
     { to: `${base}/protected-paths`, label: 'Protected paths', icon: FolderLock },
     { to: `${base}/webhooks`, label: 'Webhooks', icon: Webhook },
+    tokensItem,
     { to: `${base}/releases`, label: 'Releases & integrations', icon: Tag },
   ]
   return (
     <div className="grid gap-6 md:grid-cols-[220px_1fr]">
       <nav aria-label="Settings" className="flex gap-1 overflow-x-auto md:flex-col">
-        {items.map(({ to, label, icon: Icon, end }) => (
+        {items.map(({ to, label, icon: Icon, end }: { to: string; label: string; icon: typeof Bot; end?: boolean }) => (
           <NavLink
             key={to}
             to={to}
