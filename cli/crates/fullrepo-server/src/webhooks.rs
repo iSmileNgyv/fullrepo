@@ -37,7 +37,7 @@ use tokio_util::sync::CancellationToken;
 use url::{Host, Url};
 
 /// Events a webhook can subscribe to.
-pub const EVENTS: [&str; 12] = [
+pub const EVENTS: [&str; 13] = [
     "push",
     "branch.created",
     "branch.deleted",
@@ -50,6 +50,7 @@ pub const EVENTS: [&str; 12] = [
     "file.modified",
     "file.deleted",
     "file.moved",
+    "task.finished",
 ];
 
 /// Delay before attempt 2, 3, ...; after the last one the delivery is `failed`.
@@ -670,6 +671,31 @@ pub async fn branch_created(
         "branch.created",
         Some(branch),
         json!({"branch":branch,"head":head}),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn task_finished(
+    conn: &mut PgConnection,
+    repo: &Repository,
+    user: &User,
+    task_ref: &str,
+    branch: &str,
+    status: &str,
+    token_id: i64,
+    page_id: i64,
+    version: i32,
+    finished_at: &str,
+) -> Result<()> {
+    emit(
+        conn,
+        repo,
+        user,
+        "task.finished",
+        Some(branch),
+        json!({"taskRef":task_ref,"branch":branch,"status":status,"tokenId":token_id,
+            "report":{"pageId":page_id,"version":version},"finishedAt":finished_at}),
     )
     .await
 }

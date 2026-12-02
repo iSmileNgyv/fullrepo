@@ -149,6 +149,7 @@ async fn create(
             .ok_or_else(|| ApiError::validation("changes", "Changes are required"))?,
     )?;
     let repo = authorized(&state.pool, &user, &key, Access::Push).await?;
+    user.require_task_branch(&branch)?;
     let mut tx = state.pool.begin().await?;
     lock(&mut tx, repo.id).await?;
     branches::read(&mut *tx, repo.id, &branch)

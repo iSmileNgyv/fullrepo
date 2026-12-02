@@ -108,7 +108,35 @@ pub struct User {
     pub agent: Option<String>,
     #[serde(skip)]
     pub task_repository_id: Option<i64>,
+    #[serde(skip)]
+    pub task_branch: Option<String>,
     pub auth_method: Via,
+}
+
+impl User {
+    /// Task tokens bound to a task branch may only move that branch head.
+    pub fn require_task_branch(&self, branch: &str) -> Result<()> {
+        match self.task_branch.as_deref() {
+            Some(allowed) if allowed != branch => Err(ApiError::new(
+                403,
+                "task_branch_only",
+                format!("This task token may only change the branch {allowed}"),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Operations that are not a head move of the task branch (tags, other branches).
+    pub fn forbid_outside_task_branch(&self) -> Result<()> {
+        match self.task_branch.as_deref() {
+            Some(allowed) => Err(ApiError::new(
+                403,
+                "task_branch_only",
+                format!("This task token may only change the branch {allowed}"),
+            )),
+            None => Ok(()),
+        }
+    }
 }
 
 pub fn now() -> NaiveDateTime {
@@ -206,7 +234,7 @@ async fn authenticate_token(
 
     let candidates = sqlx::query_as::<_, TokenCandidate>(
         "SELECT u.id AS user_id, u.user_uid, u.email, u.display_name, u.is_admin,
-                t.id AS token_id, t.token_hash, t.repository_id, t.token_name, t.token_prefix, t.kind, t.agent
+                t.id AS token_id, t.token_hash, t.repository_id, t.token_name, t.token_prefix, t.kind, t.agent, t.task_branch
          FROM fullrepo_users u JOIN fullrepo_user_tokens t ON t.user_id = u.id
          WHERE ($1::text IS NULL OR u.email = lower($1) OR u.user_uid = $1) AND u.is_active
            AND t.token_prefix = $2 AND NOT t.is_revoked AND (t.expires_at IS NULL OR t.expires_at > $3)",
@@ -240,6 +268,7 @@ async fn authenticate_token(
                     },
                     agent: candidate.agent,
                     task_repository_id: candidate.repository_id,
+                    task_branch: candidate.task_branch,
                     auth_method: Via::Pat,
                 });
             }
@@ -262,6 +291,7 @@ struct TokenCandidate {
     kind: String,
     agent: Option<String>,
     repository_id: Option<i64>,
+    task_branch: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -365,6 +395,7 @@ pub async fn provision(state: &AppState, identity: &Identity, via: Via) -> Resul
         actor_kind: ActorKind::Human,
         agent: None,
         task_repository_id: None,
+        task_branch: None,
         auth_method: via,
     })
 }

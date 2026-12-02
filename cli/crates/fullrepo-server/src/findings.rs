@@ -782,3 +782,21 @@ pub async fn recheck(state: &AppState, repo: i64, branch: &str, old: Option<&str
         tracing::warn!(branch, code = error.code(), "finding re-check failed");
     }
 }
+
+/// Newest findings on a branch, for the task view.
+pub(crate) async fn for_branch(
+    conn: &mut PgConnection,
+    repo: i64,
+    branch: &str,
+    limit: i64,
+) -> Result<Vec<Value>> {
+    let rows: Vec<Row> = sqlx::query_as(&format!(
+        "{SELECT} WHERE f.repository_id=$1 AND f.branch=$2 ORDER BY f.id DESC LIMIT $3"
+    ))
+    .bind(repo)
+    .bind(branch)
+    .bind(limit)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows.iter().map(Row::json).collect())
+}

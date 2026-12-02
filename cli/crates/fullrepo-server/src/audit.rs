@@ -272,7 +272,7 @@ struct Filters {
 
 #[derive(Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
-struct AuditEvent {
+pub(crate) struct AuditEvent {
     id: i64,
     #[serde(serialize_with = "api_date::required")]
     occurred_at: NaiveDateTime,
@@ -287,6 +287,27 @@ struct AuditEvent {
     outcome: String,
     reason: Option<String>,
     details: Value,
+}
+
+/// Blocked events of the given tokens, newest first, for the task view.
+pub(crate) async fn blocked_for_tokens(
+    pool: &PgPool,
+    repo_id: i64,
+    tokens: &[i64],
+    limit: i64,
+) -> Result<Vec<AuditEvent>> {
+    Ok(sqlx::query_as(
+        "SELECT e.id,e.occurred_at,e.actor_kind,e.agent,u.email AS user_email,e.token_id,e.token_name,
+                e.token_prefix,e.action,e.target,e.outcome,e.reason,e.details
+         FROM fullrepo_audit_events e LEFT JOIN fullrepo_users u ON u.id=e.user_id
+         WHERE e.repository_id=$1 AND e.outcome='blocked' AND e.token_id=ANY($2)
+         ORDER BY e.id DESC LIMIT $3",
+    )
+    .bind(repo_id)
+    .bind(tokens)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?)
 }
 
 async fn list(

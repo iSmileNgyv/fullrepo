@@ -28,6 +28,8 @@ enum Shape {
     Pulls,
     WriteDoc,
     Rules,
+    TaskScope,
+    FinishTask,
 }
 
 struct Rest {
@@ -54,7 +56,7 @@ pub(super) struct Tool {
     rest: Rest,
 }
 
-pub(super) static TOOLS: LazyLock<[Tool; 21]> = LazyLock::new(|| {
+pub(super) static TOOLS: LazyLock<[Tool; 24]> = LazyLock::new(|| {
     let string = json!({"type":"string"});
     let segment = json!({"type":"string","minLength":1});
     let array = json!({"type":"array","items":{"type":"object"}});
@@ -325,6 +327,45 @@ pub(super) static TOOLS: LazyLock<[Tool; 21]> = LazyLock::new(|| {
             (&["rules"], json!({"rules":array})),
         ),
         pull_checks,
+        read(
+            "get_task_scope",
+            "Call this first when you work under a task token: shows the repository, task reference, the one branch you may change, \
+             your writable paths, whether you may merge, and when the token expires. Fails for tokens that are not task tokens.",
+            ("", None, &[], Shape::TaskScope),
+            (&[], json!({})),
+            (
+                &["repo", "taskRef", "branch", "writablePaths", "canMerge", "expiresAt"],
+                json!({"repo":string,"taskRef":nullable_string,"branch":nullable_string,
+                    "writablePaths":{"type":"array","items":string},"canMerge":{"type":"boolean"},"expiresAt":string}),
+            ),
+        ),
+        write(
+            read(
+                "finish_task",
+                "Call this when your task is over: saves your summary as the task's report page, revokes your task token and notifies \
+                 subscribed webhooks. The token stops working afterwards. Only for task tokens that were created with a task reference.",
+                ("", None, &[], Shape::FinishTask),
+                (
+                    &["status", "summary"],
+                    json!({"status":{"type":"string","enum":["done","failed","cancelled"]},
+                        "summary":{"type":"string","minLength":1,"description":"Markdown report of what was done, up to 50000 characters."}}),
+                ),
+                (&["token", "report"], json!({"token":{"type":"object"},"report":{"type":"object"}})),
+            ),
+            Access::Read,
+            "",
+            &["status", "summary"],
+        ),
+        read(
+            "get_task",
+            "Show the repository side of a task: its branch, tokens, changed files, blocked attempts, findings, pull requests and report pages.",
+            ("/tasks/", Some("taskRef"), &[], Shape::Json),
+            (&["repo", "taskRef"], json!({"repo":segment,"taskRef":segment})),
+            (
+                &["taskRef", "branch", "changes"],
+                json!({"taskRef":string,"branch":string,"changes":{"type":"object"}}),
+            ),
+        ),
         write(
             read(
                 "mark_doc_outdated",
@@ -363,7 +404,10 @@ fn read(
             }},
             {"required":["error"],"properties":{"error":{"type":"string"}}}
         ]}),
-        permission: if matches!(shape, Shape::Repositories) {
+        permission: if matches!(
+            shape,
+            Shape::Repositories | Shape::TaskScope | Shape::FinishTask
+        ) {
             None
         } else {
             Some(Access::Read)
@@ -458,6 +502,67 @@ impl Tool {
             })
     }
 
+    /// Tools that act on the calling task token; its id and repository come from the User.
+    async fn run_task(
+        &self,
+        state: &AppState,
+        router: &Router,
+        user: &User,
+        args: &Value,
+        limit: usize,
+    ) -> Result<Value, Failure> {
+        let (Some(token), Some(repo)) = (user.token_id, user.task_repository_id) else {
+            return Err(Failure::new(
+                StatusCode::BAD_REQUEST,
+                "not_task_token",
+                "Not a task token",
+            ));
+        };
+        let key = crate::repositories::key_for_id(&state.pool, repo)
+            .await
+            .map_err(Failure::internal)?
+            .ok_or_else(|| {
+                Failure::new(
+                    StatusCode::NOT_FOUND,
+                    "repository_not_found",
+                    "Task repository not found",
+                )
+            })?;
+        if matches!(self.rest.shape, Shape::FinishTask) {
+            let uri = format!(
+                "{REPOSITORIES}/{}/task-tokens/{token}/finish",
+                segment(&key)
+            );
+            let body = json!({"status":args["status"],"summary":args["summary"]});
+            let response = dispatch(router, user, Method::POST, uri, None, Some(body)).await?;
+            return Ok(json_result(response.json()?, limit));
+        }
+        #[allow(clippy::type_complexity)]
+        let (task_ref, branch, expires, can_merge, paths): (
+            Option<String>,
+            Option<String>,
+            chrono::NaiveDateTime,
+            bool,
+            Vec<String>,
+        ) = sqlx::query_as(
+            "SELECT t.task_ref,t.task_branch,t.expires_at,p.can_merge,
+                    ARRAY(SELECT path FROM fullrepo_path_rules
+                          WHERE token_id=t.id AND task_scope AND access='write' ORDER BY id)
+             FROM fullrepo_user_tokens t
+             JOIN fullrepo_token_permissions p ON p.token_id=t.id AND p.repository_id=t.repository_id
+             WHERE t.id=$1",
+        )
+        .bind(token)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(Failure::internal)?;
+        Ok(json_result(
+            json!({"repo":key,"taskRef":task_ref,"branch":branch,"writablePaths":paths,
+                "canMerge":can_merge,"expiresAt":crate::api_date::format(expires)}),
+            limit,
+        ))
+    }
+
     pub(super) async fn run(
         &self,
         state: &AppState,
@@ -501,6 +606,9 @@ impl Tool {
             return Ok(json_result(value, limit));
         }
 
+        if matches!(self.rest.shape, Shape::TaskScope | Shape::FinishTask) {
+            return self.run_task(state, router, user, args, limit).await;
+        }
         let argument = |key: &str| {
             args.get(key)
                 .unwrap_or(&self.input_schema["properties"][key]["default"])
@@ -860,6 +968,7 @@ mod tests {
             token_prefix: None,
             actor_kind: crate::auth::ActorKind::Human,
             agent: None,
+            task_branch: None,
             task_repository_id: None,
             auth_method: crate::auth::Via::Bearer,
         };
@@ -949,6 +1058,17 @@ mod tests {
                 json!({"repo":"r","id":1,"reason":"x"}),
                 json!({"id":1,"outdated":true}),
             ),
+            ("get_task_scope", json!({}), json!({})),
+            (
+                "finish_task",
+                json!({"status":"done","summary":"s"}),
+                json!({"token":{},"report":{}}),
+            ),
+            (
+                "get_task",
+                json!({"repo":"r","taskRef":"MT-1"}),
+                json!({"taskRef":"MT-1","branch":"ai/MT-1","changes":{}}),
+            ),
         ];
         assert_eq!(cases.len(), TOOLS.len());
         for tool in TOOLS.iter() {
@@ -956,6 +1076,10 @@ mod tests {
                 .iter()
                 .find(|(name, _, _)| *name == tool.name)
                 .unwrap();
+            // These two need the database; the task integration tests cover them.
+            if matches!(tool.name, "get_task_scope" | "finish_task") {
+                continue;
+            }
             let body = if tool.name == "read_file" {
                 "1é".to_owned()
             } else {
