@@ -139,6 +139,56 @@ export interface PullRequestList {
   totalCount: number
 }
 
+interface RuleConfigs {
+  blocked_paths: { patterns: string[] }
+  protected_paths: { patterns: string[]; branches: string[] }
+  branch_review: { branches: string[]; approvals: number }
+  secret_scan: { extraPatterns: string[] }
+  commit_task_reference: { pattern: string; branches: string[] }
+  ai_changes_human_approval: Record<string, never>
+  findings_block_merge: { severities: FindingSeverity[] }
+}
+
+export type RuleKind = keyof RuleConfigs
+export type RuleConfig = RuleConfigs[RuleKind]
+export type RepositoryRule = {
+  [Kind in RuleKind]: {
+    kind: Kind
+    enabled: boolean
+    config: RuleConfigs[Kind]
+    description: string
+    updatedAt: string | null
+    updatedBy: number | string | null
+  }
+}[RuleKind]
+
+export interface RuleDetails {
+  paths?: string[]
+  commits?: string[]
+  findings?: number[]
+}
+
+export interface RuleViolation extends RuleDetails {
+  rule: RuleKind
+  message: string
+}
+
+export function ruleViolations(error: unknown): RuleViolation[] {
+  if (!(error instanceof ApiError) || error.status !== 403 || error.code !== 'rule_violation') return []
+  const violations = (error.body as { violations?: RuleViolation[] } | null | undefined)?.violations
+  return Array.isArray(violations) ? violations : []
+}
+
+export interface PullChecks {
+  mergeable: boolean
+  checks: { rule: RuleKind; passed: boolean; message: string; details: RuleDetails | null }[]
+  approvals: {
+    required: number
+    valid: number
+    approvers: { email: string; commitId: string; current: boolean }[]
+  }
+}
+
 export interface MergeConflict {
   filePath: string
   baseBlob?: string | null
@@ -833,6 +883,13 @@ export const api = {
     post<PullRequest>(`${repoBase(key)}/pull-requests/${id}/merge`, body),
   pullAnalysis: (key: string, id: number) =>
     json<MergeAnalysis>(`${repoBase(key)}/pull-requests/${id}/analysis`),
+  pullChecks: (key: string, id: number) =>
+    json<PullChecks>(`${repoBase(key)}/pull-requests/${id}/checks`),
+  async approvePull(key: string, id: number): Promise<void> {
+    await send(`${repoBase(key)}/pull-requests/${id}/approval`, { method: 'POST' })
+  },
+  withdrawPullApproval: (key: string, id: number) =>
+    del(`${repoBase(key)}/pull-requests/${id}/approval`),
 
   updateRepository: (key: string, body: RepoUpdate) => put<RepositoryInfo>(`${repoBase(key)}`, body),
   deleteRepository: (key: string) => del(`${repoBase(key)}`),
@@ -840,6 +897,9 @@ export const api = {
   updateSettings: (key: string, body: Partial<RepoSettings>) =>
     put<RepoSettings>(`${repoBase(key)}/settings`, body),
   taskIntegrations: () => json<TaskIntegration[]>('/api/task-integrations'),
+  rules: (key: string) => json<{ rules: RepositoryRule[] }>(`${repoBase(key)}/rules`),
+  updateRule: (key: string, kind: RuleKind, body: { enabled: boolean; config: RuleConfig }) =>
+    put<RepositoryRule>(`${repoBase(key)}/rules/${kind}`, body),
 
   members: (key: string) => json<Member[]>(`${repoBase(key)}/permissions`),
   setMember: (key: string, userEmail: string, permissions: Permissions) =>

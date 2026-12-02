@@ -2,8 +2,9 @@ import { useState } from 'react'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertCircle, Check, Copy, Loader2 } from 'lucide-react'
-import { ApiError } from '../lib/api'
+import { ApiError, ruleViolations } from '../lib/api'
 import { shortId } from '../lib/format'
+import { RuleDetailList, ruleLabels } from './ruleParts'
 
 export const btn =
   'inline-flex items-center gap-1.5 rounded-md border border-line bg-subtle px-3 py-1 text-sm font-medium text-fg hover:bg-inset disabled:opacity-50 whitespace-nowrap'
@@ -21,18 +22,36 @@ export function Spinner({ label = 'Loading' }: { label?: string }) {
   )
 }
 
-export function ErrorBox({ error }: { error: unknown }) {
+export function ErrorBox({ error, repo }: { error: unknown; repo?: string }) {
   const e = error as Error
   const code = error instanceof ApiError ? error.code : null
+  const violations = ruleViolations(error)
   return (
     <div
       className="m-4 flex items-start gap-2 rounded-md border border-bad bg-bad-soft p-3 text-sm text-fg"
       role="alert"
     >
       <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-bad" aria-hidden />
-      <div className="min-w-0">
-        <div className="font-medium">{e?.message ?? 'Something went wrong'}</div>
-        {code && <div className="text-xs text-muted">{code}</div>}
+      <div className="min-w-0 wrap-anywhere">
+        {violations.length > 0 ? (
+          <>
+            <p className="font-medium">Repository rules blocked this action</p>
+            <ul className="mt-1 list-disc space-y-2 pl-5">
+              {violations.map((violation) => (
+                <li key={violation.rule}>
+                  <span className="font-medium">{ruleLabels[violation.rule] ?? violation.rule}</span>
+                  <p>{violation.message}</p>
+                  <RuleDetailList details={violation} repo={repo} />
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : (
+          <>
+            <div className="font-medium">{e?.message ?? 'Something went wrong'}</div>
+            {code && <div className="text-xs text-muted">{code}</div>}
+          </>
+        )}
       </div>
     </div>
   )

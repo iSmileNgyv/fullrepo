@@ -4,14 +4,16 @@ import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Check } from 'lucide-react'
 import { ApiError, api } from '../lib/api'
-import type { Finding, MergeConflict, MergeStrategy, PullRequest } from '../lib/api'
+import type { Finding, MergeConflict, MergeStrategy, PullChecks, PullRequest } from '../lib/api'
 import { fullDate, shortId, timeAgo } from '../lib/format'
+import { useSelf } from '../lib/queries'
 import { commitUrl, compareUrl, findingsUrl, pullsUrl } from '../lib/refs'
 import { DiffView } from '../components/DiffView'
 import { FindingSeverityBadge, FindingStatusBadge } from '../components/findingParts'
 import { BranchFlow, PullStatusBadge } from '../components/pullParts'
 import { useRepoCtx } from '../components/RepoLayout'
-import { Badge, Box, btn, btnPrimary, Empty, ErrorBox, input, Spinner } from '../components/ui'
+import { RuleDetailList, ruleLabels } from '../components/ruleParts'
+import { Badge, Box, btn, btnPrimary, CommitLink, Empty, ErrorBox, input, Spinner } from '../components/ui'
 
 const Markdown = lazy(() => import('../components/Markdown'))
 
@@ -24,6 +26,11 @@ const strategies: { value: MergeStrategy; label: string }[] = [
 
 const tabs = ['files', 'merge', 'findings'] as const
 type Tab = (typeof tabs)[number]
+
+const approvalErrors: Record<string, string> = {
+  self_approval: 'You cannot approve your own pull request.',
+  human_approval_required: 'Only human users can approve pull requests.',
+}
 
 function FilesChanged({ repo, pr }: { repo: string; pr: PullRequest }) {
   const diff = useQuery({
@@ -118,7 +125,7 @@ function FindingsPanel({ repo, pr }: { repo: string; pr: PullRequest }) {
       {blocking > 0 && (
         <div className="flex items-start gap-2 rounded-md border border-warn p-3 text-sm" role="alert">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warn" aria-hidden />
-          <span>Blocking findings: {blocking} - merge rules will block these once repository rules are enabled.</span>
+          <span>Findings marked as blocking ({blocking}). See Checks for the merge status.</span>
         </div>
       )}
       <Box title={`Findings (${findings.length}${truncated ? '+' : ''})`}>
@@ -142,7 +149,118 @@ function FindingsPanel({ repo, pr }: { repo: string; pr: PullRequest }) {
   )
 }
 
-function MergeBox({ repo, pr, onDone }: { repo: string; pr: PullRequest; onDone: () => void }) {
+function CheckResults({ repo, results }: { repo: string; results: PullChecks }) {
+  const { checks, approvals } = results
+  return (
+    <>
+      {checks.length === 0 ? <p className="px-3 py-2 text-sm text-muted">No repository rules to check.</p> : (
+        <ul className="divide-y divide-line">
+          {checks.map(({ rule, passed, message, details }) => (
+            <li key={rule} className="wrap-anywhere px-3 py-2 text-sm">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone={passed ? 'good' : 'bad'}>{passed ? 'Passed' : 'Failed'}</Badge>
+                <span className="font-medium">{ruleLabels[rule] ?? rule}</span>
+              </div>
+              <p className="mt-1">{message}</p>
+              <RuleDetailList details={details} repo={repo} />
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="space-y-1 border-t border-line px-3 py-2 text-sm">
+        <p className="font-medium">Approvals ({approvals.valid}/{approvals.required} valid/required)</p>
+        {approvals.approvers.length === 0 ? <p className="text-muted">No approvals yet.</p> : (
+          <ul className="space-y-1">
+            {approvals.approvers.map(({ email, commitId, current }) => (
+              <li key={email} className="flex flex-wrap items-center gap-2">
+                <span className="min-w-0 wrap-anywhere">{email}</span>
+                <CommitLink repo={repo} id={commitId} />
+                {!current && <Badge tone="warn">Previous head</Badge>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </>
+  )
+}
+
+function ReviewControls({ repo, pr, canPush, canMerge, onDone }: {
+  repo: string
+  pr: PullRequest
+  canPush: boolean
+  canMerge: boolean
+  onDone: () => void
+}) {
+  const qc = useQueryClient()
+  const self = useSelf()
+  const open = pr.status === 'OPEN'
+  const checksKey = ['pull-checks', repo, pr.id]
+  const checks = useQuery({
+    queryKey: [...checksKey, pr.sourceHeadCommitId, pr.targetHeadCommitId, pr.status],
+    queryFn: () => api.pullChecks(repo, pr.id),
+  })
+  const refreshChecks = () => qc.invalidateQueries({ queryKey: checksKey })
+  const approval = useMutation({
+    mutationFn: (action: 'approve' | 'withdraw') => action === 'approve'
+      ? api.approvePull(repo, pr.id)
+      : api.withdrawPullApproval(repo, pr.id),
+    onSettled: refreshChecks,
+  })
+  const error = approval.error
+  const approvalMessage = error instanceof ApiError && error.status === 403 && approvalErrors[error.code]
+  const email = self.data?.email.toLowerCase()
+  const ownApproval = checks.data?.approvals.approvers.some((approver) => approver.email.toLowerCase() === email)
+  const failures = checks.data?.checks.filter((check) => !check.passed) ?? []
+  const mergeable = checks.isSuccess && checks.data.mergeable
+  const blockedMessage = checks.isError
+    ? 'Could not verify the repository checks.'
+    : checks.data?.mergeable === false ? 'Repository checks are blocking this merge.' : undefined
+
+  return (
+    <>
+      <Box title="Checks">
+        {checks.data ? <CheckResults repo={repo} results={checks.data} /> : checks.isPending && <Spinner />}
+        {checks.isError && <ErrorBox error={checks.error} />}
+        {canPush && (open || ownApproval) && (
+          <div className="flex flex-wrap gap-2 border-t border-line px-3 py-2">
+            {open && <button type="button" className={btn} disabled={approval.isPending} onClick={() => approval.mutate('approve')}>Approve</button>}
+            <button
+              type="button"
+              className={btn}
+              disabled={approval.isPending || Boolean(email && checks.data && !ownApproval)}
+              onClick={() => approval.mutate('withdraw')}
+            >
+              Withdraw approval
+            </button>
+          </div>
+        )}
+        {approvalMessage ? <p className="px-3 py-2 text-sm text-bad" role="alert">{approvalMessage}</p> : error && <ErrorBox error={error} />}
+      </Box>
+      {open && canMerge && (
+        <MergeBox
+          repo={repo}
+          pr={pr}
+          onDone={onDone}
+          refreshChecks={refreshChecks}
+          disabled={!mergeable || checks.isFetching || approval.isPending}
+          failures={checks.data?.mergeable === false ? failures : []}
+          blockedMessage={blockedMessage}
+        />
+      )}
+    </>
+  )
+}
+
+function MergeBox({ repo, pr, onDone, refreshChecks, disabled, failures, blockedMessage }: {
+  repo: string
+  pr: PullRequest
+  onDone: () => void
+  refreshChecks: () => Promise<void>
+  disabled: boolean
+  failures: PullChecks['checks']
+  blockedMessage?: string
+}) {
   const [strategy, setStrategy] = useState<MergeStrategy>('no-ff')
   const [message, setMessage] = useState('')
   const [autoResolve, setAutoResolve] = useState(false)
@@ -154,6 +272,7 @@ function MergeBox({ repo, pr, onDone }: { repo: string; pr: PullRequest; onDone:
         autoResolve: autoResolve || undefined,
       }),
     onSuccess: onDone,
+    onSettled: refreshChecks,
   })
   const err = merge.error
   const conflicts =
@@ -167,7 +286,7 @@ function MergeBox({ repo, pr, onDone }: { repo: string; pr: PullRequest; onDone:
         className="space-y-3 p-3"
         onSubmit={(e: FormEvent) => {
           e.preventDefault()
-          merge.mutate()
+          if (!disabled && !merge.isPending) merge.mutate()
         }}
       >
         <div className="grid gap-3 sm:grid-cols-2">
@@ -194,9 +313,19 @@ function MergeBox({ repo, pr, onDone }: { repo: string; pr: PullRequest; onDone:
             {conflicts.length > 0 ? <ConflictList conflicts={conflicts} /> : <div className="p-3 text-sm">{err.message}</div>}
           </div>
         ) : (
-          err && <ErrorBox error={err} />
+          err && <ErrorBox error={err} repo={repo} />
         )}
-        <button type="submit" className={btnPrimary} disabled={merge.isPending}>
+        {blockedMessage && (
+          <div className="wrap-anywhere text-sm text-bad">
+            <p className="font-medium">{failures.length > 0 ? 'Merge blocked' : blockedMessage}</p>
+            {failures.length > 0 && (
+              <ul className="list-disc space-y-1 pl-5">
+                {failures.map(({ rule, message }) => <li key={rule}>{message || ruleLabels[rule] || rule}</li>)}
+              </ul>
+            )}
+          </div>
+        )}
+        <button type="submit" className={btnPrimary} disabled={disabled || merge.isPending}>
           <Check className="h-4 w-4" aria-hidden /> {merge.isPending ? 'Merging…' : 'Merge pull request'}
         </button>
       </form>
@@ -249,7 +378,10 @@ export default function PullPage() {
   }
   const setStatus = useMutation({
     mutationFn: (action: 'close' | 'reopen') => (action === 'close' ? api.closePull(key, id) : api.reopenPull(key, id)),
-    onSuccess: refresh,
+    onSuccess: () => {
+      refresh()
+      void qc.invalidateQueries({ queryKey: ['pull-checks', key, id] })
+    },
   })
 
   if (!Number.isInteger(id)) return <ErrorBox error={new Error('Invalid pull request id')} />
@@ -310,7 +442,7 @@ export default function PullPage() {
       )}
       {setStatus.isError && <ErrorBox error={setStatus.error} />}
 
-      {open && p?.canMerge && <MergeBox repo={key} pr={pr} onDone={refresh} />}
+      <ReviewControls key={`${key}/${pr.id}`} repo={key} pr={pr} canPush={p?.canPush === true} canMerge={p?.canMerge === true} onDone={refresh} />
       {open && perms && !p?.canMerge && <p className="text-sm text-muted">You do not have permission to merge this pull request.</p>}
 
       <div className="flex gap-1 overflow-x-auto border-b border-line" role="tablist">
