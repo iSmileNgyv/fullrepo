@@ -9,7 +9,7 @@ import { blobUrl, treeUrl } from '../lib/refs'
 import { Breadcrumb, LatestCommit, useRefPath, useSwitchRef } from '../components/codeParts'
 import { useRepoCtx } from '../components/RepoLayout'
 import { RefSelector } from '../components/RefSelector'
-import { Box, Empty, ErrorBox, Spinner } from '../components/ui'
+import { Box, CopyButton, Empty, ErrorBox, Spinner } from '../components/ui'
 
 const Markdown = lazy(() => import('../components/Markdown'))
 
@@ -73,15 +73,49 @@ function Readme({ repo, refName, entries }: { repo: string; refName: string; ent
   )
 }
 
+/** Shown instead of the tree while the repository has no branches yet. */
+function EmptyRepo({ repo }: { repo: string }) {
+  const server = window.location.origin
+  const steps = [
+    `fr login ${server}`,
+    'cd <your-project>',
+    'fr init',
+    `fr remote-config --url ${server} --repo ${repo}`,
+    'fr add -A',
+    'fr commit -m "Initial commit"',
+    'fr push',
+  ].join('\n')
+  return (
+    <Box title="Quick setup">
+      <div className="space-y-3 p-4 text-sm">
+        <p className="text-muted">This repository is empty. Push an existing project from the command line:</p>
+        <div className="relative">
+          <pre className="overflow-x-auto rounded-md border border-line bg-subtle p-3 font-mono text-xs">{steps}</pre>
+          <div className="absolute right-2 top-2">
+            <CopyButton text={steps} />
+          </div>
+        </div>
+        <p className="text-muted">
+          Exclude files with a <code className="font-mono">.fullrepoignore</code> (gitignore syntax).{' '}
+          <code className="font-mono">.git/</code> and <code className="font-mono">.fullrepo/</code> are never uploaded.
+        </p>
+      </div>
+    </Box>
+  )
+}
+
 export default function TreePage() {
-  const { key, info, refs } = useRepoCtx()
+  const { key, info, refs, refsLoading } = useRepoCtx()
   const { ref, path, ready } = useRefPath()
   const switchRef = useSwitchRef('tree')
+  const empty = !refsLoading && !!refs && Object.keys(refs.branches).length === 0
   const tree = useQuery({
     queryKey: ['tree', key, ref, path],
     queryFn: () => api.tree(key, ref, path),
-    enabled: ready,
+    enabled: ready && !empty,
   })
+
+  if (empty) return <EmptyRepo repo={key} />
 
   return (
     <div>
