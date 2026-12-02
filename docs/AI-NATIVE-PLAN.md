@@ -6,7 +6,7 @@
 > "Cari vəziyyət" bölməsini yenilə.
 >
 > Mənbə: Notion "Product Ideas — AI-native FullRepo" (8 konsept mockup) + müzakirə,
-> həmçinin docs müəllifinin tənqidi (2026-12-02). Status: **A tamamlandı, B (B4 OAuth hissəsindən başqa) tamamlandı (2026-12-02); növbəti C.**
+> həmçinin docs müəllifinin tənqidi (2026-12-02). Status: **A və B tamamlandı (2026-12-02); növbəti C.**
 
 ---
 
@@ -121,7 +121,7 @@ auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
 - [x] B1. MCP server: server daxilində `/mcp` endpoint (qərar 2026-12-02: endpoint, ayrıca binary yox); PAT/Task Token ilə auth. Müqavilə: `docs/AI-NATIVE-B-CONTRACT.md`
 - [x] B2. Tool-lar: `list_repositories`, `get_tree`, `read_file`, `list_commits`, `get_commit`, `compare`, `list_branches`, `list_pulls`, `get_pull`
 - [x] B3. Bütün tool-larda icazə və Protected Paths filtri; hər çağırış audit-ə yazılır
-- [~] B4. Real qoşulma testi + quraşdırma sənədi (`docs/MCP.md`, web "Connect AI"). Edildi: MCP Inspector CLI + Claude Code (Bearer PAT), lokal. Qalıb: claude.ai/ChatGPT OAuth — Keycloak checklist (`AI-NATIVE-B-CONTRACT.md` B5) + public deploy, istifadəçi təsdiqi ilə
+- [x] B4. Real qoşulma testi + quraşdırma sənədi (`docs/MCP.md`, web "Connect AI"). ChatGPT OAuth ilə prod-da test olundu (2026-12-02); claude.ai test olunmayıb (client `fullrepo-mcp-claude` hazırdır)
 
 ### C — Findings
 - [ ] C1. Sxem: repo, commit, fayl, sətirlər, kateqoriya, severity, fingerprint, status, səbəb, yaradan agent/token, təsdiqləyənlər
@@ -196,7 +196,17 @@ auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
   Testlər: server 174/174, contract 190/190, CLI 160/160, clippy təmiz, web build/lint təmiz.
   Real client: MCP Inspector CLI (9 tool + negativ hallar) və Claude Code — Claude SQL injection-u
   MCP ilə tapdı. claude.ai/ChatGPT test olunmayıb (OAuth üçün Keycloak dəyişikliyi + deploy lazımdır).
-- Növbəti addım: **C1** (Findings sxemi). Paralel seçim: B4 OAuth (prod Keycloak — istifadəçi təsdiqi).
+- 2026-12-02: **B4 OAuth bitdi.** JWT `/mcp`-də yalnız MCP audience + `mcp:tools` scope ilə
+  (yoxdursa 403 `insufficient_scope`); API audience `/mcp`-də, MCP audience REST-də rədd olunur.
+  Protokol versiyaları bir cədvəldə. Testlər: Rust workspace 338/338, contract 190/190.
+  Keycloak (realm iso, 26.8.2, RFC 8707 flag-i aktiv deyil): optional scope `mcp:tools` + Audience
+  mapper (`https://fullrepo.iso.com.az/mcp`); confidential client-lər `fullrepo-mcp-chatgpt`,
+  `fullrepo-mcp-claude` (PKCE S256, yalnız code flow); anonim DCR bağlı qalır.
+  Prod deploy: `/srv/fullrepo` (backup `backups/*-pre-mcp.sql.gz`, rollback image `fullrepo:prev`).
+  Real test: ChatGPT (Plugins → Add MCP server, OAuth, static client) — list_repositories, get_tree,
+  list_commits, read_file prod audit-də `allowed`. claude.ai test olunmayıb.
+  Qeyd: OAuth çağırışları audit-də `human` kimi yazılır (token şəxsi hesabındır).
+- Növbəti addım: **C1** (Findings sxemi).
 
 ## 9. İş qaydası
 
