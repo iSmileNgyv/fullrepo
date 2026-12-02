@@ -43,7 +43,8 @@ function TreeNode({ repo, page, children, current, depth }: {
 }
 
 export default function DocsLayout() {
-  const { key: repo, perms } = useRepoCtx()
+  const ctx = useRepoCtx()
+  const { key: repo, perms } = ctx
   const { pathname } = useLocation()
   const [open, setOpen] = useState(false)
   const canPush = perms?.permissions.canPush === true
@@ -114,7 +115,7 @@ export default function DocsLayout() {
           )}
         </div>
       </aside>
-      <div className="min-w-0"><Outlet /></div>
+      <div className="min-w-0"><Outlet context={ctx} /></div>
     </div>
   )
 }
