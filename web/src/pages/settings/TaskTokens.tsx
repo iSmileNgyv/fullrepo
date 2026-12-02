@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Trash2, X } from 'lucide-react'
 import { api } from '../../lib/api'
-import type { CreatedTaskToken, TaskToken } from '../../lib/api'
+import type { CreatedTaskToken, TaskToken, TokenKind } from '../../lib/api'
 import { useRepoCtx } from '../../components/RepoLayout'
 import { Badge, Box, btn, btnPrimary, CopyButton, Empty, ErrorBox, input, Spinner } from '../../components/ui'
 import { fullDate, parseDate, timeAgo } from '../../lib/format'
@@ -76,6 +76,8 @@ function NewTokenForm({ repo, branch, onCreated }: { repo: string; branch: strin
   const [pathText, setPathText] = useState('')
   const [picking, setPicking] = useState(false)
   const [canMerge, setCanMerge] = useState(false)
+  const [kind, setKind] = useState<TokenKind>('ai')
+  const [agent, setAgent] = useState('')
 
   const minutes = preset === 'custom' ? Number(custom) : Number(preset)
   const minutesOk = Number.isInteger(minutes) && minutes >= 1 && minutes <= MAX_MINUTES
@@ -86,7 +88,11 @@ function NewTokenForm({ repo, branch, onCreated }: { repo: string; branch: strin
   }
 
   const create = useMutation({
-    mutationFn: () => api.createTaskToken(repo, { name: name.trim(), ttlMinutes: minutes, writablePaths: paths, canMerge }),
+    mutationFn: () => api.createTaskToken(repo, { name: name.trim(), ttlMinutes: minutes, writablePaths: paths,
+        canMerge,
+        kind,
+        ...(kind === 'ai' && agent.trim() ? { agent: agent.trim() } : {}),
+      }),
     onSuccess: (c) => {
       void qc.invalidateQueries({ queryKey: ['task-tokens', repo] })
       void qc.invalidateQueries({ queryKey: ['repo-tokens', repo] })
@@ -133,6 +139,25 @@ function NewTokenForm({ repo, branch, onCreated }: { repo: string; branch: strin
               )}
             </div>
           </Field>
+        </div>
+        <div className="grid gap-3 md:grid-cols-2">
+          <Field label="Kind" hint="AI tokens are tracked in AI activity.">
+            <select className={input} value={kind} onChange={(e) => setKind(e.target.value as TokenKind)}>
+              <option value="ai">AI</option>
+              <option value="human">Human</option>
+            </select>
+          </Field>
+          {kind === 'ai' && (
+            <Field label="Agent (optional)" hint="For example Claude Opus 5.5.">
+              <input
+                className={input}
+                value={agent}
+                maxLength={100}
+                onChange={(e) => setAgent(e.target.value)}
+                placeholder="Claude Opus 5.5"
+              />
+            </Field>
+          )}
         </div>
         <Field label="Writable paths" hint="The token can change only these. A folder ends with / (src/), a file does not. Reading stays unrestricted.">
           <div className="flex gap-2">
@@ -216,7 +241,7 @@ export default function TaskTokens() {
             <table className="w-full text-sm">
               <thead className="border-b border-line bg-subtle text-left text-xs text-muted">
                 <tr>
-                  {['Name', 'Owner', 'Writable paths', 'Merge', 'Created', 'Expires', 'Last used', 'Status', 'Parent', ''].map((h) => (
+                  {['Name', 'Kind', 'Owner', 'Writable paths', 'Merge', 'Created', 'Expires', 'Last used', 'Status', 'Parent', ''].map((h) => (
                     <th key={h} className="whitespace-nowrap px-3 py-1.5 font-medium">
                       {h}
                     </th>
@@ -231,6 +256,10 @@ export default function TaskTokens() {
                       <td className="px-3 py-2">
                         {t.name}
                         <div className="font-mono text-xs text-muted">{t.prefix}…</div>
+                      </td>
+                      <td className="px-3 py-2">
+                        <Badge tone={t.kind === 'human' ? 'neutral' : 'accent'}>{t.kind === 'human' ? 'Human' : 'AI'}</Badge>
+                        {t.agent && <div className="mt-1 text-xs text-muted">{t.agent}</div>}
                       </td>
                       <td className="px-3 py-2">{t.ownerEmail}</td>
                       <td className="px-3 py-2 font-mono text-xs">

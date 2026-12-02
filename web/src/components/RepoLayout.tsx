@@ -1,5 +1,6 @@
 import { Link, Outlet, useLocation, useOutletContext, useParams } from 'react-router-dom'
 import {
+  Activity,
   Code2,
   GitBranch,
   GitCommitHorizontal,
@@ -49,6 +50,9 @@ export function RepoLayout() {
     },
     { to: `${base}/branches`, label: 'Branches', icon: GitBranch, on: ['branches', 'tags'].includes(section) },
     { to: `${base}/releases`, label: 'Releases', icon: Tag, on: section === 'releases' },
+    ...(canManage
+      ? [{ to: `${base}/activity`, label: 'AI activity', icon: Activity, on: section === 'activity' }]
+      : []),
     ...(canManage || perms.data?.permissions.canPush
       ? [{ to: canManage ? `${base}/settings` : `${base}/settings/task-tokens`, label: 'Settings', icon: Settings, on: section === 'settings' }]
       : []),
