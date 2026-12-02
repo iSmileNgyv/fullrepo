@@ -1,7 +1,7 @@
 //! Pack codec (§6.1).
 //!
 //! Wire form: one zstd stream whose decompressed content is
-//! `"CVP1" | count:u32be | count × (id:32 | len:u64be | data:len)`.
+//! `"FRP1" | count:u32be | count × (id:32 | len:u64be | data:len)`.
 //!
 //! Both directions stream: the encoder copies each object from a reader, the decoder hands
 //! out each object as a bounded [`Read`] that verifies its SHA-256 when it reaches the end.
@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::id::ObjectId;
 
-pub const MAGIC: &[u8; 4] = b"CVP1";
+pub const MAGIC: &[u8; 4] = b"FRP1";
 /// Per-object size limit: 2 GiB.
 pub const MAX_OBJECT_LEN: u64 = 2 * 1024 * 1024 * 1024;
 /// MIME type of a pack body.

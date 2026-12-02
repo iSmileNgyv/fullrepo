@@ -262,9 +262,8 @@ pub fn handshake_cmd(out: &mut impl Write) -> anyhow::Result<i32> {
     if let Some(r) = &h.repository {
         writeln!(
             out,
-            "  Repository  : {} [{}], default branch {}",
+            "  Repository  : {}, default branch {}",
             r.name.as_deref().or(r.repo_key.as_deref()).unwrap_or("?"),
-            r.versioning_mode.as_deref().unwrap_or("?"),
             r.default_branch.as_deref().unwrap_or("?")
         )?;
     }
@@ -275,7 +274,7 @@ pub fn handshake_cmd(out: &mut impl Write) -> anyhow::Result<i32> {
             p.can_read, p.can_pull, p.can_push, p.can_merge
         )?;
     }
-    Ok(if h.success { 0 } else { 1 })
+    Ok(0)
 }
 
 pub fn clone_cmd(out: &mut impl Write, a: &CloneArgs) -> anyhow::Result<i32> {

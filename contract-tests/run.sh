@@ -97,15 +97,12 @@ else
   fi
   [[ -z "${KEEP_DB:-}" ]] && reset_schema "$DB"
   FULLREPO_DATABASE_URL="postgres://$PG_USER@$PG_HOST:$PG_PORT/$DB" \
-  FULLREPO_SERVER_PORT="$PORT" \
-  FULLREPO_STORAGE_BASE_PATH="$TMP/blobs" \
+  FULLREPO_PORT="$PORT" \
+  FULLREPO_BLOB_PATH="$TMP/blobs" \
     "$SERVER_BIN" >"$TMP/server.log" 2>&1 &
   SERVER_PID=$!
   echo "started server pid $SERVER_PID on $FULLREPO_BASE_URL (log $TMP/server.log)"
   wait_for "$FULLREPO_BASE_URL"
-  # warm-up request
-  curl -s -o /dev/null -XPOST "$FULLREPO_BASE_URL/api/auth/register" -H 'Content-Type: application/json' \
-    -H 'X-Forwarded-For: 203.0.113.250' -d "{\"email\":\"warmup-$$@contract.test\",\"password\":\"warmup1\"}" || true
 fi
 
 cd "$HERE"

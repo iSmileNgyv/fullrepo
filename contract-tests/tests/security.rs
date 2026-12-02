@@ -7,7 +7,6 @@ fn assert_security_headers(r: &Resp) {
     let h = |n: &str| r.header(n).unwrap_or_else(|| panic!("missing header {n}; have {:?}", r.headers));
     assert_eq!(h("x-content-type-options"), "nosniff");
     assert_eq!(h("x-frame-options"), "DENY");
-    assert_eq!(h("x-xss-protection"), "1; mode=block");
     assert!(h("content-security-policy").starts_with("default-src 'self'"), "{}", h("content-security-policy"));
     assert!(h("content-security-policy").contains("frame-ancestors 'none'"));
     assert_eq!(h("referrer-policy"), "strict-origin-when-cross-origin");
@@ -32,7 +31,7 @@ fn security_headers_on_every_kind_of_response() {
     assert_security_headers(&repo.get("/commits/nothing-here").send());
     // binary bodies
     assert_security_headers(&repo.get("/content/a.txt").send());
-    assert_security_headers(&repo.v2post("/objects/download", &json!({"hashes": [sha256_hex(b"a")]})).send());
+    assert_security_headers(&repo.sync_post("/objects/download", &json!({"hashes": [sha256_hex(b"a")]})).send());
     // public endpoints
     assert_security_headers(&login("nobody@contract.test", "x"));
 }
@@ -44,7 +43,7 @@ fn json_error_bodies_are_application_json() {
         req("GET", &repo.api("/info")).send(),
         repo.get("/commits/nothing-here").send(),
         login("nobody@contract.test", "x"),
-        repo.v2post("/objects/missing", &json!({})).send(),
+        repo.sync_post("/objects/missing", &json!({})).send(),
     ] {
         assert!(r.header("content-type").unwrap_or("").starts_with("application/json"), "{:?}", r.header("content-type"));
     }
@@ -52,7 +51,7 @@ fn json_error_bodies_are_application_json() {
 
 // ------------------------------------------------------------------ rate limits (per client IP)
 //
-// An exhausted bucket is answered 429 RATE_LIMIT_EXCEEDED in the v1 error shape (exact tests below).
+// An exhausted bucket is answered 429 RATE_LIMIT_EXCEEDED in the API error shape (exact tests below).
 // The looser helper tests only pin down that the request is refused and has no effect.
 
 fn limited(ip: &str, path: &str, body: serde_json::Value) -> Resp {
@@ -63,15 +62,13 @@ fn refused(r: &Resp) -> bool {
     r.status == 429 || r.status == 401
 }
 
-fn assert_rate_limited(r: Resp, path: &str) {
+fn assert_rate_limited(r: Resp) {
     assert_eq!(r.status, 429, "{}", r.text());
     assert!(r.header("content-type").unwrap_or("").starts_with("application/json"));
     let v = r.json();
-    assert_shape(&v, &v1_error_shape());
-    assert_eq!(v["errorCode"], json!("RATE_LIMIT_EXCEEDED"));
+    assert_shape(&v, &error_shape());
+    assert_eq!(v["error"], json!("rate_limit_exceeded"));
     assert_eq!(v["message"], json!("Too many requests. Please try again later."));
-    assert_eq!(v["success"], json!(false));
-    assert_eq!(v["path"], json!(path));
 }
 
 #[test]
@@ -152,32 +149,32 @@ fn client_ip_is_the_first_x_forwarded_for_entry_then_x_real_ip() {
 }
 
 #[test]
-fn login_limit_answers_429_with_the_v1_error_shape() {
+fn login_limit_answers_429_with_the_api_error_shape() {
     let ip = fake_ip();
     let body = json!({"email": "nobody@contract.test", "password": "x"});
     for _ in 0..5 {
         assert_eq!(limited(&ip, "/api/auth/login", body.clone()).status, 401);
     }
-    assert_rate_limited(limited(&ip, "/api/auth/login", body), "/api/auth/login");
+    assert_rate_limited(limited(&ip, "/api/auth/login", body));
 }
 
 #[test]
-fn register_limit_answers_429_with_the_v1_error_shape() {
+fn register_limit_answers_429_with_the_api_error_shape() {
     let ip = fake_ip();
     for _ in 0..3 {
         limited(&ip, "/api/auth/register", json!({"email": format!("rl-{}@contract.test", uniq()), "password": "abcdef"})).expect(200);
     }
     let body = json!({"email": format!("rl-{}@contract.test", uniq()), "password": "abcdef"});
-    assert_rate_limited(limited(&ip, "/api/auth/register", body), "/api/auth/register");
+    assert_rate_limited(limited(&ip, "/api/auth/register", body));
 }
 
 #[test]
-fn refresh_limit_answers_429_with_the_v1_error_shape() {
+fn refresh_limit_answers_429_with_the_api_error_shape() {
     let ip = fake_ip();
     for i in 0..10 {
         assert_eq!(limited(&ip, "/api/auth/refresh", json!({"refreshToken": format!("nope-{i}")})).status, 401);
     }
-    assert_rate_limited(limited(&ip, "/api/auth/refresh", json!({"refreshToken": "nope"})), "/api/auth/refresh");
+    assert_rate_limited(limited(&ip, "/api/auth/refresh", json!({"refreshToken": "nope"})));
 }
 
 #[test]
@@ -225,33 +222,17 @@ fn cors_headers_on_actual_requests_from_an_allowed_origin() {
     assert_eq!(r.header("access-control-expose-headers"), Some("Authorization, Content-Type, X-Total-Count"));
 }
 
-// ------------------------------------------------------------------ request sanitisation
+// ------------------------------------------------------------------ query strings
 
 #[test]
-fn obviously_malicious_query_strings_are_refused() {
-    let repo = new_repo();
-    push1(&repo, "main", None, "c", &[("a.txt", b"a")]);
-    for (name, value) in [
-        ("path", "a' or 1=1 --"),
-        ("path", "x; drop table users"),
-        ("branch", "<script>alert(1)</script>"),
-        ("path", "../../etc/passwd"),
-        ("branch", "$(whoami)"),
-        ("path", "a|b"),
-        ("branch", "javascript:alert(1)"),
-    ] {
-        let r = repo.get("/history").query(name, value).send();
-        assert!(r.status == 401 || r.status == 403, "{name}={value:?} -> {} {}", r.status, r.text());
-        let v = r.json();
-        assert_eq!(v["success"], json!(false), "{name}={value:?}");
-    }
-}
-
-#[test]
-fn ordinary_query_strings_pass_the_filter() {
+fn query_strings_with_special_characters_are_accepted() {
     let repo = new_repo();
     push1(&repo, "main", None, "c", &[("a.txt", b"a"), ("dir/my file.txt", b"b")]);
-    repo.get("/history").query("path", "dir/my file.txt").send().expect(200);
+    repo.get(&format!("/history/{}", "dir/my file.txt")).send().expect(200);
     repo.get("/commits").query("branch", "main").query("limit", "5").send().expect(200);
     repo.get("/tree").query("ref", "main").query("path", "dir").send().expect(200);
+    // values that look like SQL or shell syntax are ordinary data
+    repo.post("/branches", &json!({"branchName": "fix--typo"})).send().expect(201);
+    repo.get("/commits").query("branch", "fix--typo").send().expect(200);
+    repo.get("/tree").query("path", "a' or 1=1 --").send().expect(200);
 }

@@ -13,9 +13,9 @@ fn token_response_shape() -> T {
         ("tokenName", T::Str),
         ("rawToken", T::Str),
         ("tokenPrefix", T::Str),
-        ("expiresAt", T::OptLocalDt),
-        ("createdAt", T::LocalDt),
-        ("lastUsedAt", T::OptLocalDt),
+        ("expiresAt", T::OptDt),
+        ("createdAt", T::Dt),
+        ("lastUsedAt", T::OptDt),
         ("revoked", T::Bool),
     ])
 }
@@ -25,9 +25,9 @@ fn token_summary_shape() -> T {
         ("id", T::Int),
         ("tokenName", T::Str),
         ("tokenPrefix", T::Str),
-        ("expiresAt", T::OptLocalDt),
-        ("createdAt", T::LocalDt),
-        ("lastUsedAt", T::OptLocalDt),
+        ("expiresAt", T::OptDt),
+        ("createdAt", T::Dt),
+        ("lastUsedAt", T::OptDt),
         ("revoked", T::Bool),
     ])
 }
@@ -87,22 +87,21 @@ fn register_without_display_name_is_allowed() {
 fn register_duplicate_email_is_rejected_as_invalid_credentials() {
     let u = new_user();
     let r = register_with(&u.email, "another-pass", None);
-    let v = expect_v1_error(r, 401, "INVALID_CREDENTIALS");
+    let v = expect_error(r, 401, "invalid_credentials");
     assert_eq!(v["message"], json!("Invalid email or password"));
 }
 
 #[test]
-fn emails_are_case_sensitive() {
+fn emails_are_case_insensitive() {
     let u = new_user();
     let upper = u.email.to_uppercase();
-    let other = register_with(&upper, "abcdef", None).ok();
-    assert_ne!(other["userUid"], json!(u.uid), "an upper-case spelling is a different account");
-    assert_eq!(other["email"], json!(upper));
-    login(&upper, "abcdef").expect(200);
+    expect_error(register_with(&upper, "another-pass", None), 401, "invalid_credentials");
+    let v = login(&upper, "Secret-pass-1").ok();
+    assert_eq!(v["userUid"], json!(u.uid), "{v}");
 }
 
 #[test]
-fn register_validation_errors_are_400_validation_error() {
+fn register_validation_errors_are_400() {
     for (label, body) in [
         ("bad email", json!({"email": "not-an-email", "password": "abcdef"})),
         ("short password", json!({"email": format!("v-{}@x.io", uniq()), "password": "abc"})),
@@ -112,15 +111,15 @@ fn register_validation_errors_are_400_validation_error() {
         ("long display name", json!({"email": format!("v-{}@x.io", uniq()), "password": "abcdef", "displayName": "n".repeat(256)})),
     ] {
         let r = req("POST", "/api/auth/register").fresh_ip().json(&body).send();
-        let v = expect_v1_error(r, 400, "VALIDATION_ERROR");
-        assert!(v["message"].as_str().unwrap().starts_with("Validation failed: "), "{label}: {v}");
+        let v = expect_error(r, 400, "invalid_request");
+        assert!(!v["message"].as_str().unwrap().is_empty(), "{label}: {v}");
     }
 }
 
 #[test]
 fn register_validation_message_names_the_field() {
     let r = req("POST", "/api/auth/register").fresh_ip().json(&json!({"email": "x@y.io", "password": "abc"})).send();
-    let v = expect_v1_error(r, 400, "VALIDATION_ERROR");
+    let v = expect_error(r, 400, "invalid_request");
     assert!(v["message"].as_str().unwrap().contains("password: Password must be between 6 and 255 characters"));
 }
 
@@ -141,7 +140,7 @@ fn login_returns_fresh_tokens_for_the_same_user() {
 fn login_bad_credentials_are_401_with_a_generic_message() {
     let u = new_user();
     for r in [login(&u.email, "wrong-password"), login(&format!("ghost-{}@x.io", uniq()), "whatever")] {
-        let v = expect_v1_error(r, 401, "INVALID_CREDENTIALS");
+        let v = expect_error(r, 401, "invalid_credentials");
         assert_eq!(v["message"], json!("Invalid email or password"), "no hint which half was wrong");
     }
 }
@@ -149,9 +148,9 @@ fn login_bad_credentials_are_401_with_a_generic_message() {
 #[test]
 fn login_validation_errors() {
     let r = req("POST", "/api/auth/login").fresh_ip().json(&json!({"email": "nope", "password": "x"})).send();
-    expect_v1_error(r, 400, "VALIDATION_ERROR");
+    expect_error(r, 400, "invalid_request");
     let r = req("POST", "/api/auth/login").fresh_ip().json(&json!({"email": "a@b.io", "password": ""})).send();
-    expect_v1_error(r, 400, "VALIDATION_ERROR");
+    expect_error(r, 400, "invalid_request");
 }
 
 // ------------------------------------------------------------------ refresh
@@ -168,7 +167,7 @@ fn refresh_rotates_the_refresh_token() {
 
     // the old token is single-use
     let again = req("POST", "/api/auth/refresh").fresh_ip().json(&json!({"refreshToken": u.refresh})).send();
-    expect_v1_error(again, 401, "INVALID_CREDENTIALS");
+    expect_error(again, 401, "invalid_credentials");
     // the new one works
     req("POST", "/api/auth/refresh").fresh_ip().json(&json!({"refreshToken": v["refreshToken"]})).send().expect(200);
 }
@@ -176,7 +175,7 @@ fn refresh_rotates_the_refresh_token() {
 #[test]
 fn refresh_with_unknown_token_is_401() {
     let r = req("POST", "/api/auth/refresh").fresh_ip().json(&json!({"refreshToken": "definitely-not-a-token"})).send();
-    expect_v1_error(r, 401, "INVALID_CREDENTIALS");
+    expect_error(r, 401, "invalid_credentials");
 }
 
 #[test]
@@ -189,7 +188,7 @@ fn auth_endpoints_need_no_credentials_but_everything_else_does() {
         ("GET", "/api/repositories"),
         ("POST", "/api/repositories"),
         ("GET", "/api/repositories/anything/info"),
-        ("GET", "/api/v2/repositories/anything/refs"),
+        ("GET", "/api/repositories/anything/sync/refs"),
         ("GET", "/api/repositories/anything/releases"),
     ] {
         assert_unauthorized(req(m, p).send());
@@ -231,8 +230,7 @@ fn garbage_and_tampered_bearer_tokens_are_401() {
         let r = req("GET", "/api/auth/self").bearer(bad).send();
         assert_eq!(r.status, 401, "bearer {bad:?}");
         let v = r.json();
-        assert_shape(&v, &v1_error_shape());
-        assert_eq!(v["success"], json!(false));
+        assert_shape(&v, &error_shape());
     }
 }
 
@@ -271,7 +269,7 @@ fn bad_basic_credentials_are_401() {
     assert_eq!(req("GET", "/api/auth/self").basic(&other.email, &pat.raw).send().status, 401, "PAT of another user");
     let r = req("GET", "/api/auth/self").basic(&u.email, "fr_nope").send();
     let v = r.json();
-    assert_shape(&v, &v1_error_shape());
+    assert_shape(&v, &error_shape());
 }
 
 // ------------------------------------------------------------------ personal access tokens
@@ -296,16 +294,16 @@ fn create_token_with_expiry_sets_expires_at() {
     let u = new_user();
     let v = req("POST", "/api/auth/tokens").auth(&u.jwt()).json(&json!({"tokenName": "short-lived", "expiresInDays": 5})).send().ok();
     assert_shape(&v, &token_response_shape());
-    assert!(v["expiresAt"].as_str().is_some_and(is_local_dt), "{v}");
+    assert!(v["expiresAt"].as_str().is_some_and(is_api_dt), "{v}");
 }
 
 #[test]
 fn create_token_requires_a_name() {
     let u = new_user();
     let r = req("POST", "/api/auth/tokens").auth(&u.jwt()).json(&json!({})).send();
-    expect_v1_error(r, 400, "INVALID_ARGUMENT");
+    expect_error(r, 400, "invalid_request");
     let r = req("POST", "/api/auth/tokens").auth(&u.jwt()).json(&json!({"tokenName": "   "})).send();
-    expect_v1_error(r, 400, "INVALID_ARGUMENT");
+    expect_error(r, 400, "invalid_request");
 }
 
 #[test]
@@ -331,7 +329,7 @@ fn pat_authenticates_and_updates_last_used() {
     assert!(before[0]["lastUsedAt"].is_null());
     req("GET", "/api/auth/self").auth(&basic(&u, &pat)).send().expect(200);
     let after = req("GET", "/api/auth/tokens").auth(&u.jwt()).send().ok();
-    assert!(after[0]["lastUsedAt"].as_str().is_some_and(is_local_dt), "{after}");
+    assert!(after[0]["lastUsedAt"].as_str().is_some_and(is_api_dt), "{after}");
 }
 
 #[test]
@@ -353,10 +351,10 @@ fn cannot_revoke_someone_elses_token_or_an_unknown_one() {
     let b = new_user();
     let pat = new_pat(&a, "cli");
     let r = req("DELETE", &format!("/api/auth/tokens/{}", pat.id)).auth(&b.jwt()).send();
-    let v = expect_v1_error(r, 400, "INVALID_ARGUMENT");
+    let v = expect_error(r, 400, "invalid_request");
     assert_eq!(v["message"], json!("Token not found"));
     let r = req("DELETE", "/api/auth/tokens/987654321").auth(&b.jwt()).send();
-    expect_v1_error(r, 400, "INVALID_ARGUMENT");
+    expect_error(r, 400, "invalid_request");
     // still works for its owner
     req("GET", "/api/auth/self").auth(&basic(&a, &pat)).send().expect(200);
 }
@@ -403,7 +401,7 @@ fn token_permission_body_must_be_complete() {
         .auth(&repo.owner.jwt())
         .json(&json!({"canRead": true}))
         .send();
-    let v = expect_v1_error(r, 400, "VALIDATION_ERROR");
+    let v = expect_error(r, 400, "invalid_request");
     assert!(v["message"].as_str().unwrap().contains("must not be null"), "{v}");
 }
 
@@ -416,7 +414,7 @@ fn token_permissions_cannot_exceed_the_users_own() {
         .auth(&reader.jwt())
         .json(&perms_with(false, &[("canRead", true), ("canPush", true)]))
         .send();
-    let v = expect_v1_error(r, 400, "INVALID_ARGUMENT");
+    let v = expect_error(r, 400, "invalid_request");
     assert!(v["message"].as_str().unwrap().contains("canPush"), "{v}");
     // a subset is fine
     req("PUT", &format!("/api/auth/tokens/{}/permissions/{}", pat.id, repo.key))
@@ -431,14 +429,14 @@ fn token_permissions_of_foreign_token_or_unknown_repo() {
     let repo = new_repo();
     let other = new_user();
     let r = req("GET", &format!("/api/auth/tokens/{}/permissions", repo.pat.id)).auth(&other.jwt()).send();
-    expect_v1_error(r, 400, "INVALID_ARGUMENT");
+    expect_error(r, 400, "invalid_request");
     let r = req("PUT", &format!("/api/auth/tokens/{}/permissions/{}", repo.pat.id, repo.key)).auth(&other.jwt()).json(&perms(false)).send();
-    expect_v1_error(r, 400, "INVALID_ARGUMENT");
+    expect_error(r, 400, "invalid_request");
     let r = req("PUT", &format!("/api/auth/tokens/{}/permissions/does-not-exist-{}", repo.pat.id, uniq()))
         .auth(&repo.owner.jwt())
         .json(&perms(false))
         .send();
-    expect_v1_error(r, 404, "REPOSITORY_NOT_FOUND");
+    expect_error(r, 404, "repository_not_found");
 }
 
 #[test]
@@ -449,8 +447,8 @@ fn pat_of_a_non_owner_needs_explicit_token_permissions() {
     let pat = new_pat(&guest, "cli");
     let auth = basic(&guest, &pat);
 
-    // v1: 401 TOKEN_PERMISSION_REQUIRED (the same user with a JWT would be allowed)
-    expect_v1_error(req("GET", &repo.api("/info")).auth(&auth).send(), 401, "TOKEN_PERMISSION_REQUIRED");
+    // 403 for a token without permission (the same user with a JWT would be allowed)
+    expect_error(req("GET", &repo.api("/info")).auth(&auth).send(), 403, "permission_denied");
     req("GET", &repo.api("/info")).auth(&guest.jwt()).send().expect(200);
 
     // grant the token read-only
@@ -461,14 +459,14 @@ fn pat_of_a_non_owner_needs_explicit_token_permissions() {
         .expect(200);
     req("GET", &repo.api("/info")).auth(&auth).send().expect(200);
     // token scope wins over the user's own full permissions
-    expect_v1_error(req("POST", &repo.api("/branches")).auth(&auth).json(&json!({"branchName": "x"})).send(), 403, "PERMISSION_DENIED");
+    expect_error(req("POST", &repo.api("/branches")).auth(&auth).json(&json!({"branchName": "x"})).send(), 403, "permission_denied");
     let eff = req("GET", &repo.api("/permissions/effective")).auth(&auth).send().ok();
     assert_eq!(eff["source"], json!("TOKEN_OVERRIDE"));
     assert_eq!(eff["tokenId"], json!(pat.id));
 
     // removing the override falls back to "token permissions required" for non-owners
     req("DELETE", &format!("/api/auth/tokens/{}/permissions/{}", pat.id, repo.key)).auth(&guest.jwt()).send().expect(204);
-    expect_v1_error(req("GET", &repo.api("/info")).auth(&auth).send(), 401, "TOKEN_PERMISSION_REQUIRED");
+    expect_error(req("GET", &repo.api("/info")).auth(&auth).send(), 403, "permission_denied");
 }
 
 #[test]

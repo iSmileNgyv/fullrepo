@@ -10,10 +10,6 @@ use serde_json::{json, Value};
 
 pub type Result<T> = std::result::Result<T, ApiError>;
 
-tokio::task_local! {
-    pub static REQUEST_PATH: String;
-}
-
 #[derive(Debug)]
 pub struct ApiError {
     status: StatusCode,
@@ -33,7 +29,7 @@ impl ApiError {
     }
 
     pub fn bad(message: impl Into<String>) -> Self {
-        Self::new(400, "INVALID_ARGUMENT", message)
+        Self::new(400, "invalid_request", message)
     }
 
     pub fn missing_query(name: &str) -> Self {
@@ -43,32 +39,28 @@ impl ApiError {
     }
 
     pub fn validation(field: &str, message: &str) -> Self {
-        Self::new(
-            400,
-            "VALIDATION_ERROR",
-            format!("Validation failed: {field}: {message}"),
-        )
+        Self::new(400, "invalid_request", format!("{field}: {message}"))
     }
 
     pub fn forbidden(message: impl Into<String>) -> Self {
-        Self::new(403, "PERMISSION_DENIED", message)
+        Self::new(403, "permission_denied", message)
     }
 
     pub fn repository(key: &str) -> Self {
         Self::new(
             404,
-            "REPOSITORY_NOT_FOUND",
+            "repository_not_found",
             format!("Repository not found: {key}"),
         )
     }
 
     pub fn internal(error: impl std::fmt::Display) -> Self {
         tracing::error!(%error, "request failed");
-        Self::new(500, "INTERNAL_ERROR", "Internal server error")
+        Self::new(500, "internal_error", "Internal server error")
     }
 
     pub fn into_pr_error(self) -> Self {
-        if self.code == "BRANCH_OPERATION_FAILED" {
+        if self.code == "branch_operation_failed" {
             return Self::bad(self.message);
         }
         self
@@ -102,32 +94,11 @@ impl From<std::io::Error> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let path = REQUEST_PATH.try_with(Clone::clone).unwrap_or_default();
-        let v2 = path.starts_with("/api/v2/");
-        let (status, code) = if v2 && self.code == "TOKEN_PERMISSION_REQUIRED" {
-            (StatusCode::FORBIDDEN, "permission_denied")
-        } else {
-            (self.status, self.code)
-        };
-        let payload = if path.starts_with("/api/v2/")
-            && !matches!(self.code, "UNAUTHORIZED" | "SECURITY_VIOLATION")
-        {
-            let mut payload = json!({"error": code.to_ascii_lowercase(), "message": self.message});
-            if let (Some(dest), Some(Value::Object(extra))) = (payload.as_object_mut(), self.extra)
-            {
-                dest.extend(extra);
-            }
-            payload
-        } else {
-            let mut payload = json!({"success":false,"errorCode":self.code,"message":self.message,
-                "path":path,"timestamp":chrono::Utc::now()});
-            if let (Some(dest), Some(Value::Object(extra))) = (payload.as_object_mut(), self.extra)
-            {
-                dest.extend(extra);
-            }
-            payload
-        };
-        (status, Json(payload)).into_response()
+        let mut payload = json!({"error": self.code, "message": self.message});
+        if let (Some(dest), Some(Value::Object(extra))) = (payload.as_object_mut(), self.extra) {
+            dest.extend(extra);
+        }
+        (self.status, Json(payload)).into_response()
     }
 }
 
@@ -143,16 +114,10 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for Input<T> {
             .await
             .map(|Json(value)| Self(value))
             .map_err(|error: JsonRejection| {
-                if REQUEST_PATH
-                    .try_with(|path| path.starts_with("/api/v2/"))
-                    .unwrap_or(false)
-                {
-                    ApiError::new(400, "invalid_request", "Invalid request body")
-                } else if matches!(error, JsonRejection::MissingJsonContentType(_)) && !missing_body
-                {
-                    ApiError::new(415, "UNSUPPORTED_MEDIA_TYPE", error.body_text())
+                if matches!(error, JsonRejection::MissingJsonContentType(_)) && !missing_body {
+                    ApiError::new(415, "unsupported_media_type", error.body_text())
                 } else if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                    ApiError::new(413, "PAYLOAD_TOO_LARGE", error.body_text())
+                    ApiError::new(413, "payload_too_large", error.body_text())
                 } else {
                     ApiError::bad(error.body_text())
                 }

@@ -65,8 +65,7 @@ pub async fn mark_orphans(state: &AppState, repo: i64, cutoff: NaiveDateTime) ->
     }
     {
         let mut rows = sqlx::query_scalar::<_, String>(
-            "SELECT convert_from(lo_get(files_json),'UTF8')
-            FROM fullrepo_commits WHERE repository_id=$1",
+            "SELECT files::text FROM fullrepo_commits WHERE repository_id=$1",
         )
         .bind(repo)
         .fetch(&mut *tx);

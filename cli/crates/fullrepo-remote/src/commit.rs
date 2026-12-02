@@ -1,7 +1,7 @@
 //! Commit JSON as exchanged with the server (§2.3).
 //!
 //! The commit type is `fullrepo_core::Commit` (lenient reader: unknown fields ignored,
-//! `parentCommitId`/`mergeParentCommitId` aliases, `null` message/files read as empty).
+//! `null` message/files read as empty).
 //! Commits received from a server additionally go through [`validate_commit`] before they
 //! can reach the local repository.
 
@@ -42,7 +42,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_v2_shape_and_ignores_unknown() {
+    fn parses_shape_and_ignores_unknown() {
         let j = format!(
             r#"{{"id":"{}","parent":null,"mergeParent":"{}","message":"m","timestamp":"2026-11-22T10:15:30.123Z",
                 "authorUid":"u1","branch":"main","files":{{"a/b":"{}"}},"extra":{{"x":1}}}}"#,
@@ -62,10 +62,10 @@ mod tests {
     }
 
     #[test]
-    fn parses_v1_and_v2_field_names() {
+    fn parses_nulls_as_empty() {
         let j = format!(
-            r#"{{"id":"123e4567-e89b-12d3-a456-426614174000","parent":"{p}","parentCommitId":"{p}",
-                "mergeParent":null,"mergeParentCommitId":"{m}","message":null,"timestamp":"t","files":null}}"#,
+            r#"{{"id":"123e4567-e89b-12d3-a456-426614174000","parent":"{p}",
+                "mergeParent":"{m}","message":null,"timestamp":"t","files":null}}"#,
             p = h("p"),
             m = h("m")
         );

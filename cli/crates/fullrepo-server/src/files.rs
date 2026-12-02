@@ -2,12 +2,12 @@ use crate::{
     api_date,
     auth::User,
     branches,
+    browse::{load_commit, path_name, valid_ref},
     commits::Snapshot,
     error::{ApiError, Params, Result},
     merge,
     repositories::{authorized, check_key, Access, Repository},
     storage::{self, storage_path},
-    v1::{branch_name, load_commit, path_name, valid_ref},
     AppState,
 };
 use axum::{
@@ -29,34 +29,8 @@ use std::collections::HashSet;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/repositories/{key}/history/{*path}", get(history_path))
-        .route("/api/repositories/{key}/history", get(history_query))
-        .route("/api/repositories/{key}/history/", get(history_query))
-        .route(
-            "/api/repositories/{key}/files/{path}/history",
-            get(history_path),
-        )
         .route("/api/repositories/{key}/blame/{*path}", get(blame_path))
-        .route("/api/repositories/{key}/blame", get(blame_query))
-        .route("/api/repositories/{key}/blame/", get(blame_query))
-        .route(
-            "/api/repositories/{key}/files/{path}/blame",
-            get(blame_path),
-        )
         .route("/api/repositories/{key}/content/{*path}", get(content))
-        .route(
-            "/api/repositories/{key}/content/",
-            get(|| async { missing_path() }),
-        )
-}
-
-pub async fn ref_exists(pool: &PgPool, repo: i64, name: &str) -> Result<bool> {
-    if valid_ref(name).is_err() {
-        return Ok(false);
-    }
-    let exists = commit_exists(pool, repo, name).await?;
-    Ok(exists
-        || branches::read(pool, repo, name).await?.is_some()
-        || crate::tags::resolve(pool, repo, name).await?.is_some())
 }
 
 async fn commit_exists(pool: &PgPool, repo: i64, name: &str) -> Result<bool> {
@@ -89,13 +63,13 @@ pub async fn resolve(pool: &PgPool, repo: i64, name: &str) -> Result<String> {
 }
 
 fn missing_ref(name: &str) -> ApiError {
-    ApiError::new(404, "REF_NOT_FOUND", format!("Reference not found: {name}"))
+    ApiError::new(404, "ref_not_found", format!("Reference not found: {name}"))
 }
 
 fn missing_file(path: &str, reference: &str) -> ApiError {
     ApiError::new(
         404,
-        "FILE_NOT_FOUND",
+        "file_not_found",
         format!("File not found: {path} (at {reference})"),
     )
 }
@@ -105,8 +79,8 @@ pub async fn read_blob(state: &AppState, repo: i64, hash: &str) -> Result<Vec<u8
     let object = objects.remove(hash).ok_or_else(|| {
         ApiError::new(
             500,
-            "RUNTIME_ERROR",
-            format!("An error occurred: Blob missing from storage: {hash}"),
+            "storage_error",
+            format!("Blob missing from storage: {hash}"),
         )
     })?;
     let path = storage_path(
@@ -146,9 +120,6 @@ async fn open(
 
 #[derive(Default, Deserialize)]
 struct Options {
-    path: Option<String>,
-    branch: Option<String>,
-    commit: Option<String>,
     #[serde(rename = "ref")]
     reference: Option<String>,
     limit: Option<i32>,
@@ -183,21 +154,7 @@ async fn blame_path(
     Path((key, path)): Path<(String, String)>,
     Params(query): Params<Options>,
 ) -> Result<Json<Value>> {
-    blame(&state, &user, &key, &path, query.commit.as_deref()).await
-}
-
-async fn blame_query(
-    State(state): State<AppState>,
-    Extension(user): Extension<User>,
-    Path(key): Path<String>,
-    Params(query): Params<Options>,
-) -> Result<Json<Value>> {
-    let path = query.path.as_deref().ok_or_else(missing_path)?;
-    blame(&state, &user, &key, path, query.commit.as_deref()).await
-}
-
-fn missing_path() -> ApiError {
-    ApiError::missing_query("path")
+    blame(&state, &user, &key, &path, query.reference.as_deref()).await
 }
 
 async fn blame(
@@ -209,7 +166,7 @@ async fn blame(
 ) -> Result<Json<Value>> {
     check_key(key)?;
     let repo = authorized(&state.pool, user, key, Access::Read).await?;
-    let (commit, _, bytes) = open(
+    let (commit, hash, bytes) = open(
         state,
         &repo,
         path,
@@ -218,26 +175,127 @@ async fn blame(
     )
     .await?;
     let binary = is_binary(&bytes);
-    let lines: Vec<_> = if binary {
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let lines: Vec<&str> = if binary {
         Vec::new()
     } else {
-        let raw = commit.message.as_deref().unwrap_or_default();
-        let message = if raw.encode_utf16().count() > 50 {
-            let partial: Vec<_> = raw.encode_utf16().take(47).collect();
-            format!("{}...", String::from_utf16_lossy(&partial))
-        } else {
-            raw.to_owned()
-        };
-        String::from_utf8_lossy(&bytes).lines().enumerate().map(|(index,line)| {
-            json!({"lineNumber":index+1,"commitId":commit.id,"commitMessage":message,"author":"Unknown",
-                "timestamp":commit.timestamp,"content":line,"age":0})
-        }).collect()
+        text.lines().collect()
     };
-    let unique = usize::from(!lines.is_empty());
+    let (owners, commits) =
+        attribute_lines(state, repo.id, path, &commit, &hash, &text, lines.len()).await?;
+    let entries: Vec<_> = lines
+        .iter()
+        .zip(&owners)
+        .enumerate()
+        .map(|(index, (line, owner))| {
+            let origin = &commits[*owner];
+            json!({"lineNumber":index+1,"commitId":origin.id,"commitMessage":short_message(origin),
+                "authorUid":origin.author_uid,"timestamp":origin.timestamp,"content":line})
+        })
+        .collect();
+    let unique_commits: HashSet<usize> = owners.iter().copied().collect();
+    let unique_authors: HashSet<Option<&str>> = unique_commits
+        .iter()
+        .map(|owner| commits[*owner].author_uid.as_deref())
+        .collect();
     Ok(Json(
-        json!({"filePath":path,"repoKey":key,"commitId":commit.id,"branch":commit.branch,"totalLines":lines.len(),
-        "lines":lines,"binary":binary,"uniqueCommits":unique,"uniqueAuthors":unique}),
+        json!({"filePath":path,"repoKey":key,"commitId":commit.id,"branch":commit.branch,"totalLines":entries.len(),
+        "lines":entries,"binary":binary,"uniqueCommits":unique_commits.len(),"uniqueAuthors":unique_authors.len()}),
     ))
+}
+
+fn short_message(commit: &Snapshot) -> String {
+    let raw = commit.message.as_deref().unwrap_or_default();
+    if raw.chars().count() > 50 {
+        format!("{}...", raw.chars().take(47).collect::<String>())
+    } else {
+        raw.to_owned()
+    }
+}
+
+/// For every line of `path` at `start`, the commit that last changed it. Walks the
+/// first-parent history and follows unchanged lines through a line diff. Returns, per line,
+/// an index into the returned commit list.
+async fn attribute_lines(
+    state: &AppState,
+    repo: i64,
+    path: &str,
+    start: &Snapshot,
+    hash: &str,
+    text: &str,
+    count: usize,
+) -> Result<(Vec<usize>, Vec<Snapshot>)> {
+    let mut owners = vec![0; count];
+    let mut commits: Vec<Snapshot> = Vec::new();
+    // (line position in the current version, line index in the requested version)
+    let mut pending: Vec<(usize, usize)> = (0..count).map(|line| (line, line)).collect();
+    let mut current = start.clone();
+    let mut current_hash = hash.to_owned();
+    let mut current_text = text.to_owned();
+    let mut visited = HashSet::new();
+    while !pending.is_empty() && visited.insert(current.id.clone()) {
+        let parent = match current.parent.as_deref() {
+            Some(id) => load_commit(&state.pool, repo, id).await?,
+            None => None,
+        };
+        let parent_hash = parent
+            .as_ref()
+            .and_then(|commit| commit.files.get(path).cloned().flatten());
+        let (Some(parent), Some(parent_hash)) = (parent, parent_hash) else {
+            break;
+        };
+        if parent_hash == current_hash {
+            current = parent;
+            continue;
+        }
+        let parent_bytes = read_blob(state, repo, &parent_hash).await?;
+        if is_binary(&parent_bytes) {
+            break;
+        }
+        let parent_text = String::from_utf8_lossy(&parent_bytes).into_owned();
+        let old: Vec<&str> = parent_text.lines().collect();
+        let new: Vec<&str> = current_text.lines().collect();
+        let mut previous = vec![None; new.len()];
+        let (mut o, mut n) = (0, 0);
+        for change in line_changes(&old, &new) {
+            match change {
+                LineChange::Equal => {
+                    previous[n] = Some(o);
+                    o += 1;
+                    n += 1;
+                }
+                LineChange::Insert => n += 1,
+                LineChange::Delete => o += 1,
+            }
+        }
+        let mut carried = Vec::new();
+        let owner = commits.len();
+        let mut used = false;
+        for (position, line) in pending {
+            match previous.get(position).copied().flatten() {
+                Some(old_position) => carried.push((old_position, line)),
+                None => {
+                    owners[line] = owner;
+                    used = true;
+                }
+            }
+        }
+        if used {
+            commits.push(current);
+        }
+        pending = carried;
+        current = parent;
+        current_hash = parent_hash;
+        current_text = parent_text;
+    }
+    if !pending.is_empty() {
+        let owner = commits.len();
+        for (_, line) in pending {
+            owners[line] = owner;
+        }
+        commits.push(current);
+    }
+    Ok((owners, commits))
 }
 
 async fn history_path(
@@ -246,16 +304,6 @@ async fn history_path(
     Path((key, path)): Path<(String, String)>,
     Params(query): Params<Options>,
 ) -> Result<Json<Value>> {
-    history(&state, &user, &key, &path, query).await
-}
-
-async fn history_query(
-    State(state): State<AppState>,
-    Extension(user): Extension<User>,
-    Path(key): Path<String>,
-    Params(mut query): Params<Options>,
-) -> Result<Json<Value>> {
-    let path = query.path.take().ok_or_else(missing_path)?;
     history(&state, &user, &key, &path, query).await
 }
 
@@ -269,13 +317,8 @@ async fn history(
     check_key(key)?;
     let repo = authorized(&state.pool, user, key, Access::Read).await?;
     path_name(path)?;
-    let branch = query.branch.as_deref().unwrap_or(&repo.default_branch);
-    branch_name(branch)?;
-    let head = branches::read(&state.pool, repo.id, branch)
-        .await?
-        .ok_or_else(|| branches::missing(branch))?
-        .head_commit_id
-        .ok_or_else(|| merge::operation(format!("Branch has no commits: {branch}")))?;
+    let reference = query.reference.as_deref().unwrap_or(&repo.default_branch);
+    let head = resolve(&state.pool, repo.id, reference).await?;
     let mut current = load_commit(&state.pool, repo.id, &head)
         .await?
         .ok_or_else(|| merge::operation("HEAD commit not found"))?;
@@ -305,7 +348,7 @@ async fn history(
                 (None, Some(_)) => ("ADDED", None),
                 _ => ("DELETED", None),
             };
-            entries.push(json!({"commitId":current.id,"message":current.message,"author":"Unknown","timestamp":current.timestamp,
+            entries.push(json!({"commitId":current.id,"message":current.message,"authorUid":current.author_uid,"timestamp":current.timestamp,
                 "branch":current.branch,"changeType":kind,"oldPath":path,"newPath":path,"blobHash":new,
                 "linesAdded":changes.map(|change| change.0),"linesDeleted":changes.map(|change| change.1),"createdAt":current.created_at.map(api_date::format)}));
         }
@@ -313,7 +356,7 @@ async fn history(
         current = parent;
     }
     if !found {
-        return Err(missing_file(path, branch));
+        return Err(missing_file(path, reference));
     }
     Ok(Json(
         json!({"filePath":path,"repoKey":key,"totalCommits":entries.len(),"commits":entries,"exists":exists,"currentBlobHash":blob}),

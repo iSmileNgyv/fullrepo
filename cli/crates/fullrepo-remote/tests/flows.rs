@@ -506,14 +506,17 @@ fn http_errors_are_typed() {
     srv.with(|s| {
         s.fixed.insert(
             "/refs".into(),
-            (403, r#"{"errorCode":"FORBIDDEN","message":"no"}"#.into()),
+            (
+                403,
+                r#"{"error":"permission_denied","message":"no"}"#.into(),
+            ),
         );
     });
     assert!(matches!(c.refs(), Err(RemoteError::Forbidden { .. })));
     srv.with(|s| {
         s.fixed.insert(
             "/refs".into(),
-            (404, r#"{"errorCode":"REPOSITORY_NOT_FOUND"}"#.into()),
+            (404, r#"{"error":"repository_not_found"}"#.into()),
         );
     });
     assert!(matches!(c.refs(), Err(RemoteError::NotFound { .. })));
@@ -538,7 +541,7 @@ fn basic_auth_is_sent() {
     let c = srv.client_with_auth(Some(auth));
     c.refs().unwrap();
     let hs = c.handshake().unwrap();
-    assert!(hs.success);
+    assert!(hs.user.is_some());
     assert!(hs.permissions.unwrap().can_push);
 }
 

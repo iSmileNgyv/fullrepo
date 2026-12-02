@@ -17,23 +17,19 @@ fn missing_required_query_parameter_is_400() {
     push1(&repo, "main", None, "c", &[("a.txt", b"a")]);
     assert_eq!(repo.get("/branches/merge/analyze").send().status, 400);
     assert_eq!(repo.get("/compare").send().status, 400);
-    assert_eq!(repo.get("/history").send().status, 400);
-    assert_eq!(repo.get("/blame").send().status, 400);
 }
 
 #[test]
-fn malformed_json_is_400_in_v1() {
+fn malformed_json_is_400() {
     let repo = new_repo();
     let r = req("POST", "/api/auth/register").fresh_ip().raw(b"{nope".to_vec(), "application/json").send();
     assert_eq!(r.status, 400, "{}", r.text());
-    let r = req("POST", &repo.api("/push")).auth(&repo.auth()).raw(b"{nope".to_vec(), "application/json").send();
+    let r = req("POST", &repo.api("/branches")).auth(&repo.auth()).raw(b"{nope".to_vec(), "application/json").send();
     assert_eq!(r.status, 400);
-    let r = req("POST", &repo.api("/push")).auth(&repo.auth()).send();
+    let r = req("POST", &repo.api("/branches")).auth(&repo.auth()).send();
     assert_eq!(r.status, 400);
     let r = req("POST", "/api/auth/refresh").fresh_ip().json(&json!({})).send();
     assert_eq!(r.status, 400, "refresh without a token");
-    let r = repo.post("/objects/batch", &json!({})).send();
-    assert_eq!(r.status, 400, "batch without hashes");
 }
 
 #[test]
@@ -48,10 +44,10 @@ fn framework_level_errors_have_their_own_status() {
 fn duplicate_repository_name_is_409() {
     let u = new_user();
     let name = format!("dup{}", uniq());
-    create_repo_resp(&u, &json!({"name": name, "versioningMode": "project"})).expect(201);
-    let r = create_repo_resp(&u, &json!({"name": name, "versioningMode": "project"}));
+    create_repo_resp(&u, &json!({"name": name})).expect(201);
+    let r = create_repo_resp(&u, &json!({"name": name}));
     assert_eq!(r.status, 409, "{}", r.text());
-    let r = create_repo_resp(&new_user(), &json!({"name": name.to_uppercase(), "versioningMode": "project"}));
+    let r = create_repo_resp(&new_user(), &json!({"name": name.to_uppercase()}));
     assert_eq!(r.status, 409, "the slug is case-folded, so this is the same repository: {}", r.text());
 }
 
@@ -61,7 +57,7 @@ fn duplicate_release_version_is_409() {
     push1(&repo, "main", None, "c", &[("a.txt", b"a")]);
     repo.put("/settings", &json!({"releaseEnabled": true})).send().expect(200);
     let r = req("POST", &repo.api("/releases")).auth(&repo.owner.jwt()).json(&json!({"version": "1.0.0"})).send();
-    r.expect(200);
+    r.expect(201);
     let r = req("POST", &repo.api("/releases")).auth(&repo.owner.jwt()).json(&json!({"version": "1.0.0"})).send();
     assert_eq!(r.status, 409, "{}", r.text());
 }
@@ -120,18 +116,8 @@ fn added_file_line_count_is_the_number_of_lines() {
 }
 
 #[test]
-fn malicious_query_is_403_security_violation() {
-    let repo = new_repo();
-    push1(&repo, "main", None, "c", &[("a.txt", b"a")]);
-    let r = repo.get("/history").query("path", "a' or 1=1 --").send();
-    assert_eq!(r.status, 403, "{}", r.text());
-    assert_eq!(r.json()["errorCode"], json!("SECURITY_VIOLATION"));
-}
-
-#[test]
-fn basic_auth_failure_reports_the_request_path() {
+fn basic_auth_failure_is_401() {
     let u = new_user();
     let r = req("GET", "/api/auth/self").basic(&u.email, "fr_wrong").send();
-    assert_eq!(r.status, 401);
-    assert_eq!(r.json()["path"], json!("/api/auth/self"));
+    expect_error(r, 401, "unauthorized");
 }

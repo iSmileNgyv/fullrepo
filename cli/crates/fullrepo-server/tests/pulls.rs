@@ -8,7 +8,7 @@ fn repo_with_feature(http: Http) -> (Repo, Cm, Cm) {
     let base = push1(&repo, "main", None, "base", &[("a.txt", b"1\n2\n3\n")]);
     repo.post(
         "/branches",
-        &json!({"branchName": "feature/one", "fromBranch": "main"}),
+        &json!({"branchName": "feature/one", "from": "main"}),
     )
     .send()
     .expect(201);
@@ -31,12 +31,9 @@ async fn merge_pull_request_with_conflicts_is_409_and_stays_open() {
     run(|http| {
         let repo = http.new_repo();
         let base = push1(&repo, "main", None, "base", &[("a.txt", b"base\n")]);
-        repo.post(
-            "/branches",
-            &json!({"branchName": "side", "fromBranch": "main"}),
-        )
-        .send()
-        .expect(201);
+        repo.post("/branches", &json!({"branchName": "side", "from": "main"}))
+            .send()
+            .expect(201);
         push1(
             &repo,
             "side",
@@ -57,7 +54,7 @@ async fn merge_pull_request_with_conflicts_is_409_and_stays_open() {
             .post(&format!("/pull-requests/{id}/merge"), &json!({}))
             .send();
         assert_eq!(r.status, 409, "{}", r.text());
-        assert_eq!(r.json()["errorCode"], json!("MERGE_CONFLICT"));
+        assert_eq!(r.json()["error"], json!("merge_conflict"));
         assert_eq!(
             repo.get(&format!("/pull-requests/{id}")).send().ok()["status"],
             json!("OPEN")
@@ -135,28 +132,28 @@ async fn merge_pull_request() {
         assert_eq!(c["message"], json!("merge pr"));
         assert_eq!(c["mergeParent"], json!(f.id));
         assert_eq!(
-            repo.v2get("/refs").send().ok()["branches"]["main"],
+            repo.sync_get("/refs").send().ok()["branches"]["main"],
             json!(merge_id)
         );
 
         // terminal state
-        expect_v1_error(
+        expect_error(
             repo.post(&format!("/pull-requests/{id}/merge"), &json!({}))
                 .send(),
             400,
-            "INVALID_ARGUMENT",
+            "invalid_request",
         );
-        expect_v1_error(
+        expect_error(
             repo.post(&format!("/pull-requests/{id}/close"), &json!({}))
                 .send(),
             400,
-            "INVALID_ARGUMENT",
+            "invalid_request",
         );
-        expect_v1_error(
+        expect_error(
             repo.post(&format!("/pull-requests/{id}/reopen"), &json!({}))
                 .send(),
             400,
-            "INVALID_ARGUMENT",
+            "invalid_request",
         );
         let got = repo.get(&format!("/pull-requests/{id}")).send().ok();
         assert_eq!(got["status"], json!("MERGED"));
@@ -177,9 +174,9 @@ fn pr_shape() -> T {
         ("mergeCommitId", T::OptStr),
         ("createdBy", T::OptStr),
         ("mergedBy", T::OptStr),
-        ("createdAt", T::LocalDt),
-        ("updatedAt", T::LocalDt),
-        ("closedAt", T::OptLocalDt),
-        ("mergedAt", T::OptLocalDt),
+        ("createdAt", T::Dt),
+        ("updatedAt", T::Dt),
+        ("closedAt", T::OptDt),
+        ("mergedAt", T::OptDt),
     ])
 }

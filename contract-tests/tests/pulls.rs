@@ -16,10 +16,10 @@ fn pr_shape() -> T {
         ("mergeCommitId", T::OptStr),
         ("createdBy", T::OptStr),
         ("mergedBy", T::OptStr),
-        ("createdAt", T::LocalDt),
-        ("updatedAt", T::LocalDt),
-        ("closedAt", T::OptLocalDt),
-        ("mergedAt", T::OptLocalDt),
+        ("createdAt", T::Dt),
+        ("updatedAt", T::Dt),
+        ("closedAt", T::OptDt),
+        ("mergedAt", T::OptDt),
     ])
 }
 
@@ -27,7 +27,7 @@ fn pr_shape() -> T {
 fn repo_with_feature() -> (Repo, Cm, Cm) {
     let repo = new_repo();
     let base = push1(&repo, "main", None, "base", &[("a.txt", b"1\n2\n3\n")]);
-    repo.post("/branches", &json!({"branchName": "feature/one", "fromBranch": "main"})).send().expect(201);
+    repo.post("/branches", &json!({"branchName": "feature/one", "from": "main"})).send().expect(201);
     let f = push1(&repo, "feature/one", Some(&base.id), "f1", &[("a.txt", b"1\n2\n3\n"), ("f.txt", b"f\n")]);
     (repo, base, f)
 }
@@ -51,8 +51,8 @@ fn create_pull_request_shape_and_defaults() {
     assert!(v["mergeCommitId"].is_null() && v["mergedBy"].is_null() && v["closedAt"].is_null() && v["mergedAt"].is_null());
     assert!(v["id"].as_i64().unwrap() > 0);
 
-    let v2 = repo.get(&format!("/pull-requests/{}", v["id"])).send().ok();
-    assert_eq!(v2, v);
+    let again = repo.get(&format!("/pull-requests/{}", v["id"])).send().ok();
+    assert_eq!(again, v);
 }
 
 #[test]
@@ -60,25 +60,25 @@ fn create_pull_request_errors() {
     let (repo, _, _) = repo_with_feature();
     create_pr(&repo, json!({"title": "first", "description": "d", "sourceBranch": "feature/one", "targetBranch": "main"}));
     // duplicate open PR for the same branches
-    expect_v1_error(repo.post("/pull-requests", &json!({"title": "again", "sourceBranch": "feature/one"})).send(), 400, "INVALID_ARGUMENT");
+    expect_error(repo.post("/pull-requests", &json!({"title": "again", "sourceBranch": "feature/one"})).send(), 400, "invalid_request");
     // same branch
-    expect_v1_error(repo.post("/pull-requests", &json!({"title": "t", "sourceBranch": "main"})).send(), 400, "INVALID_ARGUMENT");
+    expect_error(repo.post("/pull-requests", &json!({"title": "t", "sourceBranch": "main"})).send(), 400, "invalid_request");
     // unknown branches
-    expect_v1_error(repo.post("/pull-requests", &json!({"title": "t", "sourceBranch": "nope"})).send(), 400, "INVALID_ARGUMENT");
-    expect_v1_error(
+    expect_error(repo.post("/pull-requests", &json!({"title": "t", "sourceBranch": "nope"})).send(), 400, "invalid_request");
+    expect_error(
         repo.post("/pull-requests", &json!({"title": "t", "sourceBranch": "feature/one", "targetBranch": "nope"})).send(),
         400,
-        "INVALID_ARGUMENT",
+        "invalid_request",
     );
-    expect_v1_error(repo.post("/pull-requests", &json!({"title": "t", "sourceBranch": "a..b"})).send(), 400, "INVALID_ARGUMENT");
+    expect_error(repo.post("/pull-requests", &json!({"title": "t", "sourceBranch": "a..b"})).send(), 400, "invalid_request");
     // validation
-    expect_v1_error(repo.post("/pull-requests", &json!({"sourceBranch": "feature/one"})).send(), 400, "VALIDATION_ERROR");
-    expect_v1_error(repo.post("/pull-requests", &json!({"title": "", "sourceBranch": "feature/one"})).send(), 400, "VALIDATION_ERROR");
-    expect_v1_error(repo.post("/pull-requests", &json!({"title": "t"})).send(), 400, "VALIDATION_ERROR");
-    expect_v1_error(
+    expect_error(repo.post("/pull-requests", &json!({"sourceBranch": "feature/one"})).send(), 400, "invalid_request");
+    expect_error(repo.post("/pull-requests", &json!({"title": "", "sourceBranch": "feature/one"})).send(), 400, "invalid_request");
+    expect_error(repo.post("/pull-requests", &json!({"title": "t"})).send(), 400, "invalid_request");
+    expect_error(
         repo.post("/pull-requests", &json!({"title": "x".repeat(201), "sourceBranch": "feature/one"})).send(),
         400,
-        "VALIDATION_ERROR",
+        "invalid_request",
     );
 }
 
@@ -91,12 +91,12 @@ fn pull_request_access_control() {
     for (m, tail) in
         [("GET", String::new()), ("GET", format!("/{id}")), ("POST", format!("/{id}/close")), ("GET", format!("/{id}/analysis"))]
     {
-        expect_v1_error(req(m, &repo.api(&format!("/pull-requests{tail}"))).auth(&stranger.jwt()).send(), 403, "PERMISSION_DENIED");
+        expect_error(req(m, &repo.api(&format!("/pull-requests{tail}"))).auth(&stranger.jwt()).send(), 403, "permission_denied");
     }
     assert_unauthorized(req("GET", &repo.api("/pull-requests")).send());
     // another repository's PR id is not found here
     let other = new_repo();
-    expect_v1_error(other.get(&format!("/pull-requests/{id}")).send(), 404, "PULL_REQUEST_NOT_FOUND");
+    expect_error(other.get(&format!("/pull-requests/{id}")).send(), 404, "pull_request_not_found");
 }
 
 #[test]
@@ -121,13 +121,13 @@ fn list_pull_requests_with_status_filter() {
     assert_eq!(repo.get("/pull-requests").query("status", "merged").send().ok(), json!({"pullRequests": [], "totalCount": 0}));
     // blank status means no filter
     assert_eq!(repo.get("/pull-requests").query("status", "").send().ok()["totalCount"], json!(2));
-    expect_v1_error(repo.get("/pull-requests").query("status", "bogus").send(), 400, "INVALID_ARGUMENT");
+    expect_error(repo.get("/pull-requests").query("status", "bogus").send(), 400, "invalid_request");
 }
 
 #[test]
 fn get_unknown_pull_request_is_404() {
     let (repo, _, _) = repo_with_feature();
-    let v = expect_v1_error(repo.get("/pull-requests/999999").send(), 404, "PULL_REQUEST_NOT_FOUND");
+    let v = expect_error(repo.get("/pull-requests/999999").send(), 404, "pull_request_not_found");
     assert!(v["message"].as_str().unwrap().contains("999999"));
 }
 
@@ -148,10 +148,10 @@ fn update_pull_request() {
     let same = repo.put(&format!("/pull-requests/{id}"), &json!({})).send().ok();
     assert_eq!(same["title"], json!("new"));
     // errors
-    expect_v1_error(repo.put(&format!("/pull-requests/{id}"), &json!({"targetBranch": "feature/one"})).send(), 400, "INVALID_ARGUMENT");
-    expect_v1_error(repo.put(&format!("/pull-requests/{id}"), &json!({"targetBranch": "nope"})).send(), 400, "INVALID_ARGUMENT");
-    expect_v1_error(repo.put(&format!("/pull-requests/{id}"), &json!({"title": "x".repeat(201)})).send(), 400, "VALIDATION_ERROR");
-    expect_v1_error(repo.put("/pull-requests/999999", &json!({"title": "x"})).send(), 404, "PULL_REQUEST_NOT_FOUND");
+    expect_error(repo.put(&format!("/pull-requests/{id}"), &json!({"targetBranch": "feature/one"})).send(), 400, "invalid_request");
+    expect_error(repo.put(&format!("/pull-requests/{id}"), &json!({"targetBranch": "nope"})).send(), 400, "invalid_request");
+    expect_error(repo.put(&format!("/pull-requests/{id}"), &json!({"title": "x".repeat(201)})).send(), 400, "invalid_request");
+    expect_error(repo.put("/pull-requests/999999", &json!({"title": "x"})).send(), 404, "pull_request_not_found");
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn close_and_reopen_lifecycle() {
     let pr = create_pr(&repo, json!({"title": "t", "sourceBranch": "feature/one"}));
     let id = pr["id"].as_i64().unwrap();
     // cannot reopen an open PR
-    expect_v1_error(repo.post(&format!("/pull-requests/{id}/reopen"), &json!({})).send(), 400, "INVALID_ARGUMENT");
+    expect_error(repo.post(&format!("/pull-requests/{id}/reopen"), &json!({})).send(), 400, "invalid_request");
 
     let v = repo.post(&format!("/pull-requests/{id}/close"), &json!({})).send().ok();
     assert_shape(&v, &pr_shape());
@@ -171,14 +171,14 @@ fn close_and_reopen_lifecycle() {
     assert_eq!(again["status"], json!("CLOSED"));
     assert_eq!(again["closedAt"], v["closedAt"]);
     // a closed PR can be neither updated nor merged
-    expect_v1_error(repo.put(&format!("/pull-requests/{id}"), &json!({"title": "x"})).send(), 400, "INVALID_ARGUMENT");
-    expect_v1_error(repo.post(&format!("/pull-requests/{id}/merge"), &json!({})).send(), 400, "INVALID_ARGUMENT");
+    expect_error(repo.put(&format!("/pull-requests/{id}"), &json!({"title": "x"})).send(), 400, "invalid_request");
+    expect_error(repo.post(&format!("/pull-requests/{id}/merge"), &json!({})).send(), 400, "invalid_request");
 
     let v = repo.post(&format!("/pull-requests/{id}/reopen"), &json!({})).send().ok();
     assert_eq!(v["status"], json!("OPEN"));
     assert!(v["closedAt"].is_null());
     // with an open PR in place a duplicate is rejected again
-    expect_v1_error(repo.post("/pull-requests", &json!({"title": "dup", "sourceBranch": "feature/one"})).send(), 400, "INVALID_ARGUMENT");
+    expect_error(repo.post("/pull-requests", &json!({"title": "dup", "sourceBranch": "feature/one"})).send(), 400, "invalid_request");
 }
 
 #[test]
@@ -218,12 +218,12 @@ fn merge_pull_request() {
     let c = repo.get(&format!("/commits/{merge_id}")).send().ok();
     assert_eq!(c["message"], json!("merge pr"));
     assert_eq!(c["mergeParent"], json!(f.id));
-    assert_eq!(repo.v2get("/refs").send().ok()["branches"]["main"], json!(merge_id));
+    assert_eq!(repo.sync_get("/refs").send().ok()["branches"]["main"], json!(merge_id));
 
     // terminal state
-    expect_v1_error(repo.post(&format!("/pull-requests/{id}/merge"), &json!({})).send(), 400, "INVALID_ARGUMENT");
-    expect_v1_error(repo.post(&format!("/pull-requests/{id}/close"), &json!({})).send(), 400, "INVALID_ARGUMENT");
-    expect_v1_error(repo.post(&format!("/pull-requests/{id}/reopen"), &json!({})).send(), 400, "INVALID_ARGUMENT");
+    expect_error(repo.post(&format!("/pull-requests/{id}/merge"), &json!({})).send(), 400, "invalid_request");
+    expect_error(repo.post(&format!("/pull-requests/{id}/close"), &json!({})).send(), 400, "invalid_request");
+    expect_error(repo.post(&format!("/pull-requests/{id}/reopen"), &json!({})).send(), 400, "invalid_request");
     let got = repo.get(&format!("/pull-requests/{id}")).send().ok();
     assert_eq!(got["status"], json!("MERGED"));
 }
@@ -244,14 +244,14 @@ fn merge_pull_request_without_body_and_fast_forward() {
 fn merge_pull_request_with_conflicts_is_409_and_stays_open() {
     let repo = new_repo();
     let base = push1(&repo, "main", None, "base", &[("a.txt", b"base\n")]);
-    repo.post("/branches", &json!({"branchName": "side", "fromBranch": "main"})).send().expect(201);
+    repo.post("/branches", &json!({"branchName": "side", "from": "main"})).send().expect(201);
     push1(&repo, "side", Some(&base.id), "side", &[("a.txt", b"side\n")]);
     push1(&repo, "main", Some(&base.id), "main", &[("a.txt", b"main\n")]);
     let pr = create_pr(&repo, json!({"title": "t", "sourceBranch": "side"}));
     let id = pr["id"].as_i64().unwrap();
     let r = repo.post(&format!("/pull-requests/{id}/merge"), &json!({})).send();
     assert_eq!(r.status, 409, "{}", r.text());
-    assert_eq!(r.json()["errorCode"], json!("MERGE_CONFLICT"));
+    assert_eq!(r.json()["error"], json!("merge_conflict"));
     assert_eq!(repo.get(&format!("/pull-requests/{id}")).send().ok()["status"], json!("OPEN"));
     let a = repo.get(&format!("/pull-requests/{id}/analysis")).send().ok();
     assert_eq!(a["canAutoMerge"], json!(false));
@@ -266,12 +266,12 @@ fn merge_pull_request_validation_and_permission() {
     let (repo, _, _) = repo_with_feature();
     let pr = create_pr(&repo, json!({"title": "t", "sourceBranch": "feature/one"}));
     let id = pr["id"].as_i64().unwrap();
-    expect_v1_error(repo.post(&format!("/pull-requests/{id}/merge"), &json!({"strategy": "bogus"})).send(), 400, "VALIDATION_ERROR");
+    expect_error(repo.post(&format!("/pull-requests/{id}/merge"), &json!({"strategy": "bogus"})).send(), 400, "invalid_request");
     let reader = granted_user(&repo, perms_with(true, &[("canMerge", false)]));
-    expect_v1_error(
+    expect_error(
         req("POST", &repo.api(&format!("/pull-requests/{id}/merge"))).auth(&reader.jwt()).json(&json!({})).send(),
         403,
-        "PERMISSION_DENIED",
+        "permission_denied",
     );
     // reading and creating only need read permission
     req("GET", &repo.api(&format!("/pull-requests/{id}"))).auth(&reader.jwt()).send().expect(200);

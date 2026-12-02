@@ -1,7 +1,7 @@
 # FullRepo — Design Contract
 
 This document is the single source of truth for the CLI and the
-server-side v2 protocol. Every crate and the server MUST follow it
+server-side sync protocol. Every crate and the server MUST follow it
 exactly. If something here is ambiguous, resolve it in the direction of **correctness
 first, speed second**, and write the decision back into this file.
 
@@ -10,7 +10,8 @@ Goals, in order:
    every downloaded/uploaded object hash-verified, every error surfaced with exit code ≠ 0.
 2. **Fast.** Native binary (no JVM), stat-cached status, parallel hashing/IO, only missing
    objects travel over the network, binary + zstd transfer.
-3. **Stable.** v1 endpoints exist for releases/handshake/login; v2 endpoints for sync.
+3. **Simple.** Sync (push/fetch/clone) uses the sync protocol (§6); login, handshake, tags and
+   releases use the regular API routes under `/api/`.
 
 ---
 
@@ -20,7 +21,7 @@ Goals, in order:
 cli/
   crates/fullrepo-core    lib  — repository format, index, status, commit, branch, checkout,
                                merge, reset, log, diff, reflog, fsck, ignore. No network.
-  crates/fullrepo-remote  lib  — HTTP client, pack codec, credentials, protocol v2 types.
+  crates/fullrepo-remote  lib  — HTTP client, pack codec, credentials, sync protocol types.
                                Depends on fullrepo-core only for shared types (ObjectId, Commit).
   crates/fullrepo-cli     bin  `fullrepo` and `fr` — clap front end. Thin: parses args, calls libs,
                                prints, maps errors to exit codes.
@@ -84,7 +85,7 @@ File `commits/<id>.json` (pretty-printed is fine; readers must not care):
 }
 ```
 
-**Commit id (v2 canonical form).** `id = sha256_hex(canonical_bytes)` where `canonical_bytes`
+**Commit id (canonical form).** `id = sha256_hex(canonical_bytes)` where `canonical_bytes`
 is the compact JSON (no whitespace, UTF-8, serde_json escaping) of exactly these keys in this
 order:
 
@@ -97,8 +98,7 @@ order:
 - `id`, `authorUid`, `branch` are NOT part of the hash.
 
 Server-created merge commits have UUID ids instead of the canonical hash. Readers MUST
-accept unknown extra fields (`ignore unknown`) and the v1 API names `parentCommitId` /
-`mergeParentCommitId`, and never recompute or "fix" an existing id. Only fsck reports a
+accept unknown extra fields (`ignore unknown`) and never recompute or "fix" an existing id. Only fsck reports a
 non-canonical id as `info`, never as an error.
 
 A commit is "the snapshot": `files` lists every tracked file (no trees, no deltas).
@@ -149,7 +149,7 @@ on drop, including error paths. Refs are written atomically (temp + rename).
 `<old or 64 zeros> <new> <unix-millis> <action>\t<message>\n`.
 
 ### 2.8 Config & remote
-- `.fullrepo/config`: INI-ish (`[repository] default_branch=… versioning_mode=…`).
+- `.fullrepo/config`: INI-ish (`[repository] default_branch=…`).
 - `.fullrepo/remote.json`: JSON with at least `baseUrl` and `repoKey`; unknown fields are kept.
 
 ### 2.9 Ignore rules
@@ -304,21 +304,21 @@ requests. Its behaviour is pinned by golden test vectors in
 
 ---
 
-## 6. Network protocol v2
+## 6. Sync protocol
 
-Base: `{baseUrl}/api/v2/repositories/{repoKey}`. Auth: same as v1 — HTTP Basic with
+Base: `{baseUrl}/api/repositories/{repoKey}/sync`. Auth: same as the rest of the API — HTTP Basic with
 `email:token` (or `userUid:token`). JSON bodies are UTF-8 `application/json`.
 Errors: non-2xx with JSON `{"error":"<code>","message":"…", …}`.
 
 Permissions: read endpoints require repo read permission; `objects/upload` and `push`
-require push/write permission — exactly the checks the v1 controllers use.
+require push/write permission — the same checks as the rest of the API.
 
 ### 6.1 Pack format (binary object transfer)
 `Content-Type: application/x-fullrepo-pack` ; the HTTP body is a single **zstd** frame whose
 decompressed content is:
 
 ```
-magic   4 bytes  "CVP1"
+magic   4 bytes  "FRP1"
 count   u32 big-endian
 repeat count times:
   id    32 bytes  raw SHA-256 of content
@@ -341,7 +341,7 @@ or trailing bytes ⇒ reject the whole pack, store nothing from a bad object). R
 | `POST /push` | `{"branch":"main","expectedHead":"<id>"|null,"newHead":"<id>","commits":[Commit…]}` | `{"branch":"main","oldHead":…,"newHead":…}` |
 
 `/push` is a single DB transaction:
-1. Lock the branch head row (`SELECT … FOR UPDATE`, as v1 does).
+1. Lock the branch head row (`SELECT … FOR UPDATE`).
 2. If current head ≠ `expectedHead` → **409** `{"error":"non_fast_forward","currentHead":"<id>"}`.
 3. Every commit in `commits`: id non-empty, all paths pass §2.5 validation, every blob it
    references exists on the server, its parents exist on the server or earlier in the batch.
@@ -350,7 +350,7 @@ or trailing bytes ⇒ reject the whole pack, store nothing from a bad object). R
    `expectedHead` must be an ancestor of `newHead` → else 409 non_fast_forward.
 5. Insert commits (idempotent by id, storing `mergeParent`), update head.
 
-Deleting a remote branch is out of scope for v2.
+Deleting a remote branch is out of scope for the sync protocol.
 
 ### 6.3 Client flows
 - **fetch**: `GET refs` → for each remote branch whose tip is not local: `commits/fetch`
@@ -369,9 +369,9 @@ Deleting a remote branch is out of scope for v2.
 - **clone `<url> <repoKey> [dir]`**: init, write remote.json, fetch, checkout default
   branch. If `dir` exists and is non-empty → refuse. On failure remove the partially created
   directory (only if clone created it).
-- **releases** (`clone/pull --release`, `revert --release`): keep using v1 release
+- **releases** (`clone/pull --release`, `revert --release`): use the release
   endpoints (`/api/repositories/{repoKey}/releases/latest|{version}`), then fetch the
-  snapshot commit via v2 and checkout detached.
+  snapshot commit via the sync endpoints and checkout detached.
 
 Retries: idempotent requests (GET, missing, download, fetch) retry up to 3× with backoff on
 connection errors / 5xx. `upload` is idempotent too (content-addressed). `push` is never
@@ -392,7 +392,7 @@ to storing the token in that file (0600) and print a warning once. `FULLREPO_TOK
 - Property tests (`proptest`) for: path validation, pack encode/decode round-trip and
   corruption detection, three-way merge laws (merge(b,x,x)=x, merge(b,b,y)=y, merge(b,x,b)=x).
 - Golden merge vectors (§5.5).
-- Server: tests for every v2 endpoint incl. non-fast-forward race, corrupt pack, path
+- Server: tests for every sync endpoint incl. non-fast-forward race, corrupt pack, path
   traversal rejection, missing blobs/parents.
 - `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` clean.
 
@@ -409,15 +409,14 @@ The Rust pack fixture lives at `crates/fullrepo-server/tests/fixtures/known.pack
 
 ## Decisions (server)
 
-Server-side decisions for §6 (`crates/fullrepo-server/src/v2.rs`). Additive only; nothing above changed.
+Server-side decisions for §6 (`crates/fullrepo-server/src/sync.rs`). Additive only; nothing above changed.
 
 1. **Error statuses / codes** (all bodies `{"error":…,"message":…}` + listed extras, `Content-Type: application/json`):
    - 400 `invalid_request` (malformed JSON, bad id format, >10 000 ids, empty `wants`, `limit < 1`),
-     400 `invalid_branch`, 400 `unsupported_versioning_mode` (repo not in PROJECT mode).
-   - 401: missing/invalid credentials are rejected by Spring Security **before** v2 code runs; the body is the
-     v1 shape `{"success":false,"errorCode":…,"message":…}`. Clients must branch on the status, not the body.
-   - 403 `permission_denied` (incl. a PAT without permission for the repo; v1 returns 401 for that case).
-     Also 403 when pushing to the default branch while release mode is on (same rule as v1).
+     400 `invalid_branch`.
+   - 401 `unauthorized`: missing/invalid credentials, rejected by the auth layer before the handler runs.
+   - 403 `permission_denied` (incl. a PAT without permission for the repo).
+     Also 403 when pushing to the default branch while release mode is on.
    - 404 `repository_not_found`; 404 `object_not_found` + `missing:[…]` (download);
      404 `commit_not_found` + `missing:[…]` (a `wants` id unknown to the server).
    - 409 `non_fast_forward` + `currentHead` (id or `null` if the branch does not exist).
@@ -441,19 +440,14 @@ Server-side decisions for §6 (`crates/fullrepo-server/src/v2.rs`). Additive onl
    `commits` → 422 `invalid_commit`. Commits already on the server are skipped (idempotent); a commit with
    `branch: null` is stored with the pushed branch name. Field limits (DB columns): `message` ≤ 2000 chars and no
    NUL, `timestamp` ≤ 64, `authorUid` ≤ 255, `branch` ≤ 255 → else 422 `invalid_commit`. Branch names follow §3.
-6. **Locking.** Every push (v1 and v2) locks the repository row, then the branch row (`SELECT … FOR UPDATE`), so
+6. **Locking.** Every push locks the repository row, then the branch row (`SELECT … FOR UPDATE`), so
    pushes to one repository are serialized — including two pushes creating the same new branch.
 7. **Upload.** The whole pack is decoded into staging files and every object verified before anything is stored;
    `stored` = blobs newly created by this request, `alreadyPresent` = `count - stored` (includes duplicates within
    the pack and blobs uploaded concurrently by someone else). Concurrent uploads of the same blob are safe. On a
    corrupt large pack the server may stop reading the body early (the client may then see a reset instead of
    the 422 body).
-8. **v1 changes.** v1 push now rejects (400) invalid paths (§2.5), blob keys that are not 64 lowercase hex, and blob
-   content whose SHA-256 differs from its key. v1 commit/history/clone responses now include `mergeParent` and
-   `authorUid`; v1 push stores `mergeParent` (also accepted as `mergeParentCommitId`). Server-side branch/PR
-   merges store `mergeParent` and write RFC 3339 millisecond timestamps (older server merges have
-   `LocalDateTime` strings without zone; treat them as UTC).
-9. **Interop fixture.** `FullRepo/src/test/resources/v2/known.pack.hex` is the *decompressed* pack for the objects
+8. **Pack fixture.** `crates/fullrepo-server/tests/fixtures/known.pack.hex` is the *decompressed* pack for the objects
    `"hello\n"` and `""` (in that order): lowercase hex, whitespace/newlines between fields to be ignored.
 
 ---
@@ -485,10 +479,9 @@ Choices made by `fullrepo-remote` where §6 left room; the server must be compat
   local) before storing anything. Remote branch names that fail the §3 branch-name rules
   are skipped (reported), never written as ref files. Remote-tracking refs of branches
   deleted on the server are not pruned (out of scope).
-- **Commit ids** are validated strings `[A-Za-z0-9-]{1,128}` (v2 hex ids and server UUIDs),
+- **Commit ids** are validated strings `[A-Za-z0-9-]{1,128}` (canonical hex ids and server UUIDs),
   so they are always safe as file names and URL segments. The client never recomputes or
-  rejects an id because it does not match the v2 canonical hash.
-  Commit JSON readers prefer `parent`/`mergeParent` over the v1 names when both are present.
+  rejects an id because it does not match the canonical hash.
 - **Push:** a remote tip that is unknown locally, or not an ancestor of the pushed head, is
   rejected locally (`NonFastForward{local: true}`) before any upload. Pushing a head equal
   to the remote tip is "up to date" (no request besides `GET refs`). The server's
@@ -503,7 +496,7 @@ Choices made by `fullrepo-remote` where §6 left room; the server must be compat
   rejected. Env override requires **both** `FULLREPO_TOKEN` and `FULLREPO_EMAIL`; only one
   set is an error. Lookup order: env → own store. A keychain
   entry recorded in the file but missing from the keychain is an error ("log in again").
-- **Error bodies:** both v2 `{"error":…}` and v1 `{"errorCode":…}` are understood. 422 and
+- **Error bodies:** `{"error": code, "message": text}`. 422 and
   404 `object_not_found` map to `MissingObjects{code, missing}`.
 - **Integration with fullrepo-core** (follow-up): `fullrepo-remote` depends on `fullrepo-core` and
   reuses its `ObjectId` (lowercase hex only, like the server), `Commit` (as `RemoteCommit`),
@@ -539,8 +532,7 @@ Choices made by `fullrepo-remote` where §6 left room; the server must be compat
   after storage reports success. The repository lock protects publication from competing
   uploads, pushes, and GC. Already-present objects count toward the acknowledgement.
 - **Push:** blob checks use set-based hash lookups. On PostgreSQL, the server writes the
-  complete snapshot with `lo_from_bytea` in the commit insert, retaining the existing OID
-  column and readers. Common fast-forwards can be proven from the push batch and its
+  complete snapshot as `jsonb` in the commit insert. Common fast-forwards can be proven from the push batch and its
   expected head. Other ancestry checks traverse the stored graph and both parent links.
 - **Parallel uploads:** the CLI sends up to four packs at a time by default.
   `FULLREPO_UPLOAD_JOBS` accepts an unsigned integer clamped to 1–16. Packs have at most 10,000
@@ -556,5 +548,4 @@ Choices made by `fullrepo-remote` where §6 left room; the server must be compat
   current refs, and protects recent uploads and reuploads. It removes orphan rows under
   the push lock and queues file deletion in the same transaction. Cleanup rechecks for
   reuploads under the lock. A push that loses an old orphan between negotiation and push
-  returns a missing-object error. With GC enabled, v1 pushes also require their
-  referenced blobs to exist.
+  returns a missing-object error.

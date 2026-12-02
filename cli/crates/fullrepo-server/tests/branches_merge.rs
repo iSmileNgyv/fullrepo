@@ -16,7 +16,7 @@ fn analyze(repo: &Repo, source: &str, target: Option<&str>) -> Resp {
 fn mk_branch(repo: &Repo, name: &str, from: Option<&str>) -> Value {
     let mut body = json!({"branchName": name});
     if let Some(f) = from {
-        body["fromBranch"] = json!(f);
+        body["from"] = json!(f);
     }
     repo.post("/branches", &body).send().expect(201).json()
 }
@@ -61,16 +61,12 @@ async fn merge_with_conflicts_is_409_with_the_conflict_list_and_changes_nothing(
         assert_shape(
             &v,
             &obj(vec![
-                ("success", T::Bool),
-                ("errorCode", T::Str),
+                ("error", T::Str),
                 ("message", T::Str),
-                ("path", T::Str),
-                ("timestamp", T::Instant),
                 ("conflicts", analysis_shape_conflicts()),
             ]),
         );
-        assert_eq!(v["errorCode"], json!("MERGE_CONFLICT"));
-        assert_eq!(v["success"], json!(false));
+        assert_eq!(v["error"], json!("merge_conflict"));
         assert_eq!(v["conflicts"][0]["filePath"], json!("a.txt"));
         assert_eq!(
             v["conflicts"][0]["conflictType"],
@@ -78,7 +74,7 @@ async fn merge_with_conflicts_is_409_with_the_conflict_list_and_changes_nothing(
         );
         assert!(v["message"].as_str().unwrap().contains("1 conflict"), "{v}");
         assert_eq!(
-            repo.v2get("/refs").send().ok()["branches"]["main"],
+            repo.sync_get("/refs").send().ok()["branches"]["main"],
             json!(m.id),
             "target untouched"
         );
@@ -189,14 +185,17 @@ fn branch_lifecycle(http: Http, name: &str) {
     )
     .send()
     .expect(200);
-    assert_eq!(repo.get("/refs").send().ok()["branches"]["main"], commit.id);
+    assert_eq!(
+        repo.sync_get("/refs").send().ok()["branches"]["main"],
+        commit.id
+    );
     let deleted = repo.delete(&path).send().ok();
     assert_eq!(deleted["branch"]["branchName"], name);
     assert!(deleted["branch"]["commitsAhead"].is_null());
-    assert!(repo.get("/refs").send().ok()["branches"]
+    assert!(repo.sync_get("/refs").send().ok()["branches"]
         .get(name)
         .is_none());
-    expect_v1_error(repo.get(&path).send(), 404, "BRANCH_NOT_FOUND");
+    expect_error(repo.get(&path).send(), 404, "branch_not_found");
 }
 
 macro_rules! branch_names {
@@ -239,20 +238,12 @@ async fn invalid_names_are_rejected_everywhere() {
             for (path, input) in [
                 ("/branches", json!({"branchName":name})),
                 (
-                    "/branches/switch",
-                    json!({"branchName":name,"createIfNotExists":true}),
-                ),
-                (
                     "/branches/merge",
                     json!({"sourceBranch":name,"targetBranch":"main"}),
                 ),
                 (
                     "/pull-requests",
                     json!({"title":"t","sourceBranch":name,"targetBranch":"main"}),
-                ),
-                (
-                    "/push",
-                    json!({"branch":name,"newCommit":{"id":"first","files":{}}}),
                 ),
             ] {
                 repo.post(path, &input).send().expect(400);
@@ -285,12 +276,9 @@ fn merge_rule_case(repo: &Repo, cases: &[(Option<&str>, Option<&str>, Option<&st
     };
     let root = push("main", None, "base", &base);
     push("main", Some(&root.id), "target", &target);
-    repo.post(
-        "/branches",
-        &json!({"branchName":"topic","fromCommitId":root.id}),
-    )
-    .send()
-    .expect(201);
+    repo.post("/branches", &json!({"branchName":"topic","from":root.id}))
+        .send()
+        .expect(201);
     push("topic", Some(&root.id), "source", &source);
 }
 
@@ -408,8 +396,8 @@ async fn seed_performance_repo(
     history: i32,
     main_after: i32,
     feature_after: i32,
-) -> v1_client::Client {
-    let repo = v1_client::Client::setup(server, key).await;
+) -> api_client::Client {
+    let repo = api_client::Client::setup(server, key).await;
     let shared = "src/Shared.txt";
     let texts = [
         b"l1\nl2\nl3\nl4\nl5\nl6\n".to_vec(),
@@ -442,21 +430,30 @@ async fn seed_performance_repo(
         );
     }
     feature.insert(shared.into(), sha256_hex(&texts[2]));
-    sqlx::query("WITH payload AS MATERIALIZED (
-        SELECT lo_from_bytea(0,$5) AS base, lo_from_bytea(0,$6) AS main,
-               lo_from_bytea(0,$7) AS feature, lo_from_bytea(0,'{}'::bytea) AS empty
+    sqlx::query(
+        "WITH payload AS MATERIALIZED (
+        SELECT convert_from($5,'UTF8')::jsonb AS base, convert_from($6,'UTF8')::jsonb AS main,
+               convert_from($7,'UTF8')::jsonb AS feature, '{}'::jsonb AS empty
     )
-    INSERT INTO fullrepo_commits(repository_id,commit_id,parent_commit_id,branch,created_at,files_json)
+    INSERT INTO fullrepo_commits(repository_id,commit_id,parent_commit_id,branch,created_at,files)
     SELECT $1,'m' || i, CASE WHEN i>1 THEN 'm' || (i-1) END,'main',now(),
            CASE WHEN i=$2 THEN base WHEN i=$2+$3 THEN main ELSE empty END
     FROM generate_series(1,$2+$3) AS i CROSS JOIN payload
     UNION ALL
     SELECT $1,'f' || i, CASE WHEN i=1 THEN 'm' || $2 ELSE 'f' || (i-1) END,'feature/perf',now(),
            CASE WHEN i=$4 THEN feature ELSE empty END
-    FROM generate_series(1,$4) AS i CROSS JOIN payload")
-        .bind(repo.id).bind(history).bind(main_after).bind(feature_after)
-        .bind(serde_json::to_vec(&base).unwrap()).bind(serde_json::to_vec(&main).unwrap())
-        .bind(serde_json::to_vec(&feature).unwrap()).execute(&server.state.pool).await.unwrap();
+    FROM generate_series(1,$4) AS i CROSS JOIN payload",
+    )
+    .bind(repo.id)
+    .bind(history)
+    .bind(main_after)
+    .bind(feature_after)
+    .bind(serde_json::to_vec(&base).unwrap())
+    .bind(serde_json::to_vec(&main).unwrap())
+    .bind(serde_json::to_vec(&feature).unwrap())
+    .execute(&server.state.pool)
+    .await
+    .unwrap();
     let main = format!("m{}", history + main_after);
     let feature = format!("f{feature_after}");
     for (name, head) in [
@@ -477,7 +474,7 @@ async fn seed_performance_repo(
 }
 
 async fn measure(
-    repo: &v1_client::Client,
+    repo: &api_client::Client,
     queries: &server::Queries,
     method: &'static str,
     route: &str,

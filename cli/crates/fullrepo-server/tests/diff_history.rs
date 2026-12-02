@@ -13,12 +13,9 @@ async fn missing_required_query_parameter_is_400() {
             "/compare",
             "/compare?base=main",
             "/compare?head=main",
-            "/history",
-            "/blame",
             "/history/a.txt?limit=nope",
         ] {
-            let body = expect_v1_error(repo.get(path).send(), 400, "INVALID_ARGUMENT");
-            assert_eq!(body["path"], repo.api(path.split('?').next().unwrap()));
+            expect_error(repo.get(path).send(), 400, "invalid_request");
         }
     })
     .await;
@@ -134,7 +131,7 @@ async fn added_file_line_count_is_the_number_of_lines() {
                     assert_eq!(file[format!("lines{direction}")], expected, "{path}");
                     let blame = repo
                         .get(&format!("/blame/{path}"))
-                        .query("commit", &c1.id)
+                        .query("ref", &c1.id)
                         .send()
                         .ok();
                     assert_eq!(blame["totalLines"], expected);
@@ -151,7 +148,7 @@ async fn compare_forms_are_equivalent() {
         let f = fixture(http);
         let by_commits = f
             .repo
-            .get(&format!("/compare/{}...{}", f.c1.id, f.c3.id))
+            .get(&format!("/compare?base={}&head={}", f.c1.id, f.c3.id))
             .send()
             .ok();
         let by_query = f
@@ -163,20 +160,24 @@ async fn compare_forms_are_equivalent() {
             .ok();
         assert_eq!(by_commits, by_query);
         // branches on either side, nested branch names included
-        let by_branch = f.repo.get("/compare/main...feature/x").send().ok();
+        let by_branch = f.repo.get("/compare?base=main&head=feature/x").send().ok();
         assert_eq!(by_branch["baseCommitId"], json!(f.c3.id));
         assert_eq!(by_branch["headCommitId"], json!(f.c2.id));
-        let nested_base = f.repo.get("/compare/feature/x...main").send().ok();
+        let nested_base = f.repo.get("/compare?base=feature/x&head=main").send().ok();
         assert_eq!(nested_base["baseCommitId"], json!(f.c2.id));
         assert_eq!(nested_base["headCommitId"], json!(f.c3.id));
-        let both = f.repo.get("/compare/feature/x...feature/x").send().ok();
+        let both = f
+            .repo
+            .get("/compare?base=feature/x&head=feature/x")
+            .send()
+            .ok();
         assert_eq!(both["identical"], json!(true));
         assert_eq!(both["files"], json!([]));
         assert_eq!(both["stats"]["filesChanged"], json!(0));
         // commit id on one side, branch on the other
         let mixed = f
             .repo
-            .get(&format!("/compare/{}...main", f.c1.id))
+            .get(&format!("/compare?base={}&head=main", f.c1.id))
             .send()
             .ok();
         assert_eq!(mixed["headCommitId"], json!(f.c3.id));
@@ -219,7 +220,7 @@ fn fixture(http: Http) -> Fixture {
     );
     repo.post(
         "/branches",
-        &json!({"branchName": "feature/x", "fromCommitId": c2.id}),
+        &json!({"branchName": "feature/x", "from": c2.id}),
     )
     .send()
     .expect(201);
@@ -278,12 +279,9 @@ fn nested_refs(http: &Http) -> (Repo, Cm, Cm, Cm) {
         ],
     );
     for (name, commit) in [("feature", &feature), ("a.", &root), ("b", &feature)] {
-        repo.post(
-            "/branches",
-            &json!({"branchName":name,"fromCommitId":commit.id}),
-        )
-        .send()
-        .expect(201);
+        repo.post("/branches", &json!({"branchName":name,"from":commit.id}))
+            .send()
+            .expect(201);
     }
     (repo, root, feature, other)
 }
@@ -292,23 +290,23 @@ fn nested_refs(http: &Http) -> (Repo, Cm, Cm, Cm) {
 async fn compare_accepts_nested_refs_on_either_side() {
     run(|http| {
         let (repo, root, feature, other) = nested_refs(&http);
-        let forward = repo.get("/compare/main...feature/x").send().ok();
+        let forward = repo.get("/compare?base=main&head=feature/x").send().ok();
         assert_eq!(forward["baseCommitId"], root.id);
         assert_eq!(forward["headCommitId"], feature.id);
         assert_eq!(forward["files"].as_array().unwrap().len(), 1);
         assert_eq!(forward["files"][0]["newPath"], APP);
         assert_eq!(
-            repo.get("/compare/feature/x...main").send().ok()["baseCommitId"],
+            repo.get("/compare?base=feature/x&head=main").send().ok()["baseCommitId"],
             feature.id
         );
         let by_id = repo
-            .get(&format!("/compare/a/b/c...{}", feature.id))
+            .get(&format!("/compare?base=a/b/c&head={}", feature.id))
             .send()
             .ok();
         assert_eq!(by_id["baseCommitId"], other.id);
         assert_eq!(by_id["headCommitId"], feature.id);
         assert_eq!(
-            repo.get("/compare/main...feature").send().ok()["headCommitId"],
+            repo.get("/compare?base=main&head=feature").send().ok()["headCommitId"],
             feature.id
         );
         assert_eq!(
@@ -324,15 +322,15 @@ async fn compare_rejects_malformed_and_reports_unknown() {
     run(|http| {
         let (repo, ..) = nested_refs(&http);
         for path in [
-            "/compare/",
-            "/compare/main..feature/x",
-            "/compare/main...feature/x/",
-            "/compare/-x...main",
+            "/compare?base=-x&head=main",
             "/compare?base=main&head=x.lock",
         ] {
             repo.get(path).send().expect(400);
         }
-        for path in ["/compare/main...nope/zz", "/compare?base=main&head=missing"] {
+        for path in [
+            "/compare?base=main&head=nope/zz",
+            "/compare?base=main&head=missing",
+        ] {
             repo.get(path).send().expect(404);
         }
     })
@@ -348,62 +346,36 @@ fn valid_refs_cannot_contain_the_separator() {
 }
 
 #[tokio::test]
-async fn ambiguous_compare_spec_is_resolved_by_existence_or_rejected() {
-    run(|http| {
-        let (repo, root, feature, other) = nested_refs(&http);
-        let unique = repo.get("/compare/a....b").send().ok();
-        assert_eq!(unique["baseCommitId"], root.id);
-        assert_eq!(unique["headCommitId"], feature.id);
-        for name in ["a", ".b"] {
-            repo.post(
-                "/branches",
-                &json!({"branchName":name,"fromCommitId":other.id}),
-            )
-            .send()
-            .expect(201);
-        }
-        repo.get("/compare/a....b").send().expect(400);
-        assert_eq!(repo.get("/compare?base=a.&head=b").send().ok(), unique);
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn history_blame_and_content_for_nested_and_root_files() {
     run(|http| {
         let (repo, root, feature, _) = nested_refs(&http);
         let h = repo
-            .get(&format!("/history/{APP}?branch=feature/x"))
+            .get(&format!("/history/{APP}?ref=feature/x"))
             .send()
             .ok();
         assert_eq!(h["filePath"], APP);
         assert_eq!(h["exists"], true);
         assert!(h["totalCommits"].as_u64().unwrap() >= 1);
-        for path in ["/history/README.md", "/files/README.md/history"] {
+        for path in ["/history/README.md", "/history/README.md"] {
             assert_eq!(repo.get(path).send().ok()["filePath"], "README.md");
         }
         assert_eq!(
-            repo.get("/history")
-                .query("path", APP)
-                .query("branch", "a/b/c")
+            repo.get(&format!("/history/{}", APP))
+                .query("ref", "a/b/c")
                 .send()
                 .ok()["filePath"],
             APP
         );
-        let blame = repo
-            .get(&format!("/blame/{APP}?commit=feature/x"))
-            .send()
-            .ok();
+        let blame = repo.get(&format!("/blame/{APP}?ref=feature/x")).send().ok();
         assert_eq!(blame["commitId"], feature.id);
         assert_eq!(blame["binary"], false);
         assert_eq!(blame["totalLines"], 3);
-        for path in ["/blame/README.md", "/files/README.md/blame"] {
+        for path in ["/blame/README.md", "/blame/README.md"] {
             assert_eq!(repo.get(path).send().ok()["commitId"], root.id);
         }
         assert_eq!(
-            repo.get("/blame")
-                .query("path", APP)
-                .query("commit", &feature.id)
+            repo.get(&format!("/blame/{}", APP))
+                .query("ref", &feature.id)
                 .send()
                 .ok()["commitId"],
             feature.id
@@ -434,24 +406,24 @@ async fn invalid_paths_and_refs_are_400_unknown_are_404() {
     run(|http| {
         let (repo, ..) = nested_refs(&http);
         for prefix in ["/history/", "/blame/", "/content/"] {
-            for invalid in ["", ".fullrepo/HEAD", "a/.GIT/config"] {
+            for invalid in [".fullrepo/HEAD", "a/.GIT/config"] {
                 repo.get(&format!("{prefix}{invalid}")).send().expect(400);
             }
         }
         for path in [
-            "/history?path=/abs/file",
-            "/blame?path=.fullrepo/config",
-            "/history/src/main/App.java?branch=-x",
-            "/blame/src/main/App.java?commit=a..b",
+            "/history//abs/file",
+            "/blame/.fullrepo/config",
+            "/history/src/main/App.java?ref=-x",
+            "/blame/src/main/App.java?ref=a..b",
             "/content/src/main/App.java?ref=x/",
         ] {
             repo.get(path).send().expect(400);
         }
         for path in [
             "/history/src/nope.txt",
-            "/history/src/main/App.java?branch=nope/zz",
+            "/history/src/main/App.java?ref=nope/zz",
             "/blame/src/nope.txt",
-            "/blame/src/main/App.java?commit=nope/zz",
+            "/blame/src/main/App.java?ref=nope/zz",
             "/content/src/nope.txt?ref=feature/x",
             "/content/src/main/App.java?ref=nope/zz",
         ] {
@@ -501,8 +473,8 @@ async fn literal_routes_win_over_catchalls() {
                 "/branches/merge/analyze?sourceBranch=feature/x",
                 "canAutoMerge",
             ),
-            ("/history?path=README.md", "totalCommits"),
-            ("/blame?path=README.md", "lines"),
+            ("/history/README.md", "totalCommits"),
+            ("/blame/README.md", "lines"),
             ("/compare?base=main&head=feature/x", "files"),
         ] {
             assert!(repo.get(path).send().ok().get(key).is_some());

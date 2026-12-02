@@ -13,7 +13,7 @@ fn history_shape() -> T {
             arr(obj(vec![
                 ("commitId", T::Str),
                 ("message", T::OptStr),
-                ("author", T::OptStr),
+                ("authorUid", T::OptStr),
                 ("timestamp", T::OptStr),
                 ("branch", T::OptStr),
                 ("changeType", T::Str),
@@ -22,7 +22,7 @@ fn history_shape() -> T {
                 ("blobHash", T::OptStr),
                 ("linesAdded", T::OptInt),
                 ("linesDeleted", T::OptInt),
-                ("createdAt", T::OptLocalDt),
+                ("createdAt", T::OptDt),
             ])),
         ),
         ("exists", T::Bool),
@@ -43,10 +43,9 @@ fn blame_shape() -> T {
                 ("lineNumber", T::Int),
                 ("commitId", T::Str),
                 ("commitMessage", T::OptStr),
-                ("author", T::OptStr),
+                ("authorUid", T::OptStr),
                 ("timestamp", T::OptStr),
                 ("content", T::Str),
-                ("age", T::Int),
             ])),
         ),
         ("binary", T::Bool),
@@ -74,7 +73,7 @@ fn fixture() -> Fixture {
         "c2",
         &[("a.txt", b"one\nTWO\nthree\n"), ("bin.dat", &[0u8, 1, 2]), ("new.txt", b"fresh\n"), ("src/deep/x.rs", b"fn x() {}\n")],
     );
-    repo.post("/branches", &json!({"branchName": "feature/x", "fromCommitId": c2.id})).send().expect(201);
+    repo.post("/branches", &json!({"branchName": "feature/x", "from": c2.id})).send().expect(201);
     let c3 = push1(
         &repo,
         "main",
@@ -99,7 +98,7 @@ fn file<'a>(diff: &'a serde_json::Value, path: &str) -> &'a serde_json::Value {
 #[test]
 fn compare_path_form_without_patch() {
     let f = fixture();
-    let v = f.repo.get(&format!("/compare/{}...{}", f.c1.id, f.c2.id)).send().ok();
+    let v = f.repo.get(&format!("/compare?base={}&head={}", f.c1.id, f.c2.id)).send().ok();
     assert_shape(&v, &diff_shape());
     assert_eq!(v["baseCommitId"], json!(f.c1.id));
     assert_eq!(v["headCommitId"], json!(f.c2.id));
@@ -134,7 +133,7 @@ fn compare_path_form_without_patch() {
 #[test]
 fn compare_with_patch_reports_line_counts_and_patch_text() {
     let f = fixture();
-    let v = f.repo.get(&format!("/compare/{}...{}", f.c2.id, f.c3.id)).query("patch", "true").send().ok();
+    let v = f.repo.get(&format!("/compare?base={}&head={}", f.c2.id, f.c3.id)).query("patch", "true").send().ok();
     assert_shape(&v, &diff_shape());
     let a = file(&v, "a.txt");
     assert_eq!(a["changeType"], json!("MODIFIED"));
@@ -157,9 +156,9 @@ fn compare_ignore_whitespace_flag() {
     let repo = new_repo();
     let c1 = push1(&repo, "main", None, "c1", &[("w.txt", b"a b\nc\n")]);
     let c2 = push1(&repo, "main", Some(&c1.id), "c2", &[("w.txt", b"a   b\nc\n")]);
-    let plain = repo.get(&format!("/compare/{}...{}", c1.id, c2.id)).query("patch", "true").send().ok();
+    let plain = repo.get(&format!("/compare?base={}&head={}", c1.id, c2.id)).query("patch", "true").send().ok();
     assert_eq!(file(&plain, "w.txt")["linesAdded"], json!(1));
-    let ws = repo.get(&format!("/compare/{}...{}", c1.id, c2.id)).query("patch", "true").query("ignoreWhitespace", "true").send().ok();
+    let ws = repo.get(&format!("/compare?base={}&head={}", c1.id, c2.id)).query("patch", "true").query("ignoreWhitespace", "true").send().ok();
     assert_shape(&ws, &diff_shape());
     assert_eq!(file(&ws, "w.txt")["linesAdded"], json!(0));
     assert_eq!(file(&ws, "w.txt")["linesDeleted"], json!(0));
@@ -168,22 +167,22 @@ fn compare_ignore_whitespace_flag() {
 #[test]
 fn compare_forms_are_equivalent() {
     let f = fixture();
-    let by_commits = f.repo.get(&format!("/compare/{}...{}", f.c1.id, f.c3.id)).send().ok();
+    let by_commits = f.repo.get(&format!("/compare?base={}&head={}", f.c1.id, f.c3.id)).send().ok();
     let by_query = f.repo.get("/compare").query("base", &f.c1.id).query("head", &f.c3.id).send().ok();
     assert_eq!(by_commits, by_query);
     // branches on either side, nested branch names included
-    let by_branch = f.repo.get("/compare/main...feature/x").send().ok();
+    let by_branch = f.repo.get("/compare?base=main&head=feature/x").send().ok();
     assert_eq!(by_branch["baseCommitId"], json!(f.c3.id));
     assert_eq!(by_branch["headCommitId"], json!(f.c2.id));
-    let nested_base = f.repo.get("/compare/feature/x...main").send().ok();
+    let nested_base = f.repo.get("/compare?base=feature/x&head=main").send().ok();
     assert_eq!(nested_base["baseCommitId"], json!(f.c2.id));
     assert_eq!(nested_base["headCommitId"], json!(f.c3.id));
-    let both = f.repo.get("/compare/feature/x...feature/x").send().ok();
+    let both = f.repo.get("/compare?base=feature/x&head=feature/x").send().ok();
     assert_eq!(both["identical"], json!(true));
     assert_eq!(both["files"], json!([]));
     assert_eq!(both["stats"]["filesChanged"], json!(0));
     // commit id on one side, branch on the other
-    let mixed = f.repo.get(&format!("/compare/{}...main", f.c1.id)).send().ok();
+    let mixed = f.repo.get(&format!("/compare?base={}&head=main", f.c1.id)).send().ok();
     assert_eq!(mixed["headCommitId"], json!(f.c3.id));
     let q = f.repo.get("/compare").query("base", "feature/x").query("head", "main").send().ok();
     assert_eq!(q, nested_base);
@@ -192,20 +191,18 @@ fn compare_forms_are_equivalent() {
 #[test]
 fn compare_errors() {
     let f = fixture();
-    expect_v1_error(f.repo.get("/compare/main...nope").send(), 404, "REF_NOT_FOUND");
-    expect_v1_error(f.repo.get("/compare/nope...main").send(), 404, "REF_NOT_FOUND");
-    expect_v1_error(f.repo.get("/compare/main").send(), 400, "INVALID_ARGUMENT");
-    expect_v1_error(f.repo.get("/compare/main...").send(), 400, "INVALID_ARGUMENT");
-    expect_v1_error(f.repo.get("/compare").query("base", "a..b").query("head", "main").send(), 400, "INVALID_ARGUMENT");
-    expect_v1_error(f.repo.get("/compare").query("base", "main").query("head", "nope").send(), 404, "REF_NOT_FOUND");
+    expect_error(f.repo.get("/compare?base=main&head=nope").send(), 404, "ref_not_found");
+    expect_error(f.repo.get("/compare?base=nope&head=main").send(), 404, "ref_not_found");
+    expect_error(f.repo.get("/compare").query("base", "a..b").query("head", "main").send(), 400, "invalid_request");
+    expect_error(f.repo.get("/compare").query("base", "main").query("head", "nope").send(), 404, "ref_not_found");
     // a branch that exists but has no commits is a conflict, not a 404
     f.repo.post("/branches", &json!({"branchName": "empty"})).send().expect(201);
     // (created from the default branch head, so give it a repo with none)
     let fresh = new_repo();
     fresh.post("/branches", &json!({"branchName": "empty"})).send().expect(201);
-    expect_v1_error(fresh.get("/compare/empty...empty").send(), 409, "BRANCH_OPERATION_FAILED");
+    expect_error(fresh.get("/compare?base=empty&head=empty").send(), 409, "branch_operation_failed");
     let stranger = new_user();
-    expect_v1_error(req("GET", &f.repo.api("/compare/main...feature/x")).auth(&stranger.jwt()).send(), 403, "PERMISSION_DENIED");
+    expect_error(req("GET", &f.repo.api("/compare?base=main&head=feature/x")).auth(&stranger.jwt()).send(), 403, "permission_denied");
 }
 
 // ------------------------------------------------------------------ commit diff
@@ -217,7 +214,7 @@ fn commit_diff_against_parent_and_root() {
     assert_shape(&v, &diff_shape());
     assert_eq!(v["baseCommitId"], json!(f.c2.id));
     assert_eq!(v["headCommitId"], json!(f.c3.id));
-    assert_eq!(v, f.repo.get(&format!("/compare/{}...{}", f.c2.id, f.c3.id)).send().ok());
+    assert_eq!(v, f.repo.get(&format!("/compare?base={}&head={}", f.c2.id, f.c3.id)).send().ok());
 
     let root = f.repo.get(&format!("/commits/{}/diff", f.c1.id)).send().ok();
     assert_shape(&root, &diff_shape());
@@ -233,8 +230,8 @@ fn commit_diff_against_parent_and_root() {
 #[test]
 fn commit_diff_errors() {
     let f = fixture();
-    expect_v1_error(f.repo.get(&format!("/commits/{}/diff", "a".repeat(64))).send(), 404, "COMMIT_NOT_FOUND");
-    expect_v1_error(f.repo.get("/commits/bad.id/diff").send(), 400, "INVALID_ARGUMENT");
+    expect_error(f.repo.get(&format!("/commits/{}/diff", "a".repeat(64))).send(), 404, "commit_not_found");
+    expect_error(f.repo.get("/commits/bad.id/diff").send(), 400, "invalid_request");
 }
 
 // ------------------------------------------------------------------ history
@@ -253,9 +250,9 @@ fn history_url_forms_agree() {
     assert!(!entries.is_empty());
     assert_eq!(by_path["totalCommits"].as_u64().unwrap() as usize, entries.len());
 
-    let by_query = f.repo.get("/history").query("path", "src/deep/x.rs").send().ok();
+    let by_query = f.repo.get(&format!("/history/{}", "src/deep/x.rs")).send().ok();
     assert_eq!(by_query, by_path);
-    let old_route = f.repo.get("/files/new.txt/history").send().ok();
+    let old_route = f.repo.get("/history/new.txt").send().ok();
     assert_eq!(old_route["filePath"], json!("new.txt"));
     assert_eq!(old_route, f.repo.get("/history/new.txt").send().ok());
 }
@@ -270,14 +267,14 @@ fn history_lists_commits_touching_the_file_newest_first() {
     assert_eq!(v["totalCommits"], json!(3));
     let types: Vec<&str> = v["commits"].as_array().unwrap().iter().map(|c| c["changeType"].as_str().unwrap()).collect();
     assert!(types.iter().all(|t| ["ADDED", "MODIFIED", "DELETED", "RENAMED", "COPIED"].contains(t)), "{types:?}");
-    assert!(v["commits"][0]["createdAt"].as_str().is_some_and(is_local_dt));
+    assert!(v["commits"][0]["createdAt"].as_str().is_some_and(is_api_dt));
     // limit
     let v = f.repo.get("/history/a.txt").query("limit", "2").send().ok();
     assert_eq!(v["totalCommits"], json!(2));
-    let v = f.repo.get("/history").query("path", "a.txt").query("limit", "1").send().ok();
+    let v = f.repo.get(&format!("/history/{}", "a.txt")).query("limit", "1").send().ok();
     assert_eq!(v["totalCommits"], json!(1));
     // a branch (nested name) selects the starting point
-    let v = f.repo.get("/history/a.txt").query("branch", "feature/x").send().ok();
+    let v = f.repo.get("/history/a.txt").query("ref", "feature/x").send().ok();
     assert_eq!(v["commits"][0]["commitId"], json!(f.c2.id));
     assert_eq!(v["currentBlobHash"], json!(sha256_hex(b"one\nTWO\nthree\n")));
 }
@@ -297,15 +294,14 @@ fn history_of_a_deleted_file() {
 #[test]
 fn history_errors() {
     let f = fixture();
-    expect_v1_error(f.repo.get("/history/never-existed.txt").send(), 404, "FILE_NOT_FOUND");
-    expect_v1_error(f.repo.get("/history/a.txt").query("branch", "nope").send(), 404, "BRANCH_NOT_FOUND");
-    expect_v1_error(f.repo.get("/history/a.txt").query("branch", "a..b").send(), 400, "INVALID_ARGUMENT");
-    for bad in [".fullrepo/x", "a\\b", "src//x", "a/.git/b"] {
-        expect_v1_error(f.repo.get("/history").query("path", bad).send(), 400, "INVALID_ARGUMENT");
+    expect_error(f.repo.get("/history/never-existed.txt").send(), 404, "file_not_found");
+    expect_error(f.repo.get("/history/a.txt").query("ref", "nope").send(), 404, "ref_not_found");
+    expect_error(f.repo.get("/history/a.txt").query("ref", "a..b").send(), 400, "invalid_request");
+    for bad in [".fullrepo/x", "src//x", "a/.git/b"] {
+        expect_error(f.repo.get(&format!("/history/{}", bad)).send(), 400, "invalid_request");
     }
-    // `path` is mandatory for the query form (400, see regressions.rs)
     let stranger = new_user();
-    expect_v1_error(req("GET", &f.repo.api("/history/a.txt")).auth(&stranger.jwt()).send(), 403, "PERMISSION_DENIED");
+    expect_error(req("GET", &f.repo.api("/history/a.txt")).auth(&stranger.jwt()).send(), 403, "permission_denied");
 }
 
 // ------------------------------------------------------------------ blame
@@ -326,17 +322,20 @@ fn blame_forms_and_shape() {
     assert_eq!(lines[0]["lineNumber"], json!(1));
     assert_eq!(lines[3]["lineNumber"], json!(4));
     assert_eq!(v["totalLines"].as_u64().unwrap() as usize, lines.len());
-    assert_eq!(lines[0]["commitId"], json!(f.c3.id));
-    assert_eq!(lines[0]["commitMessage"], json!("c3"));
-    assert_eq!(v["uniqueCommits"], json!(1));
+    // every line belongs to the commit that last changed it
+    let owners: Vec<&str> = lines.iter().map(|l| l["commitId"].as_str().unwrap()).collect();
+    assert_eq!(owners, [f.c1.id.as_str(), f.c2.id.as_str(), f.c1.id.as_str(), f.c3.id.as_str()]);
+    assert_eq!(lines[0]["commitMessage"], json!("c1"));
+    assert_eq!(lines[3]["commitMessage"], json!("c3"));
+    assert_eq!(v["uniqueCommits"], json!(3));
 
-    assert_eq!(f.repo.get("/blame").query("path", "a.txt").send().ok(), v);
-    assert_eq!(f.repo.get("/files/a.txt/blame").send().ok(), v);
+    assert_eq!(f.repo.get(&format!("/blame/{}", "a.txt")).send().ok(), v);
+    assert_eq!(f.repo.get("/blame/a.txt").send().ok(), v);
     // at a commit id and at a nested branch name
-    let at = f.repo.get("/blame/a.txt").query("commit", &f.c1.id).send().ok();
+    let at = f.repo.get("/blame/a.txt").query("ref", &f.c1.id).send().ok();
     assert_eq!(at["commitId"], json!(f.c1.id));
     assert_eq!(at["lines"][1]["content"], json!("two"));
-    let at = f.repo.get("/blame/a.txt").query("commit", "feature/x").send().ok();
+    let at = f.repo.get("/blame/a.txt").query("ref", "feature/x").send().ok();
     assert_eq!(at["commitId"], json!(f.c2.id));
     assert_eq!(at["lines"][1]["content"], json!("TWO"));
     // nested path
@@ -359,11 +358,11 @@ fn blame_of_a_binary_file_has_no_lines() {
 #[test]
 fn blame_errors() {
     let f = fixture();
-    expect_v1_error(f.repo.get("/blame/nothing.txt").send(), 404, "FILE_NOT_FOUND");
-    expect_v1_error(f.repo.get("/blame/gone.txt").send(), 404, "FILE_NOT_FOUND");
-    expect_v1_error(f.repo.get("/blame/a.txt").query("commit", "nope").send(), 404, "REF_NOT_FOUND");
-    expect_v1_error(f.repo.get("/blame/a.txt").query("commit", "a..b").send(), 400, "INVALID_ARGUMENT");
-    expect_v1_error(f.repo.get("/blame").query("path", ".fullrepo/x").send(), 400, "INVALID_ARGUMENT");
+    expect_error(f.repo.get("/blame/nothing.txt").send(), 404, "file_not_found");
+    expect_error(f.repo.get("/blame/gone.txt").send(), 404, "file_not_found");
+    expect_error(f.repo.get("/blame/a.txt").query("ref", "nope").send(), 404, "ref_not_found");
+    expect_error(f.repo.get("/blame/a.txt").query("ref", "a..b").send(), 400, "invalid_request");
+    expect_error(f.repo.get(&format!("/blame/{}", ".fullrepo/x")).send(), 400, "invalid_request");
 }
 
 // ------------------------------------------------------------------ content
@@ -391,16 +390,16 @@ fn content_returns_raw_bytes_with_identifying_headers() {
 #[test]
 fn content_errors() {
     let f = fixture();
-    expect_v1_error(f.repo.get("/content/missing.txt").send(), 404, "FILE_NOT_FOUND");
-    expect_v1_error(f.repo.get("/content/gone.txt").send(), 404, "FILE_NOT_FOUND");
-    expect_v1_error(f.repo.get("/content/a.txt").query("ref", "nope").send(), 404, "REF_NOT_FOUND");
-    expect_v1_error(f.repo.get("/content/a.txt").query("ref", "a..b").send(), 400, "INVALID_ARGUMENT");
-    expect_v1_error(f.repo.get("/content/.fullrepo/config").send(), 400, "INVALID_ARGUMENT");
+    expect_error(f.repo.get("/content/missing.txt").send(), 404, "file_not_found");
+    expect_error(f.repo.get("/content/gone.txt").send(), 404, "file_not_found");
+    expect_error(f.repo.get("/content/a.txt").query("ref", "nope").send(), 404, "ref_not_found");
+    expect_error(f.repo.get("/content/a.txt").query("ref", "a..b").send(), 400, "invalid_request");
+    expect_error(f.repo.get("/content/.fullrepo/config").send(), 400, "invalid_request");
     // file exists at c2 but not at c1
-    expect_v1_error(f.repo.get("/content/new.txt").query("ref", &f.c1.id).send(), 404, "FILE_NOT_FOUND");
+    expect_error(f.repo.get("/content/new.txt").query("ref", &f.c1.id).send(), 404, "file_not_found");
     let stranger = new_user();
-    expect_v1_error(req("GET", &f.repo.api("/content/a.txt")).auth(&stranger.jwt()).send(), 403, "PERMISSION_DENIED");
+    expect_error(req("GET", &f.repo.api("/content/a.txt")).auth(&stranger.jwt()).send(), 403, "permission_denied");
     // the default branch has no commits in a fresh repo
     let fresh = new_repo();
-    expect_v1_error(fresh.get("/content/a.txt").send(), 404, "REF_NOT_FOUND");
+    expect_error(fresh.get("/content/a.txt").send(), 404, "ref_not_found");
 }

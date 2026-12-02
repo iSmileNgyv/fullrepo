@@ -13,7 +13,7 @@ use support::*;
 
 /// The known pack from DESIGN §6.1: objects "hello\n" and "" (empty), uncompressed body.
 const KNOWN_BODY_HEX: &str = concat!(
-    "43565031",                                                         // "CVP1"
+    "46525031",                                                         // "FRP1"
     "00000002",                                                         // count = 2
     "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03", // sha256("hello\n")
     "0000000000000006",                                                 // len = 6
@@ -65,16 +65,13 @@ fn rust_encoder_produces_the_known_pack() {
     assert_eq!(got[1], (ObjectId::hash_bytes(b""), Vec::new()));
 }
 
-/// Decodes the server-side fixture if the server project has produced it
-/// (`server/src/test/resources/v2/known.pack.hex`, uncompressed body as hex).
+/// Decodes the server's pack fixture (`fullrepo-server/tests/fixtures/known.pack.hex`,
+/// uncompressed body as hex).
 #[test]
 fn server_known_pack_fixture_decodes() {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../server/src/test/resources/v2/known.pack.hex");
-    let Ok(text) = std::fs::read_to_string(&p) else {
-        eprintln!("skipping: {} not present", p.display());
-        return;
-    };
+        .join("../fullrepo-server/tests/fixtures/known.pack.hex");
+    let text = std::fs::read_to_string(&p).unwrap();
     let body = unhex(&text);
     assert_eq!(
         body,

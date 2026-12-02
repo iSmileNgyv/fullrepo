@@ -8,6 +8,7 @@ use crate::{
 };
 use axum::{
     extract::{Extension, Path, State},
+    http::StatusCode,
     routing::get,
     Json, Router,
 };
@@ -113,7 +114,7 @@ async fn find(
     .ok_or_else(|| {
         ApiError::new(
             404,
-            "RELEASE_NOT_FOUND",
+            "release_not_found",
             match version {
                 Some(version) => format!("Release not found: {version}"),
                 None => format!("No releases found for repository: {key}"),
@@ -211,7 +212,7 @@ async fn create(
     Extension(user): Extension<User>,
     Path(key): Path<String>,
     Input(input): Input<Create>,
-) -> Result<Json<Release>> {
+) -> Result<(StatusCode, Json<Release>)> {
     check_key(&key)?;
     let repo = authorized(&state.pool, &user, &key, Access::Push).await?;
     let mut tx = state.pool.begin().await?;
@@ -227,9 +228,7 @@ async fn create(
             .bind(&user.email)
             .fetch_optional(&mut *tx)
             .await?
-            .ok_or_else(|| {
-                ApiError::new(500, "RUNTIME_ERROR", "An error occurred: User not found")
-            })?;
+            .ok_or_else(|| ApiError::internal("release author not found"))?;
     let head = commits::head(&mut tx, repo.id, &branch)
         .await?
         .ok_or_else(|| ApiError::bad("Cannot create release: default branch has no commits"))?;
@@ -263,7 +262,7 @@ async fn create(
     .ok_or_else(|| {
         ApiError::new(
             409,
-            "RELEASE_ALREADY_EXISTS",
+            "release_already_exists",
             format!("Release version already exists: {version}"),
         )
     })?;
@@ -271,11 +270,7 @@ async fn create(
     let mut tasks = Vec::new();
     for issue in input.jira_issue_keys.unwrap_or_default() {
         if !issues.insert(issue.clone()) {
-            return Err(ApiError::new(
-                500,
-                "RUNTIME_ERROR",
-                "An error occurred: duplicate release task",
-            ));
+            return Err(ApiError::bad(format!("Duplicate release task: {issue}")));
         }
         sqlx::query("INSERT INTO fullrepo_release_tasks (release_id,jira_issue_key,jira_issue_type,version_type)
             VALUES ($1,$2,'Story','MINOR')").bind(id).bind(&issue).execute(&mut *tx).await?;
@@ -287,14 +282,17 @@ async fn create(
         });
     }
     tx.commit().await?;
-    Ok(Json(Release {
-        id,
-        version,
-        version_type: input.version_type,
-        message: input.message,
-        snapshot_commit_id: Some(head),
-        created_by: Some(user.email),
-        created_at: Some(created_at),
-        tasks,
-    }))
+    Ok((
+        StatusCode::CREATED,
+        Json(Release {
+            id,
+            version,
+            version_type: input.version_type,
+            message: input.message,
+            snapshot_commit_id: Some(head),
+            created_by: Some(user.email),
+            created_at: Some(created_at),
+            tasks,
+        }),
+    ))
 }

@@ -25,7 +25,7 @@ pub struct Commit {
     pub files: FileMap,
 }
 
-/// Lenient wire/disk shape: accepts the v1 API field names and unknown fields.
+/// Lenient wire/disk shape: accepts unknown fields and `null` values.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawCommit {
@@ -34,11 +34,7 @@ struct RawCommit {
     #[serde(default)]
     parent: Option<String>,
     #[serde(default)]
-    parent_commit_id: Option<String>,
-    #[serde(default)]
     merge_parent: Option<String>,
-    #[serde(default)]
-    merge_parent_commit_id: Option<String>,
     #[serde(default)]
     message: Option<String>,
     #[serde(default)]
@@ -60,8 +56,8 @@ impl<'de> Deserialize<'de> for Commit {
         let r = RawCommit::deserialize(d)?;
         Ok(Commit {
             id: r.id.unwrap_or_default(),
-            parent: non_empty(r.parent).or(non_empty(r.parent_commit_id)),
-            merge_parent: non_empty(r.merge_parent).or(non_empty(r.merge_parent_commit_id)),
+            parent: non_empty(r.parent),
+            merge_parent: non_empty(r.merge_parent),
             message: r.message.unwrap_or_default(),
             timestamp: r.timestamp.unwrap_or_default(),
             author_uid: r.author_uid,
@@ -108,7 +104,7 @@ pub fn timestamp_millis(ts: &str) -> i64 {
 }
 
 impl Commit {
-    /// Build a new commit with a canonical v2 id.
+    /// Build a new commit with its canonical id.
     pub fn new(
         parent: Option<String>,
         merge_parent: Option<String>,
@@ -131,7 +127,7 @@ impl Commit {
         c
     }
 
-    /// v2 canonical id: sha256 of the compact JSON of parent, mergeParent, message,
+    /// Canonical id: sha256 of the compact JSON of parent, mergeParent, message,
     /// timestamp, files (in that order).
     pub fn canonical_id(&self) -> String {
         let c = Canonical {
@@ -145,7 +141,7 @@ impl Commit {
         sha256_hex(&bytes)
     }
 
-    /// True if the id equals the canonical v2 id.
+    /// True if the id equals the canonical id.
     pub fn has_canonical_id(&self) -> bool {
         self.id == self.canonical_id()
     }
@@ -311,10 +307,9 @@ mod tests {
     }
 
     #[test]
-    fn reads_v1_field_names_and_unknown_fields() {
-        let j = br#"{"id":"x1","parent":null,"parentCommitId":"p0","mergeParent":null,
-            "mergeParentCommitId":null,"message":"m","timestamp":"2026-01-04T10:15:30.123456Z",
-            "files":{},"somethingNew":1}"#;
+    fn reads_unknown_fields() {
+        let j = br#"{"id":"x1","parent":"p0","mergeParent":null,"message":"m",
+            "timestamp":"2026-01-04T10:15:30.123456Z","files":{},"somethingNew":1}"#;
         let c = Commit::from_json(j).unwrap();
         assert_eq!(c.parent.as_deref(), Some("p0"));
         assert_eq!(c.merge_parent, None);

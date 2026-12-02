@@ -12,7 +12,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
 };
-use chrono::{Duration, Local, NaiveDateTime, Utc};
+use chrono::{Duration, NaiveDateTime, Utc};
 use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
@@ -40,7 +40,7 @@ struct Claims {
 }
 
 pub fn now() -> NaiveDateTime {
-    Local::now().naive_local()
+    Utc::now().naive_utc()
 }
 
 pub fn routes() -> Router<AppState> {
@@ -54,11 +54,11 @@ pub fn routes() -> Router<AppState> {
 }
 
 pub fn unauthorized() -> ApiError {
-    ApiError::new(401, "UNAUTHORIZED", "Unauthorized")
+    ApiError::new(401, "unauthorized", "Unauthorized")
 }
 
 fn invalid_credentials() -> ApiError {
-    ApiError::new(401, "INVALID_CREDENTIALS", "Invalid email or password")
+    ApiError::new(401, "invalid_credentials", "Invalid email or password")
 }
 
 pub async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<User> {
@@ -96,7 +96,7 @@ pub async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<User>
     let candidates = sqlx::query_as::<_, (i64, String, String, i64, String)>(
         "SELECT u.id, u.user_uid, u.email, t.id, t.token_hash
          FROM fullrepo_users u JOIN fullrepo_user_tokens t ON t.user_id = u.id
-         WHERE (u.email = $1 OR u.user_uid = $1) AND u.is_active
+         WHERE (u.email = lower($1) OR u.user_uid = $1) AND u.is_active
            AND t.token_prefix = $2 AND NOT t.is_revoked AND (t.expires_at IS NULL OR t.expires_at > $3)",
     ).bind(identifier).bind(prefix).bind(now()).fetch_all(&state.pool).await?;
     for (user_id, user_uid, email, token_id, hash) in candidates {
@@ -192,7 +192,8 @@ impl Credentials {
         let email = self
             .email
             .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| ApiError::validation("email", "Email is required"))?;
+            .ok_or_else(|| ApiError::validation("email", "Email is required"))?
+            .to_lowercase();
         if email.encode_utf16().count() > 255 {
             return Err(ApiError::validation(
                 "email",
@@ -346,7 +347,7 @@ async fn current_user(Extension(user): Extension<User>) -> Json<User> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TokenRequest {
+struct TokenRequest {
     token_name: Option<String>,
     expires_in_days: Option<i32>,
 }
@@ -367,42 +368,23 @@ struct TokenSummary {
     revoked: bool,
 }
 
-pub async fn new_token(
-    pool: &PgPool,
-    user: &User,
-    input: TokenRequest,
-    validate: bool,
-) -> Result<Value> {
+async fn new_token(pool: &PgPool, user: &User, input: TokenRequest) -> Result<Value> {
     let name = input
         .token_name
         .filter(|name| !name.trim().is_empty())
-        .ok_or_else(|| {
-            if validate {
-                ApiError::validation("tokenName", "Token name is required")
-            } else {
-                ApiError::bad("Token name cannot be empty")
-            }
-        })?;
-    if validate {
-        if !(3..=100).contains(&name.encode_utf16().count()) {
+        .ok_or_else(|| ApiError::validation("tokenName", "Token name is required"))?;
+    if !(3..=100).contains(&name.encode_utf16().count()) {
+        return Err(ApiError::validation(
+            "tokenName",
+            "Token name must be between 3 and 100 characters",
+        ));
+    }
+    if let Some(days) = input.expires_in_days {
+        if !(1..=3650).contains(&days) {
             return Err(ApiError::validation(
-                "tokenName",
-                "Token name must be between 3 and 100 characters",
+                "expiresInDays",
+                "Expiration must be between 1 and 3650 days",
             ));
-        }
-        if let Some(days) = input.expires_in_days {
-            if days < 1 {
-                return Err(ApiError::validation(
-                    "expiresInDays",
-                    "Expiration must be at least 1 day",
-                ));
-            }
-            if days > 3650 {
-                return Err(ApiError::validation(
-                    "expiresInDays",
-                    "Expiration cannot exceed 3650 days (10 years)",
-                ));
-            }
         }
     }
     let raw_token = format!("fr_{}", random_token()?);
@@ -411,7 +393,6 @@ pub async fn new_token(
     let created = now();
     let expires = input
         .expires_in_days
-        .filter(|&days| days > 0)
         .map(|days| {
             created
                 .checked_add_signed(Duration::days(i64::from(days)))
@@ -434,7 +415,7 @@ async fn create_token(
     Extension(user): Extension<User>,
     Input(input): Input<TokenRequest>,
 ) -> Result<Json<Value>> {
-    Ok(Json(new_token(&state.pool, &user, input, false).await?))
+    Ok(Json(new_token(&state.pool, &user, input).await?))
 }
 
 async fn list_tokens(

@@ -27,7 +27,6 @@ pub struct Repository {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
     pub default_branch: Option<String>,
-    pub versioning_mode: Option<String>,
     /// All `section.key` → value pairs.
     pub values: Vec<(String, String)>,
 }
@@ -89,8 +88,7 @@ impl Repository {
         crate::fsutil::atomic_write(&vcs.join("refs/heads").join(DEFAULT_BRANCH), b"")?;
         crate::fsutil::atomic_write(
             &vcs.join("config"),
-            format!("[repository]\ndefault_branch={DEFAULT_BRANCH}\nversioning_mode=project\n")
-                .as_bytes(),
+            format!("[repository]\ndefault_branch={DEFAULT_BRANCH}\n").as_bytes(),
         )?;
         crate::fsutil::atomic_write(
             &vcs.join("HEAD"),
@@ -264,9 +262,6 @@ fn parse_config(text: &str) -> Config {
             let (k, v) = (k.trim(), v.trim().to_string());
             if section == "repository" && k == "default_branch" {
                 cfg.default_branch = Some(v.clone());
-            }
-            if section == "repository" && k == "versioning_mode" {
-                cfg.versioning_mode = Some(v.clone());
             }
             cfg.values.push((format!("{section}.{k}"), v));
         }

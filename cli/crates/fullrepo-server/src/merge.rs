@@ -1,9 +1,9 @@
 use crate::{
+    browse::save_blob,
     commits::{self, Graph, Snapshot, Stored},
     error::{ApiError, Result},
     repositories::Repository,
     storage::{self, storage_path},
-    v1::save_blob,
     AppState,
 };
 use fullrepo_core::{line_merge, ObjectId};
@@ -35,7 +35,7 @@ pub fn validate_strategy(strategy: Option<&str>) -> Result<()> {
 }
 
 pub fn operation(message: impl Into<String>) -> ApiError {
-    ApiError::new(409, "BRANCH_OPERATION_FAILED", message)
+    ApiError::new(409, "branch_operation_failed", message)
 }
 
 pub async fn analyze(
@@ -281,7 +281,7 @@ impl Plan {
         auto_resolve: bool,
     ) -> Result<Snapshot> {
         if !self.conflicts.is_empty() && !auto_resolve {
-            return Err(ApiError::new(409,"MERGE_CONFLICT",format!(
+            return Err(ApiError::new(409,"merge_conflict",format!(
                 "Merge has {} conflict(s). Please resolve conflicts manually or use autoResolve=true",self.conflicts.len()))
                 .with_extra(json!({"conflicts":self.conflicts})));
         }
@@ -322,7 +322,7 @@ pub async fn rebase(
     let mut tip = target.to_owned();
     let mut created = 0;
     for id in chain {
-        let original = crate::v1::load_commit(&mut *conn, repo.id, &id)
+        let original = crate::browse::load_commit(&mut *conn, repo.id, &id)
             .await?
             .ok_or_else(|| operation(format!("Commit not found: {id}")))?;
         let plan = plan(
@@ -341,7 +341,7 @@ pub async fn rebase(
         if !plan.conflicts.is_empty() && !auto_resolve {
             return Err(ApiError::new(
                 409,
-                "MERGE_CONFLICT",
+                "merge_conflict",
                 format!(
                     "Rebase has {} conflict(s) while replaying commit {id}. Please resolve conflicts manually or use autoResolve=true",
                     plan.conflicts.len()

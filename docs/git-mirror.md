@@ -1,4 +1,4 @@
-# AI Hub: push mirror to a Git remote (design note, not implemented)
+# Push mirror to a Git remote (design note, not implemented)
 
 Status: **not implemented**. FullRepo has no Git interoperability anywhere (server, CLI, or core);
 the only mentions of `.git` are path-reservation rules. The server image
@@ -11,7 +11,7 @@ own, not a thin layer over existing code.
 | FullRepo | Git |
 |---|---|
 | Blob id = SHA-256 of raw bytes (`ObjectId`) | Blob id = SHA-1 of `blob <len>\0<bytes>` (or SHA-256 in experimental sha256 repos) |
-| Commit = flat snapshot `{path -> blobHash}` (table `fullrepo_commits.files_json`) | Commit -> tree objects (nested, one per directory) -> blobs |
+| Commit = flat snapshot `{path -> blobHash}` (column `fullrepo_commits.files`) | Commit -> tree objects (nested, one per directory) -> blobs |
 | Commit id = UUID (server-made) or SHA-256 of canonical JSON (CLI); fixed, never recomputed | Commit id = hash of the commit object including tree, parents, author/committer with timezone |
 | Author = opaque `author_uid` string, timestamp = ISO-8601 millis | Author/committer = `name <email> unix-ts tz` |
 | Branch = row in `fullrepo_branch_heads` | `refs/heads/*` |
@@ -81,16 +81,16 @@ leak through `ps` or logs).
 * Incremental: per branch, push only commits whose `git_commit_map` row is missing; first run seeds
   the full history.
 * Fast-forward only by default (`force=false`): a rejected non-FF push marks the run `failed` with
-  the remote message; AI Hub decides whether to set `force`. Use `--force-with-lease=<ref>:<last pushed sha>`
+  the remote message; the repository owner decides whether to set `force`. Use `--force-with-lease=<ref>:<last pushed sha>`
   when `force=true`, never plain `--force`.
 * Branch deletions in FullRepo are not propagated unless `deleteMissing` is added explicitly.
-* Rebase merges in AI Hub rewrite nothing on the target, so a mirror stays fast-forward; only squash/
+* Server-side rebase merges rewrite nothing on the target, so a mirror stays fast-forward; only squash/
   rewritten branches would need `force`.
 * One run per repository at a time: take `lock(repo)` only to snapshot the branch heads, release it
   before the network push; guard re-entry with `last_status='running'` (compare-and-set update).
 * Run in a `tokio::spawn`ed task; the HTTP trigger returns immediately.
 
-### 4. API (v1 style, camelCase, errors via `ApiError`)
+### 4. API (camelCase, errors via `ApiError`)
 
 | Endpoint | Perm | Body / result |
 |---|---|---|
@@ -112,9 +112,9 @@ Redact tokens from every error/log string before storing `last_error`. Optionall
   tree; second sync pushes only new commits; non-FF rejection; token never appears in responses.
 * Contract (`contract-tests/tests/mirror.rs`): config round-trip, permission matrix, 409 on busy.
 
-### 6. Open questions for AI Hub
+### 6. Open questions
 
-* Author identity: FullRepo has only `author_uid`; AI Hub should pass a real `name <email>` string in
+* Author identity: FullRepo has only `author_uid`; clients should pass a real `name <email>` string in
   `author` (the new `POST /commits` stores it verbatim) so the mirror can split it.
 * Executable bits / symlinks: not representable today; decide whether to add a mode to snapshots
   (a format change touching CLI and server) or accept `100644` everywhere.

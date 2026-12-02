@@ -1,11 +1,11 @@
 use crate::{
     auth::User,
+    browse::{load_commit, load_commit_or_tag},
     commits::Snapshot,
     error::{ApiError, Params, Result},
     files, merge,
     repositories::{authorized, check_key, Access, Repository},
     storage::{self, storage_path},
-    v1::{load_commit, load_commit_or_tag, valid_ref},
     AppState,
 };
 use axum::{
@@ -13,7 +13,7 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use fullrepo_core::line_merge::{line_changes, LineChange};
+use fullrepo_core::line_merge::{is_binary, line_changes, LineChange};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -23,9 +23,7 @@ use std::{
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/repositories/{key}/compare", get(compare_query))
-        .route("/api/repositories/{key}/compare/", get(compare_query))
-        .route("/api/repositories/{key}/compare/{*spec}", get(compare_path))
+        .route("/api/repositories/{key}/compare", get(compare_refs))
         .route(
             "/api/repositories/{key}/commits/{id}/diff",
             get(commit_diff),
@@ -43,7 +41,7 @@ struct Options {
     ignore_whitespace: bool,
 }
 
-async fn compare_query(
+async fn compare_refs(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Path(key): Path<String>,
@@ -59,51 +57,6 @@ async fn compare_query(
         .head
         .as_deref()
         .ok_or_else(|| ApiError::missing_query("head"))?;
-    compare(&state, &repo, base, head, &query).await
-}
-
-async fn compare_path(
-    State(state): State<AppState>,
-    Extension(user): Extension<User>,
-    Path((key, spec)): Path<(String, String)>,
-    Params(query): Params<Options>,
-) -> Result<Json<Value>> {
-    check_key(&key)?;
-    let repo = authorized(&state.pool, &user, &key, Access::Read).await?;
-    let mut candidates = Vec::new();
-    for (index, _) in spec.char_indices() {
-        let (base, right) = spec.split_at(index);
-        if let Some(head) = right.strip_prefix("...") {
-            if valid_ref(base).is_ok() && valid_ref(head).is_ok() {
-                candidates.push((base, head));
-            }
-        }
-    }
-    let (base, head) = match candidates.as_slice() {
-        [] => {
-            return Err(ApiError::bad(format!(
-                "Invalid compare spec '{spec}': expected <base>...<head>"
-            )))
-        }
-        [candidate] => *candidate,
-        _ => {
-            let mut existing = Vec::new();
-            for (base, head) in candidates {
-                if files::ref_exists(&state.pool, repo.id, base).await?
-                    && files::ref_exists(&state.pool, repo.id, head).await?
-                {
-                    existing.push((base, head));
-                }
-            }
-            if let [candidate] = existing.as_slice() {
-                *candidate
-            } else {
-                return Err(ApiError::bad(format!(
-                    "Ambiguous compare spec '{spec}': use /compare?base=…&head=… instead"
-                )));
-            }
-        }
-    };
     compare(&state, &repo, base, head, &query).await
 }
 
@@ -191,46 +144,20 @@ async fn render(
         };
         let old_blob = old.and_then(|hash| blobs.get(hash));
         let new_blob = new.and_then(|hash| blobs.get(hash));
-        let mut binary = false;
+        let (old_data, new_data) = tokio::join!(load(state, old_blob), load(state, new_blob));
+        let (old_data, new_data) = (old_data?, new_data?);
+        let binary = is_binary(&old_data) || is_binary(&new_data);
         let mut counts = None;
         let mut patch = None;
-        if query.patch {
-            binary = ![old_blob, new_blob]
-                .into_iter()
-                .flatten()
-                .all(|blob| text(path, blob.content_type.as_deref()))
-                || old_blob.is_none() && new_blob.is_none();
-            if !binary {
-                let (old_data, new_data) =
-                    tokio::join!(load(state, old_blob), load(state, new_blob));
-                if let (Ok(old_data), Ok(new_data)) = (old_data, new_data) {
-                    let ignore = query.ignore_whitespace;
-                    let result = tokio::task::spawn_blocking(move || {
-                        render_patch(&old_data, &new_data, ignore)
-                    })
+        if !binary {
+            let ignore = query.ignore_whitespace;
+            let (text, added, deleted) =
+                tokio::task::spawn_blocking(move || render_patch(&old_data, &new_data, ignore))
                     .await
                     .map_err(ApiError::internal)?;
-                    counts = Some((result.1, result.2));
-                    patch = Some(result.0);
-                } else {
-                    binary = true;
-                }
-            }
-        } else if kind != "MODIFIED" {
-            let blob = old_blob.or(new_blob);
-            match blob.filter(|blob| text(path, blob.content_type.as_deref())) {
-                Some(blob) => match load(state, Some(blob)).await {
-                    Ok(data) => {
-                        let lines = data.split_inclusive(|&byte| byte == b'\n').count();
-                        counts = Some(if kind == "ADDED" {
-                            (lines, 0)
-                        } else {
-                            (0, lines)
-                        });
-                    }
-                    Err(_) => binary = true,
-                },
-                None => binary = true,
+            counts = Some((added, deleted));
+            if query.patch {
+                patch = Some(text);
             }
         }
         let (added, deleted) = counts.unwrap_or_default();
@@ -247,45 +174,6 @@ async fn render(
         "baseCommitMessage":base.as_ref().map_or(Some("(empty)"),|base| base.message.as_deref()),
         "headCommitMessage":head.message,"files":entries,"stats":stats,"identical":base.is_some()&&entries.is_empty()}),
     ))
-}
-
-fn text(path: &str, mime: Option<&str>) -> bool {
-    if let Some(mime) = mime {
-        if mime.starts_with("text/")
-            || ["json", "xml", "javascript", "java", "python"]
-                .iter()
-                .any(|fragment| mime.contains(fragment))
-        {
-            return true;
-        }
-    }
-    path.rsplit_once('.').is_some_and(|(_, ext)| {
-        matches!(
-            ext.to_ascii_lowercase().as_str(),
-            "txt"
-                | "md"
-                | "java"
-                | "php"
-                | "kt"
-                | "js"
-                | "ts"
-                | "tsx"
-                | "jsx"
-                | "css"
-                | "scss"
-                | "html"
-                | "xml"
-                | "json"
-                | "yaml"
-                | "yml"
-                | "properties"
-                | "gradle"
-                | "sql"
-                | "sh"
-                | "bat"
-                | "gitignore"
-        )
-    })
 }
 
 async fn load(state: &AppState, blob: Option<&storage::Blob>) -> Result<Vec<u8>> {

@@ -16,13 +16,13 @@ async fn duplicate_release_version_is_409() {
             .auth(&repo.owner.jwt())
             .json(&json!({"version": "1.0.0"}))
             .send();
-        r.expect(200);
+        r.expect(201);
         let r = http
             .req("POST", &repo.api("/releases"))
             .auth(&repo.owner.jwt())
             .json(&json!({"version": "1.0.0"}))
             .send();
-        expect_v1_error(r, 409, "RELEASE_ALREADY_EXISTS");
+        expect_error(r, 409, "release_already_exists");
     })
     .await;
 }
@@ -37,7 +37,7 @@ async fn release_endpoints_enforce_repository_permissions() {
             .expect(200);
         repo.post("/releases", &json!({"version": "1.0.0"}))
             .send()
-            .expect(200);
+            .expect(201);
         let stranger = http.new_user();
         let reader = granted_user(&repo, perms_with(false, &[("canRead", true)]));
         let writer = granted_user(&repo, perms_with(false, &[("canPush", true)]));
@@ -47,38 +47,39 @@ async fn release_endpoints_enforce_repository_permissions() {
             "/releases/1.0.0",
             "/releases/recommend",
         ] {
-            expect_v1_error(
+            expect_error(
                 repo.get(suffix).auth(&stranger.jwt()).send(),
                 403,
-                "PERMISSION_DENIED",
+                "permission_denied",
             );
-            expect_v1_error(
+            expect_error(
                 repo.get(suffix).auth(&writer.jwt()).send(),
                 403,
-                "PERMISSION_DENIED",
+                "permission_denied",
             );
             repo.get(suffix).auth(&reader.jwt()).send().expect(200);
         }
         for user in [&stranger, &reader] {
-            expect_v1_error(
+            expect_error(
                 repo.post("/releases", &json!({})).auth(&user.jwt()).send(),
                 403,
-                "PERMISSION_DENIED",
+                "permission_denied",
             );
         }
         let pat = http.new_pat(&writer, "restricted");
-        expect_v1_error(
+        expect_error(
             repo.post("/releases", &json!({}))
                 .auth(&basic(&writer, &pat))
                 .send(),
-            401,
-            "TOKEN_PERMISSION_REQUIRED",
+            403,
+            "permission_denied",
         );
         let created = repo
             .post("/releases", &json!({"version":"1.0.1"}))
             .auth(&writer.jwt())
             .send()
-            .ok();
+            .expect(201)
+            .json();
         assert_eq!(created["createdBy"], writer.email);
     })
     .await;
@@ -108,7 +109,7 @@ fn release_shape() -> T {
         ("message", T::OptStr),
         ("snapshotCommitId", T::Str),
         ("createdBy", T::OptStr),
-        ("createdAt", T::LocalDt),
+        ("createdAt", T::Dt),
         (
             "tasks",
             arr(obj(vec![
@@ -136,7 +137,7 @@ fn rel(repo: &Repo, method: &str, tail: &str) -> Req {
 }
 
 fn create_release(repo: &Repo, body: Value) -> Value {
-    rel(repo, "POST", "").json(&body).send().ok()
+    rel(repo, "POST", "").json(&body).send().expect(201).json()
 }
 
 #[tokio::test]

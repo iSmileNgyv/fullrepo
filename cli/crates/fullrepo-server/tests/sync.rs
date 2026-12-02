@@ -9,7 +9,7 @@ fn fetch(repo: &Repo, wants: &[&str], haves: &[&str], limit: Option<u64>) -> Val
     if let Some(l) = limit {
         body["limit"] = json!(l);
     }
-    repo.v2post("/commits/fetch", &body).send().ok()
+    repo.sync_post("/commits/fetch", &body).send().ok()
 }
 
 fn chain(repo: &Repo, branch: &str, expected: Option<&str>, n: usize) -> Vec<Cm> {
@@ -30,7 +30,7 @@ fn chain(repo: &Repo, branch: &str, expected: Option<&str>, n: usize) -> Vec<Cm>
         out.push(cm);
     }
     let refs: Vec<&Cm> = out.iter().collect();
-    v2_push_ok(repo, branch, expected, &refs);
+    push_ok(repo, branch, expected, &refs);
     out
 }
 
@@ -38,19 +38,23 @@ fn chain(repo: &Repo, branch: &str, expected: Option<&str>, n: usize) -> Vec<Cm>
 async fn refs_shape_empty_and_populated() {
     run(|http| {
         let repo = http.new_repo();
-        let v = repo.v2get("/refs").send().ok();
+        let v = repo.sync_get("/refs").send().ok();
         assert_shape(
             &v,
             &obj(vec![
                 ("branches", map_of(T::Str)),
                 ("defaultBranch", T::Str),
+                ("tags", map_of(T::Str)),
             ]),
         );
-        assert_eq!(v, json!({"branches": {}, "defaultBranch": "main"}));
+        assert_eq!(
+            v,
+            json!({"branches": {}, "defaultBranch": "main", "tags": {}})
+        );
 
         let cs = chain(&repo, "main", None, 2);
         let other = chain(&repo, "feature/x", None, 1);
-        let v = repo.v2get("/refs").send().ok();
+        let v = repo.sync_get("/refs").send().ok();
         assert_eq!(
             v["branches"],
             json!({"main": cs[1].id, "feature/x": other[0].id})
@@ -63,13 +67,15 @@ async fn refs_shape_empty_and_populated() {
 async fn refs_via_jwt_work_too_and_require_read() {
     run(|http| {
         let repo = http.new_repo();
-        http.req("GET", &repo.v2("/refs"))
+        http.req("GET", &repo.sync("/refs"))
             .auth(&repo.owner.jwt())
             .send()
             .expect(200);
         let none = granted_user(&repo, perms(false));
-        expect_v2_error(
-            http.req("GET", &repo.v2("/refs")).auth(&none.jwt()).send(),
+        expect_error(
+            http.req("GET", &repo.sync("/refs"))
+                .auth(&none.jwt())
+                .send(),
             403,
             "permission_denied",
         );
@@ -78,15 +84,15 @@ async fn refs_via_jwt_work_too_and_require_read() {
 }
 
 #[tokio::test]
-async fn pat_without_token_permission_is_403_in_v2() {
+async fn pat_without_token_permission_is_403() {
     run(|http| {
         let repo = http.new_repo();
         let guest = http.new_user();
         grant(&repo, &guest, perms(true));
         let pat = http.new_pat(&guest, "cli");
-        // v1 would answer 401 TOKEN_PERMISSION_REQUIRED; v2 answers 403 permission_denied
-        expect_v2_error(
-            http.req("GET", &repo.v2("/refs"))
+        // the sync protocol answers 403 permission_denied
+        expect_error(
+            http.req("GET", &repo.sync("/refs"))
                 .auth(&basic(&guest, &pat))
                 .send(),
             403,
@@ -108,15 +114,15 @@ async fn read_only_token_cannot_upload_or_push() {
         .json(&perms_with(false, &[("canRead", true)]))
         .send()
         .expect(200);
-        repo.v2get("/refs").send().expect(200);
-        expect_v2_error(upload(&repo, pack_zst(&[b"x"])), 403, "permission_denied");
+        repo.sync_get("/refs").send().expect(200);
+        expect_error(upload(&repo, pack_zst(&[b"x"])), 403, "permission_denied");
         let r = repo
-            .v2post(
+            .sync_post(
                 "/push",
                 &json!({"branch": "main", "expectedHead": null, "newHead": "abc", "commits": []}),
             )
             .send();
-        expect_v2_error(r, 403, "permission_denied");
+        expect_error(r, 403, "permission_denied");
     })
     .await;
 }
@@ -147,9 +153,9 @@ async fn upload_counts_stored_and_already_present() {
             upload(&repo, pack_zst(&[b""])).ok(),
             json!({"stored": 1, "alreadyPresent": 0})
         );
-        // uploaded blobs are visible to negotiation and to v1 blob download
+        // uploaded blobs are visible to negotiation and to blob download
         let v = repo
-            .v2post(
+            .sync_post(
                 "/objects/missing",
                 &json!({"hashes": [sha256_hex(b"u1"), sha256_hex(b"u3")]}),
             )
@@ -173,44 +179,44 @@ async fn corrupt_packs_are_422_and_store_nothing() {
         let raw = pack_of(&[good_obj, b"x1"]);
 
         // not zstd at all
-        let v = expect_v2_error(
+        let v = expect_error(
             upload(&repo, b"this is not zstd".to_vec()),
             422,
             "corrupt_pack",
         );
         assert_eq!(v["reason"], json!("bad_compression"));
         // empty body
-        let v = expect_v2_error(upload(&repo, vec![]), 422, "corrupt_pack");
+        let v = expect_error(upload(&repo, vec![]), 422, "corrupt_pack");
         assert_eq!(v["reason"], json!("truncated"));
         // bad magic
         let mut bad = raw.clone();
         bad[0] = b'X';
-        let v = expect_v2_error(upload(&repo, zstd_compress(&bad)), 422, "corrupt_pack");
+        let v = expect_error(upload(&repo, zstd_compress(&bad)), 422, "corrupt_pack");
         assert_eq!(v["reason"], json!("bad_magic"));
         // object content does not match its id
         let mut bad = raw.clone();
         let last = bad.len() - 1;
         bad[last] ^= 1;
-        let v = expect_v2_error(upload(&repo, zstd_compress(&bad)), 422, "corrupt_pack");
+        let v = expect_error(upload(&repo, zstd_compress(&bad)), 422, "corrupt_pack");
         assert_eq!(v["reason"], json!("hash_mismatch"));
         // trailing bytes after the last object
         let mut bad = raw.clone();
         bad.push(0);
-        let v = expect_v2_error(upload(&repo, zstd_compress(&bad)), 422, "corrupt_pack");
+        let v = expect_error(upload(&repo, zstd_compress(&bad)), 422, "corrupt_pack");
         assert_eq!(v["reason"], json!("trailing_bytes"));
         // declares more objects than present
         let mut bad = raw.clone();
         bad[7] = 3;
-        let v = expect_v2_error(upload(&repo, zstd_compress(&bad)), 422, "corrupt_pack");
+        let v = expect_error(upload(&repo, zstd_compress(&bad)), 422, "corrupt_pack");
         assert_eq!(v["reason"], json!("truncated"));
         // absurd object length
         let mut bad = raw.clone();
         bad[8 + 32..8 + 40].copy_from_slice(&u64::MAX.to_be_bytes());
-        let v = expect_v2_error(upload(&repo, zstd_compress(&bad)), 422, "corrupt_pack");
+        let v = expect_error(upload(&repo, zstd_compress(&bad)), 422, "corrupt_pack");
         assert_eq!(v["reason"], json!("object_too_large"));
         // a cut-off zstd frame is rejected too (reported as truncated or as a compression error)
         let frame = zstd_compress(&raw);
-        let v = expect_v2_error(
+        let v = expect_error(
             upload(&repo, frame[..frame.len() - 6].to_vec()),
             422,
             "corrupt_pack",
@@ -222,7 +228,7 @@ async fn corrupt_packs_are_422_and_store_nothing() {
 
         // none of the objects (not even the valid one placed before the bad one) became visible
         let missing = repo
-            .v2post(
+            .sync_post(
                 "/objects/missing",
                 &json!({"hashes": [sha256_hex(good_obj), sha256_hex(b"x1")]}),
             )
@@ -249,7 +255,7 @@ async fn download_returns_a_valid_pack_in_request_order_without_duplicates() {
         let hashes: Vec<String> = order.iter().map(|i| sha256_hex(&blobs[*i])).collect();
 
         let r = http
-            .req("POST", &repo.v2("/objects/download"))
+            .req("POST", &repo.sync("/objects/download"))
             .auth(&repo.auth())
             .header("Accept", "application/x-fullrepo-pack")
             .json(&json!({"hashes": hashes}))
@@ -275,7 +281,7 @@ async fn download_returns_a_valid_pack_in_request_order_without_duplicates() {
             assert_eq!(&sha256_hex(data), id);
         }
         // same without the Accept header
-        repo.v2post(
+        repo.sync_post(
             "/objects/download",
             &json!({"hashes": [sha256_hex(b"one")]}),
         )
@@ -292,8 +298,8 @@ async fn download_with_a_missing_object_is_404_object_not_found() {
         upload(&repo, pack_zst(&[b"present"])).expect(200);
         let m1 = sha256_hex(b"absent-1");
         let m2 = sha256_hex(b"absent-2");
-        let v = expect_v2_error(
-            repo.v2post(
+        let v = expect_error(
+            repo.sync_post(
                 "/objects/download",
                 &json!({"hashes": [sha256_hex(b"present"), m1, m2, m1]}),
             )
@@ -302,14 +308,14 @@ async fn download_with_a_missing_object_is_404_object_not_found() {
             "object_not_found",
         );
         assert_eq!(v["missing"], json!([m1, m2]));
-        expect_v2_error(
-            repo.v2post("/objects/download", &json!({"hashes": ["nothex"]}))
+        expect_error(
+            repo.sync_post("/objects/download", &json!({"hashes": ["nothex"]}))
                 .send(),
             400,
             "invalid_request",
         );
-        expect_v2_error(
-            repo.v2post("/objects/download", &json!({})).send(),
+        expect_error(
+            repo.sync_post("/objects/download", &json!({})).send(),
             400,
             "invalid_request",
         );
@@ -323,7 +329,7 @@ async fn commits_missing() {
         let repo = http.new_repo();
         let cs = chain(&repo, "main", None, 2);
         let v = repo
-            .v2post(
+            .sync_post(
                 "/commits/missing",
                 &json!({"ids": [cs[1].id, "unknown-id", cs[0].id, "unknown-id", "another"]}),
             )
@@ -331,14 +337,14 @@ async fn commits_missing() {
             .ok();
         assert_shape(&v, &obj(vec![("missing", arr(T::Str))]));
         assert_eq!(v["missing"], json!(["unknown-id", "another"]));
-        expect_v2_error(
-            repo.v2post("/commits/missing", &json!({"ids": ["../x"]}))
+        expect_error(
+            repo.sync_post("/commits/missing", &json!({"ids": ["../x"]}))
                 .send(),
             400,
             "invalid_request",
         );
-        expect_v2_error(
-            repo.v2post("/commits/missing", &json!({})).send(),
+        expect_error(
+            repo.sync_post("/commits/missing", &json!({})).send(),
             400,
             "invalid_request",
         );
@@ -366,8 +372,8 @@ async fn commits_fetch_follows_merge_parents_and_orders_topologically() {
         let d2 = make_commit(Some(&d1.id), None, "d2", "side", &[]);
         let m = make_commit(Some(&c.id), Some(&d2.id), "m", "main", &[]);
         let e = make_commit(Some(&m.id), None, "e", "main", &[]);
-        v2_push_ok(&repo, "main", None, &[&a]);
-        v2_push_ok(&repo, "main", Some(&a.id), &[&b, &c, &d1, &d2, &m, &e]);
+        push_ok(&repo, "main", None, &[&a]);
+        push_ok(&repo, "main", Some(&a.id), &[&b, &c, &d1, &d2, &m, &e]);
 
         let all = fetch(&repo, &[&e.id], &[], None);
         let order = ids_of_commits(&all);
@@ -424,8 +430,8 @@ async fn commits_fetch_follows_merge_parents_and_orders_topologically() {
             assert!(allowed.contains(node["parent"].as_str().unwrap()));
             allowed.insert(node["id"].as_str().unwrap());
         }
-        expect_v2_error(
-            repo.v2post("/commits/fetch", &json!({"wants":["unknown"]}))
+        expect_error(
+            repo.sync_post("/commits/fetch", &json!({"wants":["unknown"]}))
                 .send(),
             404,
             "commit_not_found",
@@ -440,7 +446,7 @@ async fn push_creates_a_branch_and_fast_forwards_it() {
         let repo = http.new_repo();
         let c1 = make_commit(None, None, "c1", "main", &[("a.txt", b"1")]);
         upload_blobs(&repo, &c1.blobs);
-        let v = v2_push_resp(&repo, "main", None, &c1.id, &[&c1]).ok();
+        let v = push_resp(&repo, "main", None, &c1.id, &[&c1]).ok();
         assert_shape(
             &v,
             &obj(vec![
@@ -456,16 +462,16 @@ async fn push_creates_a_branch_and_fast_forwards_it() {
 
         let c2 = make_commit(Some(&c1.id), None, "c2", "main", &[("a.txt", b"2")]);
         upload_blobs(&repo, &c2.blobs);
-        let v = v2_push_resp(&repo, "main", Some(&c1.id), &c2.id, &[&c2]).ok();
+        let v = push_resp(&repo, "main", Some(&c1.id), &c2.id, &[&c2]).ok();
         assert_eq!(
             v,
             json!({"branch": "main", "oldHead": c1.id, "newHead": c2.id})
         );
         assert_eq!(
-            repo.v2get("/refs").send().ok()["branches"]["main"],
+            repo.sync_get("/refs").send().ok()["branches"]["main"],
             json!(c2.id)
         );
-        // visible through v1 as well, with the same snapshot
+        // visible through the browse routes as well, with the same snapshot
         let got = repo.get(&format!("/commits/{}", c2.id)).send().ok();
         assert_eq!(got["files"], c2.json["files"]);
         assert_eq!(got["parent"], json!(c1.id));
@@ -482,33 +488,33 @@ async fn push_with_a_stale_expected_head_is_409_with_current_head() {
         let cs = chain(&repo, "main", None, 2);
         let c3 = make_commit(Some(&cs[0].id), None, "diverge", "main", &[("a.txt", b"x")]);
         upload_blobs(&repo, &c3.blobs);
-        let v = expect_v2_error(
-            v2_push_resp(&repo, "main", Some(&cs[0].id), &c3.id, &[&c3]),
+        let v = expect_error(
+            push_resp(&repo, "main", Some(&cs[0].id), &c3.id, &[&c3]),
             409,
             "non_fast_forward",
         );
         assert_eq!(v["currentHead"], json!(cs[1].id));
         // creating an existing branch (expected null) is also a conflict
-        let v = expect_v2_error(
-            v2_push_resp(&repo, "main", None, &c3.id, &[&c3]),
+        let v = expect_error(
+            push_resp(&repo, "main", None, &c3.id, &[&c3]),
             409,
             "non_fast_forward",
         );
         assert_eq!(v["currentHead"], json!(cs[1].id));
         // expecting a head on a branch that does not exist: currentHead is null
-        let v = expect_v2_error(
-            v2_push_resp(&repo, "ghost", Some(&cs[0].id), &cs[1].id, &[]),
+        let v = expect_error(
+            push_resp(&repo, "ghost", Some(&cs[0].id), &cs[1].id, &[]),
             409,
             "non_fast_forward",
         );
         assert!(v["currentHead"].is_null());
         // the stale push stored nothing
         assert_eq!(
-            repo.v2get("/refs").send().ok()["branches"],
+            repo.sync_get("/refs").send().ok()["branches"],
             json!({"main": cs[1].id})
         );
         let miss = repo
-            .v2post("/commits/missing", &json!({"ids": [c3.id]}))
+            .sync_post("/commits/missing", &json!({"ids": [c3.id]}))
             .send()
             .ok();
         assert_eq!(miss["missing"], json!([c3.id]));
@@ -524,12 +530,12 @@ async fn push_whose_new_head_does_not_descend_from_expected_is_409() {
     // a sibling of cs[1] built on cs[0]: expected = cs[1] is not its ancestor
     let sib = make_commit(Some(&cs[0].id), None, "sibling", "main", &[("a.txt", b"sib")]);
     upload_blobs(&repo, &sib.blobs);
-    expect_v2_error(v2_push_resp(&repo, "main", Some(&cs[1].id), &sib.id, &[&sib]), 409, "non_fast_forward");
+    expect_error(push_resp(&repo, "main", Some(&cs[1].id), &sib.id, &[&sib]), 409, "non_fast_forward");
     // newHead neither in the batch nor on the server
     let ghost = "d".repeat(64);
-    let r = repo.v2post("/push", &json!({"branch": "main", "expectedHead": cs[1].id, "newHead": ghost, "commits": []})).send();
-    expect_v2_error(r, 409, "non_fast_forward");
-    assert_eq!(repo.v2get("/refs").send().ok()["branches"]["main"], json!(cs[1].id));
+    let r = repo.sync_post("/push", &json!({"branch": "main", "expectedHead": cs[1].id, "newHead": ghost, "commits": []})).send();
+    expect_error(r, 409, "non_fast_forward");
+    assert_eq!(repo.sync_get("/refs").send().ok()["branches"]["main"], json!(cs[1].id));
     }).await;
 }
 
@@ -544,8 +550,8 @@ async fn push_422_missing_objects_lists_blobs_sorted() {
             "main",
             &[("a.txt", b"not uploaded a"), ("b.txt", b"not uploaded b")],
         );
-        let v = expect_v2_error(
-            v2_push_resp(&repo, "main", None, &c.id, &[&c]),
+        let v = expect_error(
+            push_resp(&repo, "main", None, &c.id, &[&c]),
             422,
             "missing_objects",
         );
@@ -555,14 +561,14 @@ async fn push_422_missing_objects_lists_blobs_sorted() {
         // upload one of them: only the other is reported
         let first = c.blobs.values().next().unwrap().clone();
         upload(&repo, pack_zst(&[&first])).expect(200);
-        let v = expect_v2_error(
-            v2_push_resp(&repo, "main", None, &c.id, &[&c]),
+        let v = expect_error(
+            push_resp(&repo, "main", None, &c.id, &[&c]),
             422,
             "missing_objects",
         );
         assert_eq!(v["missing"].as_array().unwrap().len(), 1);
         // nothing moved
-        assert_eq!(repo.v2get("/refs").send().ok()["branches"], json!({}));
+        assert_eq!(repo.sync_get("/refs").send().ok()["branches"], json!({}));
     })
     .await;
 }
@@ -580,8 +586,8 @@ async fn push_422_missing_parents() {
             &[("a.txt", b"1")],
         );
         upload_blobs(&repo, &c.blobs);
-        let v = expect_v2_error(
-            v2_push_resp(&repo, "main", None, &c.id, &[&c]),
+        let v = expect_error(
+            push_resp(&repo, "main", None, &c.id, &[&c]),
             422,
             "missing_parents",
         );
@@ -591,14 +597,14 @@ async fn push_422_missing_parents() {
         let b = make_commit(Some(&a.id), None, "b", "main", &[("a.txt", b"b")]);
         upload_blobs(&repo, &a.blobs);
         upload_blobs(&repo, &b.blobs);
-        let v = expect_v2_error(
-            v2_push_resp(&repo, "main", None, &b.id, &[&b, &a]),
+        let v = expect_error(
+            push_resp(&repo, "main", None, &b.id, &[&b, &a]),
             422,
             "missing_parents",
         );
         assert_eq!(v["missing"], json!([a.id]));
         // in the right order it works
-        v2_push_resp(&repo, "main", None, &b.id, &[&a, &b]).expect(200);
+        push_resp(&repo, "main", None, &b.id, &[&a, &b]).expect(200);
     })
     .await;
 }
@@ -620,8 +626,8 @@ async fn push_422_invalid_path_names_commit_and_path() {
         ] {
             let c = make_commit(Some(&head[0].id), None, "bad", "main", &[(bad, b"payload")]);
             upload_blobs(&repo, &c.blobs);
-            let v = expect_v2_error(
-                v2_push_resp(&repo, "main", Some(&head[0].id), &c.id, &[&c]),
+            let v = expect_error(
+                push_resp(&repo, "main", Some(&head[0].id), &c.id, &[&c]),
                 422,
                 "invalid_path",
             );
@@ -629,7 +635,7 @@ async fn push_422_invalid_path_names_commit_and_path() {
             assert_eq!(v["path"], json!(bad), "{bad:?}");
         }
         assert_eq!(
-            repo.v2get("/refs").send().ok()["branches"]["main"],
+            repo.sync_get("/refs").send().ok()["branches"]["main"],
             json!(head[0].id)
         );
     })
@@ -642,18 +648,18 @@ async fn push_400_cases() {
     let repo = http.new_repo();
     let c = chain(&repo, "main", None, 1);
     for bad in ["a..b", "a b", "-x", "/x", "x/", "x.lock", ""] {
-        let r = repo.v2post("/push", &json!({"branch": bad, "expectedHead": null, "newHead": c[0].id, "commits": []})).send();
-        expect_v2_error(r, 400, "invalid_branch");
+        let r = repo.sync_post("/push", &json!({"branch": bad, "expectedHead": null, "newHead": c[0].id, "commits": []})).send();
+        expect_error(r, 400, "invalid_branch");
     }
-    let r = repo.v2post("/push", &json!({"expectedHead": null, "newHead": c[0].id, "commits": []})).send();
-    expect_v2_error(r, 400, "invalid_branch");
+    let r = repo.sync_post("/push", &json!({"expectedHead": null, "newHead": c[0].id, "commits": []})).send();
+    expect_error(r, 400, "invalid_branch");
     for (label, body) in [
         ("newHead missing", json!({"branch": "x"})),
         ("newHead bad", json!({"branch": "x", "newHead": "../x", "commits": []})),
         ("expectedHead bad", json!({"branch": "x", "expectedHead": "bad id", "newHead": c[0].id, "commits": []})),
     ] {
-        let r = repo.v2post("/push", &body).send();
-        let v = expect_v2_error(r, 400, "invalid_request");
+        let r = repo.sync_post("/push", &body).send();
+        let v = expect_error(r, 400, "invalid_request");
         assert!(v["message"].is_string(), "{label}");
     }
     }).await;
@@ -684,7 +690,7 @@ async fn concurrent_pushes_to_one_branch_serialise_exactly_one_wins() {
                 .iter()
                 .map(|c| {
                     let (repo, base) = (&repo, &base);
-                    s.spawn(move || v2_push_resp(repo, "main", Some(&base[0].id), &c.id, &[c]))
+                    s.spawn(move || push_resp(repo, "main", Some(&base[0].id), &c.id, &[c]))
                 })
                 .collect();
             handles.into_iter().map(|h| h.join().unwrap()).collect()
@@ -708,56 +714,8 @@ async fn concurrent_pushes_to_one_branch_serialise_exactly_one_wins() {
             }
         }
         assert_eq!(
-            repo.v2get("/refs").send().ok()["branches"]["main"],
+            repo.sync_get("/refs").send().ok()["branches"]["main"],
             json!(candidates[wins[0]].id)
-        );
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn v1_pushed_data_is_fetchable_through_v2_and_vice_versa() {
-    run(|http| {
-        let repo = http.new_repo();
-        let c1 = push1(&repo, "main", None, "via v1", &[("a.txt", b"from v1")]);
-        // v2 sees the ref, the commit and the blob
-        assert_eq!(
-            repo.v2get("/refs").send().ok()["branches"]["main"],
-            json!(c1.id)
-        );
-        let v = fetch(&repo, &[&c1.id], &[], None);
-        assert_eq!(v["commits"][0]["files"], c1.json["files"]);
-        let r = repo
-            .v2post(
-                "/objects/download",
-                &json!({"hashes": [sha256_hex(b"from v1")]}),
-            )
-            .send()
-            .expect(200);
-        assert_eq!(
-            parse_pack(&zstd::decode_all(&r.body[..]).unwrap())[0].1,
-            b"from v1"
-        );
-
-        // a v2 push on top is accepted by v1 reads
-        let c2 = make_commit(
-            Some(&c1.id),
-            None,
-            "via v2",
-            "main",
-            &[("a.txt", b"from v2")],
-        );
-        upload_blobs(&repo, &c2.blobs);
-        v2_push_resp(&repo, "main", Some(&c1.id), &c2.id, &[&c2]).expect(200);
-        let hist = repo.get("/commits").send().ok();
-        assert_eq!(hist["commits"][0]["id"], json!(c2.id));
-        // and a v1 push continues from the v2 head
-        push1(
-            &repo,
-            "main",
-            Some(&c2.id),
-            "v1 again",
-            &[("a.txt", b"v1 again")],
         );
     })
     .await;
@@ -809,7 +767,7 @@ async fn upload_cap_returns_429_and_releases_slots_across_repositories() {
             let mut uploads = Vec::new();
             for index in 0..8 {
                 let repo = if index % 2 == 0 { &first } else { &second };
-                let url = format!("{base}{}", repo.v2("/objects/upload"));
+                let url = format!("{base}{}", repo.sync("/objects/upload"));
                 let auth = match repo.owner.jwt() {
                     Auth::Bearer(token) => format!("Bearer {token}"),
                     _ => unreachable!(),
@@ -839,7 +797,7 @@ async fn upload_cap_returns_429_and_releases_slots_across_repositories() {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             for repo in [&first, &second] {
-                expect_v2_error(
+                expect_error(
                     upload(repo, frame.clone()),
                     429,
                     "too_many_concurrent_uploads",
@@ -870,8 +828,8 @@ async fn malformed_ids_are_rejected() {
             ("/commits/missing", "ids"),
             ("/commits/fetch", "wants"),
         ] {
-            expect_v2_error(
-                repo.v2post(suffix, &json!({key:["not an id"]})).send(),
+            expect_error(
+                repo.sync_post(suffix, &json!({key:["not an id"]})).send(),
                 400,
                 "invalid_request",
             );
@@ -879,8 +837,8 @@ async fn malformed_ids_are_rejected() {
         let too_many: Vec<_> = (0..10_001)
             .map(|index| sha256_hex(format!("object-{index}").as_bytes()))
             .collect();
-        expect_v2_error(
-            repo.v2post("/objects/missing", &json!({"hashes":too_many}))
+        expect_error(
+            repo.sync_post("/objects/missing", &json!({"hashes":too_many}))
                 .send(),
             400,
             "invalid_request",
@@ -894,13 +852,13 @@ async fn merge_commit_push_is_accepted_as_fast_forward_through_either_parent() {
     run(|http| {
         let repo = http.new_repo();
         let root = make_commit(None, None, "root", "main", &[]);
-        v2_push_ok(&repo, "main", None, &[&root]);
+        push_ok(&repo, "main", None, &[&root]);
         let first = make_commit(Some(&root.id), None, "first", "main", &[]);
         let other = make_commit(Some(&root.id), None, "other", "side", &[]);
-        v2_push_ok(&repo, "main", Some(&root.id), &[&first]);
-        v2_push_ok(&repo, "side", None, &[&other]);
+        push_ok(&repo, "main", Some(&root.id), &[&first]);
+        push_ok(&repo, "side", None, &[&other]);
         let merge = make_commit(Some(&other.id), Some(&first.id), "merge", "main", &[]);
-        let pushed = v2_push_ok(&repo, "main", Some(&first.id), &[&merge]);
+        let pushed = push_ok(&repo, "main", Some(&first.id), &[&merge]);
         assert_eq!(pushed["oldHead"], first.id);
         assert_eq!(pushed["newHead"], merge.id);
         let body = repo.get(&format!("/commits/{}", merge.id)).send().ok();
@@ -911,31 +869,28 @@ async fn merge_commit_push_is_accepted_as_fast_forward_through_either_parent() {
 }
 
 #[tokio::test]
-async fn permissions_match_v1() {
+async fn permissions() {
     run(|http| {
         let repo = http.new_repo();
         let root = push1(&repo,"main",None,"root",&[("README.md",b"root")]);
         let reader = granted_user(&repo, perms_with(false, &[("canRead",true),("canPull",true)]));
         let stranger = http.new_user();
-        for route in [repo.api("/refs"), repo.v2("/refs")] {
-            http.req("GET",&route).auth(&reader.jwt()).send().expect(200);
-            http.req("GET",&route).auth(&stranger.jwt()).send().expect(403);
-            http.req("GET",&route).send().expect(401);
-            http.req("GET",&route).basic(&repo.owner.email,"fr_wrong").send().expect(401);
-        }
-        repo.v2post("/commits/fetch",&json!({"wants":[root.id]})).auth(&reader.jwt()).send().expect(200);
-        let blocked = http.req("POST",&repo.v2("/objects/upload")).auth(&reader.jwt())
+        let route = repo.sync("/refs");
+        http.req("GET",&route).auth(&reader.jwt()).send().expect(200);
+        http.req("GET",&route).auth(&stranger.jwt()).send().expect(403);
+        http.req("GET",&route).send().expect(401);
+        http.req("GET",&route).basic(&repo.owner.email,"fr_wrong").send().expect(401);
+        repo.sync_post("/commits/fetch",&json!({"wants":[root.id]})).auth(&reader.jwt()).send().expect(200);
+        let blocked = http.req("POST",&repo.sync("/objects/upload")).auth(&reader.jwt())
             .raw(pack_zst(&[b"perm"]),"application/x-fullrepo-pack").send();
-        expect_v2_error(blocked,403,"permission_denied");
+        expect_error(blocked,403,"permission_denied");
         let commit = make_commit(Some(&root.id),None,"forbidden","main",&[]);
         let push = json!({"branch":"main","expectedHead":root.id,"newHead":commit.id,"commits":[commit.json]});
-        expect_v2_error(repo.v2post("/push",&push).auth(&reader.jwt()).send(),403,"permission_denied");
-        repo.post("/push",&json!({"branch":"main","baseCommitId":root.id,"newCommit":commit.json}))
-            .auth(&reader.jwt()).send().expect(403);
-        assert_eq!(repo.v2get("/refs").send().ok()["branches"]["main"],root.id);
-        expect_v2_error(repo.v2post("/objects/download",&json!({"hashes":[sha256_hex(b"perm")]}))
+        expect_error(repo.sync_post("/push",&push).auth(&reader.jwt()).send(),403,"permission_denied");
+        assert_eq!(repo.sync_get("/refs").send().ok()["branches"]["main"],root.id);
+        expect_error(repo.sync_post("/objects/download",&json!({"hashes":[sha256_hex(b"perm")]}))
             .auth(&stranger.jwt()).send(),403,"permission_denied");
-        expect_v2_error(http.req("GET","/api/v2/repositories/does-not-exist/refs").auth(&repo.owner.jwt()).send(),
+        expect_error(http.req("GET","/api/repositories/does-not-exist/sync/refs").auth(&repo.owner.jwt()).send(),
             404,"repository_not_found");
     }).await;
 }

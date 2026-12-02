@@ -6,10 +6,10 @@
 use crate::{
     auth::User,
     branches::{self, missing},
+    browse::{branch_name, ensure_writable, load_commit, path_name, save_blob},
     commits::{self, Snapshot},
     error::{ApiError, Input, Result},
     repositories::{authorized, check_key, lock, Access},
-    v1::{branch_name, ensure_writable, load_commit, path_name, save_blob},
     AppState,
 };
 use axum::{
@@ -156,7 +156,7 @@ async fn create(
     if expected != current {
         return Err(ApiError::new(
             409,
-            "BRANCH_HEAD_MISMATCH",
+            "branch_head_mismatch",
             format!(
                 "Branch '{branch}' head is {} but expected {}",
                 current.as_deref().unwrap_or("<empty>"),

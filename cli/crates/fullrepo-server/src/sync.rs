@@ -20,25 +20,25 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/v2/repositories/{key}/refs", get(refs))
+        .route("/api/repositories/{key}/sync/refs", get(refs))
         .route(
-            "/api/v2/repositories/{key}/objects/missing",
+            "/api/repositories/{key}/sync/objects/missing",
             post(missing_objects),
         )
         .route(
-            "/api/v2/repositories/{key}/objects/upload",
+            "/api/repositories/{key}/sync/objects/upload",
             post(crate::storage::upload),
         )
         .route(
-            "/api/v2/repositories/{key}/objects/download",
+            "/api/repositories/{key}/sync/objects/download",
             post(crate::storage::download),
         )
         .route(
-            "/api/v2/repositories/{key}/commits/missing",
+            "/api/repositories/{key}/sync/commits/missing",
             post(missing_commits),
         )
-        .route("/api/v2/repositories/{key}/commits/fetch", post(fetch))
-        .route("/api/v2/repositories/{key}/push", post(push))
+        .route("/api/repositories/{key}/sync/commits/fetch", post(fetch))
+        .route("/api/repositories/{key}/sync/push", post(push))
 }
 
 fn invalid(message: impl Into<String>) -> ApiError {
@@ -111,7 +111,8 @@ async fn refs(
 ) -> Result<Json<Value>> {
     let repo = authorized(&state.pool, &user, &key, Access::Read).await?;
     Ok(Json(
-        json!({"branches":branch_refs(&state.pool,repo.id).await?,"defaultBranch":repo.default_branch}),
+        json!({"branches":branch_refs(&state.pool,repo.id).await?,"defaultBranch":repo.default_branch,
+            "tags":crate::tags::refs(&state.pool,repo.id).await?}),
     ))
 }
 
@@ -395,22 +396,7 @@ async fn push(
     }
     let mut tx = state.pool.begin().await?;
     lock(&mut tx, repo.id).await?;
-    let (default_branch,release_enabled,versioning_mode): (String,bool,String) = sqlx::query_as(
-        "SELECT r.default_branch,coalesce(s.release_enabled,false),r.versioning_mode FROM fullrepo_repositories r
-         LEFT JOIN fullrepo_repository_settings s ON s.repository_id=r.id WHERE r.id=$1")
-        .bind(repo.id).fetch_one(&mut *tx).await?;
-    if release_enabled && branch == default_branch {
-        return Err(ApiError::forbidden(
-            "Default branch is protected while release mode is enabled",
-        ));
-    }
-    if versioning_mode != "PROJECT" {
-        return Err(ApiError::new(
-            400,
-            "unsupported_versioning_mode",
-            format!("Repository versioning mode {versioning_mode} does not support push"),
-        ));
-    }
+    crate::browse::ensure_writable(&mut tx, repo.id, branch).await?;
     let current = commits::head(&mut tx, repo.id, branch).await?;
     let conflict = |message| {
         ApiError::new(409, "non_fast_forward", message).with_extra(json!({"currentHead":current}))

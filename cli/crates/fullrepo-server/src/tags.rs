@@ -1,8 +1,8 @@
 use crate::{
     auth::User,
+    browse::{commit_id, commit_not_found},
     error::{ApiError, Input, Result},
     repositories::{authorized, lock, Access},
-    v1::{commit_id, commit_not_found},
     AppState,
 };
 use axum::{
@@ -28,7 +28,7 @@ fn validate_name(name: &str) -> Result<()> {
     if let Some(reason) = remote_branch_error(name) {
         return Err(ApiError::new(
             422,
-            "VALIDATION_ERROR",
+            "invalid_request",
             format!("Invalid tag name '{name}': {reason}"),
         ));
     }
@@ -100,7 +100,7 @@ async fn create(
         return Err(if exists {
             ApiError::new(
                 409,
-                "TAG_ALREADY_EXISTS",
+                "tag_already_exists",
                 format!("Tag already exists: {name}"),
             )
         } else {
@@ -132,7 +132,7 @@ async fn remove(
     if affected == 0 {
         return Err(ApiError::new(
             404,
-            "TAG_NOT_FOUND",
+            "tag_not_found",
             format!("Tag not found: {name}"),
         ));
     }

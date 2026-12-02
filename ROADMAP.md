@@ -9,9 +9,9 @@ Prioritet: 🔴 vacib · 🟡 orta · 🟢 sonra
 
 ## Mərhələ 0 — Hazırkı işi tamamlamaq
 
-- [ ] 🔴 `git init`, ilk commit
+- [x] Git repo: github.com/iSmileNgyv/fullrepo
 - [x] Ad dəyişikliyi: ChronoVCS → FullRepo (crate-lər, binary-lər `fullrepo`/`fr`, `.fullrepo/`, `FULLREPO_*`, `fr_` PAT, `fullrepo_*` cədvəllər)
-- [x] Köhnə Java CLI uyğunluq kodu silindi (`~/.vcs` credentials, köhnə repo/index/reflog formatları)
+- [x] Java dövründən qalan hər şey silindi: köhnə formatlar, v1 API, Spring/Tomcat davranışları, Hibernate sxemi; tək xəta formatı, `/sync` protokolu, UTC tarixlər, düzgün blame
 - [x] VS Code plugin 0.4.x (`vscode/`): yalnız CLI ilə işləyir (`status/log/branch/show --json`, `stash`); UI real pəncərədə yoxlanmalıdır
 
 ## Mərhələ 1 — Təhlükəsizlik və qaydalar

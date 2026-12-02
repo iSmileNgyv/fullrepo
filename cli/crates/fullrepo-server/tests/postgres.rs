@@ -1,7 +1,7 @@
 mod common;
 
 use common::{
-    v1_client::{request, Client},
+    api_client::{request, Client},
     Server,
 };
 use fullrepo_core::ObjectId;
@@ -16,7 +16,7 @@ async fn auth_repo_permissions_and_refresh_rotation() {
         let req = |method, path, auth, body| request(base.clone(), method, path, auth, body);
         let (status, error) = req("GET", "/api/auth/self", None, None);
         assert_eq!(status, 401);
-        assert_eq!(error["errorCode"], "UNAUTHORIZED");
+        assert_eq!(error["error"], "unauthorized");
         let payload =
             json!({"email":"jane@example.org","password":"password123","displayName":"Jane"});
         let (status, register) = req("POST", "/api/auth/register", None, Some(payload.clone()));
@@ -35,20 +35,19 @@ async fn auth_repo_permissions_and_refresh_rotation() {
             "POST",
             "/api/repositories",
             Some(&jwt),
-            Some(json!({"name":"demo_repo","versioningMode":"project"})),
+            Some(json!({"name":"demo_repo"})),
         );
         assert_eq!(status, 201, "{repo}");
         assert_eq!(repo["key"], "demo-repo");
         let (status, token) = req(
             "POST",
-            "/api/repositories/demo-repo/tokens/cli",
+            "/api/auth/tokens",
             Some(&jwt),
             Some(json!({"tokenName":"test token"})),
         );
         assert_eq!(status, 200, "{token}");
-        assert_eq!(token["permissions"]["canPush"], true);
-        let token_id = token["token"]["id"].as_i64().unwrap();
-        let raw = token["token"]["rawToken"].as_str().unwrap();
+        let token_id = token["id"].as_i64().unwrap();
+        let raw = token["rawToken"].as_str().unwrap();
         let basic = format!(
             "Basic {}",
             base64::engine::general_purpose::STANDARD.encode(format!("jane@example.org:{raw}"))
@@ -66,7 +65,7 @@ async fn auth_repo_permissions_and_refresh_rotation() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v2_push_stores_oid_and_v1_reads_merge_parent() {
+async fn push_stores_jsonb_and_browse_reads_merge_parent() {
     let server = Server::start().await;
     let base = format!("http://{}", server.address);
     let checks = tokio::task::spawn_blocking(move || {
@@ -84,12 +83,12 @@ async fn v2_push_stores_oid_and_v1_reads_merge_parent() {
                 "POST",
                 "/api/repositories",
                 Some(&jwt),
-                Some(json!({"name":"v2-test","versioningMode":"project"}))
+                Some(json!({"name":"sync-test"}))
             )
             .0,
             201
         );
-        let path = "/api/v2/repositories/v2-test/push";
+        let path = "/api/repositories/sync-test/sync/push";
         let (status, first) = req(
             "POST",
             path,
@@ -122,7 +121,7 @@ async fn v2_push_stores_oid_and_v1_reads_merge_parent() {
         assert_eq!(stale["currentHead"], "merged");
         let (status, commit) = req(
             "GET",
-            "/api/repositories/v2-test/commits/merged",
+            "/api/repositories/sync-test/commits/merged",
             Some(&jwt),
             None,
         );
@@ -130,7 +129,7 @@ async fn v2_push_stores_oid_and_v1_reads_merge_parent() {
         assert_eq!(commit["mergeParent"], "side");
         let (status, history) = req(
             "POST",
-            "/api/v2/repositories/v2-test/commits/fetch",
+            "/api/repositories/sync-test/sync/commits/fetch",
             Some(&jwt),
             Some(json!({"wants":["merged"],"haves":["root"],"limit":1})),
         );
@@ -141,13 +140,13 @@ async fn v2_push_stores_oid_and_v1_reads_merge_parent() {
     .await;
     if checks.is_ok() {
         let data: (String, String) = sqlx::query_as(
-            "SELECT pg_typeof(files_json)::text,convert_from(lo_get(files_json),'UTF8')
+            "SELECT pg_typeof(files)::text,files::text
             FROM fullrepo_commits WHERE commit_id='merged'",
         )
         .fetch_one(&server.state.pool)
         .await
         .unwrap();
-        assert_eq!(data, ("oid".into(), "{}".into()));
+        assert_eq!(data, ("jsonb".into(), "{}".into()));
     }
     server.close().await;
     checks.unwrap();
@@ -282,50 +281,48 @@ async fn invalid_pack_never_publishes_any_blob_or_leaves_staging() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn project_push_is_fast_forward_and_unknown_release_is_not_found() {
     let server = Server::start().await;
-    let repo = Client::setup(&server, "v1-push").await;
-    let push = |id: &str, base: Option<&str>| json!({"branch":"main","baseCommitId":base,"newCommit":{"id":id,"parent":base,"files":{}}});
-    assert_eq!(
-        repo.send(false, "POST", "/push", Some(push("root", None)))
-            .await
-            .1,
-        json!({"branch":"main","newHeadCommitId":"root","fastForward":true})
-    );
-    for bad in [push("second", None), push("second", Some("old"))] {
-        let (status, body) = repo.send(false, "POST", "/push", Some(bad)).await;
-        assert_eq!(status, 409);
-        assert_eq!(body["errorCode"], "NON_FAST_FORWARD");
+    let repo = Client::setup(&server, "project-push").await;
+    let commit = |id: &str, parent: Option<&str>| {
+        json!({"id":id,"parent":parent,"mergeParent":null,"message":id,
+            "timestamp":"2026-01-01T00:00:00.000Z","files":{}})
+    };
+    let (status, body) = repo
+        .push("main", None, "root", vec![commit("root", None)])
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["newHead"], "root");
+    for expected in [None, Some("old")] {
+        let (status, body) = repo
+            .push(
+                "main",
+                expected,
+                "second",
+                vec![commit("second", Some("root"))],
+            )
+            .await;
+        assert_eq!(status, 409, "{body}");
+        assert_eq!(body["error"], "non_fast_forward");
         assert_eq!(
-            repo.send(false, "GET", "/refs", None).await.1["branches"]["main"],
+            repo.send(true, "GET", "/refs", None).await.1["branches"]["main"],
             "root"
         );
     }
-    assert_eq!(
-        repo.send(false, "POST", "/push", Some(push("second", Some("root"))))
-            .await
-            .0,
-        200
-    );
+    let (status, body) = repo
+        .push(
+            "main",
+            Some("root"),
+            "second",
+            vec![commit("second", Some("root"))],
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
     assert_eq!(
         repo.send(false, "GET", "/commits/second", None).await.1["parent"],
         "root"
     );
     let (status, body) = repo.send(false, "GET", "/releases/9.9.9", None).await;
     assert_eq!(status, 404);
-    assert_eq!(body["errorCode"], "RELEASE_NOT_FOUND");
-    sqlx::query("UPDATE fullrepo_repositories SET versioning_mode='OBJECT' WHERE id=$1")
-        .bind(repo.id)
-        .execute(&server.state.pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        repo.send(false, "POST", "/push", Some(push("next", Some("second"))))
-            .await
-            .0,
-        400
-    );
-    let (status, body) = repo.push("main", Some("second"), "next", Vec::new()).await;
-    assert_eq!(status, 400);
-    assert_eq!(body["error"], "unsupported_versioning_mode");
+    assert_eq!(body["error"], "release_not_found");
     server.close().await;
 }
 
@@ -356,7 +353,7 @@ async fn branch_and_pull_request_merge_share_the_same_plan() {
                 false,
                 "POST",
                 "/branches",
-                Some(json!({"branchName":branch,"fromBranch":"main"}))
+                Some(json!({"branchName":branch,"from":"main"}))
             )
             .await
             .0,
@@ -502,11 +499,11 @@ async fn merge_conflicts_are_atomic_and_auto_resolve_keeps_target() {
         .send(false, "POST", "/branches/merge", Some(merge.clone()))
         .await;
     assert_eq!(status, 409);
-    assert_eq!(conflict["errorCode"], "MERGE_CONFLICT");
+    assert_eq!(conflict["error"], "merge_conflict");
     assert_eq!(conflict["conflicts"][0]["filePath"], "file.txt");
     assert_eq!(conflict["conflicts"][0]["conflictType"], "MODIFIED_DELETED");
     assert_eq!(
-        repo.send(false, "GET", "/refs", None).await.1["branches"]["main"],
+        repo.send(true, "GET", "/refs", None).await.1["branches"]["main"],
         "target"
     );
     let (_, pr) = repo

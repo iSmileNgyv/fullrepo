@@ -1,4 +1,4 @@
-//! API surface used by AI Hub: branch from any ref, server-side atomic commits with optimistic
+//! Server-side authoring API: branch from any ref, server-side atomic commits with optimistic
 //! concurrency, rebase/merge strategies and dry-run merges.
 mod common;
 
@@ -16,19 +16,13 @@ fn commit(repo: &Repo, branch: &str, parent: Option<&str>, changes: Value) -> Re
     repo.post(
         "/commits",
         &json!({"branch": branch, "expectedParentCommit": parent, "message": "m",
-            "author": "ai-hub", "changes": changes}),
+            "author": "bot", "changes": changes}),
     )
     .send()
 }
 
-/// Like `expect_v1_error` but tolerates the extra keys these endpoints add to the error body.
 fn err(r: Resp, status: u16, code: &str) -> Value {
-    assert_eq!(r.status, status, "status; body {}", r.text());
-    let v = r.json();
-    assert_eq!(v["success"], json!(false));
-    assert_eq!(v["errorCode"], json!(code), "errorCode; body {v}");
-    assert!(v["message"].is_string() && v["path"].is_string() && v["timestamp"].is_string());
-    v
+    expect_error(r, status, code)
 }
 
 fn upsert(path: &str, content: &[u8]) -> Value {
@@ -54,7 +48,10 @@ async fn create_branch_from_any_ref() {
         let repo = http.new_repo();
         let base = push1(&repo, "main", None, "base", &[("a.txt", b"1\n")]);
         let v = repo
-            .post("/branches", &json!({"name": "from-main", "from": "main"}))
+            .post(
+                "/branches",
+                &json!({"branchName": "from-main", "from": "main"}),
+            )
             .send()
             .expect(201)
             .json();
@@ -63,30 +60,30 @@ async fn create_branch_from_any_ref() {
         let second = push1(&repo, "main", Some(&base.id), "two", &[("a.txt", b"2\n")]);
         // by commit id, pointing at an older commit
         let v = repo
-            .post("/branches", &json!({"name": "old", "from": base.id}))
+            .post("/branches", &json!({"branchName": "old", "from": base.id}))
             .send()
             .expect(201)
             .json();
         assert_eq!(v["branch"]["headCommitId"], json!(base.id));
         assert_eq!(head(&repo, "main"), second.id);
-        // the `fromBranch` request shape still works
+        // a branch name as the start point
         repo.post(
             "/branches",
-            &json!({"branchName": "from-branch", "fromBranch": "main"}),
+            &json!({"branchName": "from-branch", "from": "main"}),
         )
         .send()
         .expect(201);
         err(
-            repo.post("/branches", &json!({"name": "old", "from": "main"}))
+            repo.post("/branches", &json!({"branchName": "old", "from": "main"}))
                 .send(),
             409,
-            "BRANCH_ALREADY_EXISTS",
+            "branch_already_exists",
         );
         err(
-            repo.post("/branches", &json!({"name": "x", "from": "nope"}))
+            repo.post("/branches", &json!({"branchName": "x", "from": "nope"}))
                 .send(),
             404,
-            "REF_NOT_FOUND",
+            "ref_not_found",
         );
     })
     .await;
@@ -103,9 +100,12 @@ async fn atomic_commit_with_optimistic_concurrency() {
             "base",
             &[("a.txt", b"a\n"), ("b.txt", b"b\n")],
         );
-        repo.post("/branches", &json!({"name": "task/1", "from": "main"}))
-            .send()
-            .expect(201);
+        repo.post(
+            "/branches",
+            &json!({"branchName": "task/1", "from": "main"}),
+        )
+        .send()
+        .expect(201);
         let r = commit(
             &repo,
             "task/1",
@@ -117,7 +117,7 @@ async fn atomic_commit_with_optimistic_concurrency() {
         .json();
         let id = r["id"].as_str().unwrap().to_owned();
         assert_eq!(r["parent"], json!(base.id));
-        assert_eq!(r["authorUid"], json!("ai-hub"));
+        assert_eq!(r["authorUid"], json!("bot"));
         assert_eq!(r["fileCount"], json!(2));
         assert_eq!(head(&repo, "task/1"), id);
         assert_eq!(content(&repo, "a.txt", "task/1"), b"A\n");
@@ -135,7 +135,7 @@ async fn atomic_commit_with_optimistic_concurrency() {
                 json!([upsert("z.txt", b"z")]),
             ),
             409,
-            "BRANCH_HEAD_MISMATCH",
+            "branch_head_mismatch",
         );
         assert_eq!(e["currentHead"], json!(id));
         assert_eq!(head(&repo, "task/1"), id);
@@ -153,41 +153,41 @@ async fn atomic_commit_with_optimistic_concurrency() {
                 json!([upsert("ok.txt", b"ok"), {"path": "ghost.txt", "action": "delete"}]),
             ),
             400,
-            "INVALID_ARGUMENT",
+            "invalid_request",
         );
         assert_eq!(head(&repo, "task/1"), id);
 
         // validation
         for (changes, code) in [
-            (json!([]), "VALIDATION_ERROR"),
+            (json!([]), "invalid_request"),
             (
                 json!([{"path": "a", "action": "rename"}]),
-                "VALIDATION_ERROR",
+                "invalid_request",
             ),
             (
                 json!([{"path": "a", "action": "upsert"}]),
-                "VALIDATION_ERROR",
+                "invalid_request",
             ),
             (
                 json!([{"path": "a", "action": "upsert", "content": "!!"}]),
-                "VALIDATION_ERROR",
+                "invalid_request",
             ),
             (
                 json!([{"path": "../x", "action": "delete"}]),
-                "INVALID_ARGUMENT",
+                "invalid_request",
             ),
             (
                 json!([upsert("d", b"1"), upsert("d", b"2")]),
-                "INVALID_ARGUMENT",
+                "invalid_request",
             ),
-            (json!([upsert("a.txt", b"A\n")]), "INVALID_ARGUMENT"), // no net change
+            (json!([upsert("a.txt", b"A\n")]), "invalid_request"), // no net change
         ] {
             err(commit(&repo, "task/1", Some(&id), changes), 400, code);
         }
         err(
             commit(&repo, "ghost", None, json!([upsert("a", b"1")])),
             404,
-            "BRANCH_NOT_FOUND",
+            "branch_not_found",
         );
         err(
             repo.post(
@@ -196,7 +196,7 @@ async fn atomic_commit_with_optimistic_concurrency() {
             )
             .send(),
             400,
-            "VALIDATION_ERROR",
+            "invalid_request",
         );
         // snake_case aliases are accepted
         repo.post(
@@ -225,7 +225,7 @@ async fn commit_requires_push_permission() {
                 "changes": [upsert("x", b"x")]}),
             )
             .send();
-        err(r, 403, "PERMISSION_DENIED");
+        err(r, 403, "permission_denied");
         assert_eq!(head(&repo, "main"), base.id);
     })
     .await;
@@ -235,9 +235,12 @@ async fn commit_requires_push_permission() {
 fn diverged(http: Http) -> (Repo, Cm) {
     let repo = http.new_repo();
     let base = push1(&repo, "main", None, "base", &[("a.txt", b"1\n2\n3\n")]);
-    repo.post("/branches", &json!({"name": "feature", "from": "main"}))
-        .send()
-        .expect(201);
+    repo.post(
+        "/branches",
+        &json!({"branchName": "feature", "from": "main"}),
+    )
+    .send()
+    .expect(201);
     let f1 = commit(
         &repo,
         "feature",
@@ -315,7 +318,7 @@ async fn rebase_fast_forwards_when_possible() {
     run(|http| {
         let repo = http.new_repo();
         let base = push1(&repo, "main", None, "base", &[("a.txt", b"a")]);
-        repo.post("/branches", &json!({"name": "f", "from": "main"}))
+        repo.post("/branches", &json!({"branchName": "f", "from": "main"}))
             .send()
             .expect(201);
         let c = commit(&repo, "f", Some(&base.id), json!([upsert("n", b"n")]))
@@ -344,7 +347,7 @@ async fn rebase_conflict_is_409_and_leaves_everything_untouched() {
             "base",
             &[("a.txt", b"base\n"), ("ok.txt", b"1")],
         );
-        repo.post("/branches", &json!({"name": "side", "from": "main"}))
+        repo.post("/branches", &json!({"branchName": "side", "from": "main"}))
             .send()
             .expect(201);
         let s1 = commit(
@@ -378,7 +381,7 @@ async fn rebase_conflict_is_409_and_leaves_everything_untouched() {
                 &json!({"sourceBranch": "side", "targetBranch": "main", "strategy": "rebase"}),
             )
             .send();
-        let v = err(r, 409, "MERGE_CONFLICT");
+        let v = err(r, 409, "merge_conflict");
         assert_eq!(v["conflicts"][0]["filePath"], json!("a.txt"));
         assert_eq!(
             v["conflicts"][0]["conflictType"],
@@ -419,8 +422,8 @@ async fn dry_run_reports_mergeability_without_writing() {
             assert_eq!(head(&repo, "main"), main);
         }
         // conflicting pair
-        repo.post("/branches", &json!({"name": "c1", "from": "main"})).send().expect(201);
-        repo.post("/branches", &json!({"name": "c2", "from": "main"})).send().expect(201);
+        repo.post("/branches", &json!({"branchName": "c1", "from": "main"})).send().expect(201);
+        repo.post("/branches", &json!({"branchName": "c2", "from": "main"})).send().expect(201);
         commit(&repo, "c1", Some(&main), json!([upsert("m.txt", b"one")])).expect(201);
         commit(&repo, "c2", Some(&main), json!([upsert("m.txt", b"two")])).expect(201);
         let v = repo
@@ -457,7 +460,7 @@ async fn pull_request_merge_with_rebase_and_dry_run() {
             )
             .send(),
             400,
-            "VALIDATION_ERROR",
+            "invalid_request",
         );
         let dry = repo
             .post(

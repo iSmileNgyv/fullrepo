@@ -57,7 +57,7 @@ impl Client {
                 "POST",
                 "/api/repositories",
                 Some(&auth),
-                Some(json!({"name":key,"versioningMode":"project"})),
+                Some(json!({"name":key})),
             );
             assert_eq!(status, 201, "{repo}");
             Self {
@@ -71,19 +71,19 @@ impl Client {
         .unwrap()
     }
 
-    pub fn path(&self, v2: bool, suffix: &str) -> String {
-        let version = if v2 { "/v2" } else { "" };
-        format!("/api{version}/repositories/{}{suffix}", self.key)
+    pub fn path(&self, sync: bool, suffix: &str) -> String {
+        let section = if sync { "/sync" } else { "" };
+        format!("/api/repositories/{}{section}{suffix}", self.key)
     }
 
     pub async fn send(
         &self,
-        v2: bool,
+        sync: bool,
         method: &'static str,
         suffix: &str,
         body: Option<Value>,
     ) -> (u16, Value) {
-        let path = self.path(v2, suffix);
+        let path = self.path(sync, suffix);
         let base = self.base.clone();
         let auth = self.auth.clone();
         tokio::task::spawn_blocking(move || request(base, method, &path, Some(&auth), body))

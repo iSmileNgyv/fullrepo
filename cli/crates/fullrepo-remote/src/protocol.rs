@@ -1,4 +1,4 @@
-//! Request/response bodies of the v2 endpoints (§6.2) and the v1 endpoints the client still
+//! Request/response bodies of the sync endpoints (§6.2) and the API routes the client
 //! uses (releases, handshake, auth/self, repository info). Unknown fields are ignored.
 
 use std::collections::BTreeMap;
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::commit::RemoteCommit;
 use crate::id::{CommitId, ObjectId};
 
-// ----------------------------------- v2 ------------------------------------------------
+// ----------------------------------- sync ----------------------------------------------
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,7 +102,7 @@ pub struct PushResponse {
     pub new_head: CommitId,
 }
 
-// ----------------------------------- v1 ------------------------------------------------
+// ----------------------------------- API routes ----------------------------------------
 
 /// `GET /api/auth/self` (server `AuthenticatedUser`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -119,8 +119,6 @@ pub struct SelfResponse {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HandshakeResponse {
-    #[serde(default)]
-    pub success: bool,
     #[serde(default)]
     pub user: Option<HandshakeUser>,
     #[serde(default)]
@@ -153,8 +151,6 @@ pub struct HandshakeRepository {
     pub description: Option<String>,
     #[serde(default)]
     pub private_repo: bool,
-    #[serde(default)]
-    pub versioning_mode: Option<String>,
     #[serde(default)]
     pub default_branch: Option<String>,
 }
@@ -210,7 +206,7 @@ pub struct ReleaseInfo {
     pub snapshot_commit_id: Option<CommitId>,
     #[serde(default)]
     pub created_by: Option<String>,
-    /// Zone-less date-time; kept as raw JSON.
+    /// Date-time string; kept as raw JSON.
     #[serde(default)]
     pub created_at: serde_json::Value,
     #[serde(default)]

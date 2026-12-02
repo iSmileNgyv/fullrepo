@@ -1,4 +1,4 @@
-//! FullRepo network client: protocol v2 types, pack codec, HTTP client, credentials and
+//! FullRepo network client: sync protocol types, pack codec, HTTP client, credentials and
 //! the fetch/push/clone/release flows (DESIGN.md §6).
 
 pub mod client;

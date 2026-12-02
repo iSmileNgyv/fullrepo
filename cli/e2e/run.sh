@@ -94,17 +94,15 @@ DB
 schema="fullrepo_e2e_$(uuidgen | tr '[:upper:]-' '[:lower:]_')"
 "$PSQL" "$E2E_DATABASE_URL" -X -q -v ON_ERROR_STOP=1 -c "CREATE SCHEMA $schema"
 PG_SCHEMA="$schema"
-RUST_DB="jdbc:postgresql://$DB_HOST:$DB_PORT/$DB_NAME?options=-csearch_path%3D$PG_SCHEMA"
+SERVER_DB="$E2E_DATABASE_URL?options=-csearch_path%3D$PG_SCHEMA"
 
 log "server"
 PORT="$(free_port)"
 URL="http://localhost:$PORT"
 FULLREPO_PORT="$PORT" \
-FULLREPO_DB_URL="$RUST_DB" \
-FULLREPO_DB_USERNAME="$DB_USER" \
-FULLREPO_DB_PASSWORD=unused \
+FULLREPO_DATABASE_URL="$SERVER_DB" \
 FULLREPO_BLOB_PATH="$WORK/blobs" \
-FULLREPO_JWT_SECRET="$(printf '%s' 'FullRepo end-to-end test key' | base64 | tr -d '\n')" \
+FULLREPO_JWT_SECRET="$(printf '%s' 'FullRepo end-to-end test signing key' | base64 | tr -d '\n')" \
     "$CLI_DIR/target/release/fullrepo-server" >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
 for i in $(seq 1 120); do
@@ -128,10 +126,10 @@ JWT="$(curl -sf -X POST "$URL/api/auth/register" -H 'Content-Type: application/j
 [ -n "$JWT" ] && [ "$JWT" != null ] || die "register failed"
 for r in e2e e2erel; do
   jpost "$URL/api/repositories" "$JWT" \
-    "{\"name\":\"$r\",\"versioningMode\":\"project\",\"privateRepo\":true,\"defaultBranch\":\"main\"}" >/dev/null \
+    "{\"name\":\"$r\",\"privateRepo\":true,\"defaultBranch\":\"main\"}" >/dev/null \
     || die "create repo $r"
 done
-TOKEN="$(jpost "$URL/api/repositories/e2e/tokens/cli" "$JWT" '{"tokenName":"e2e-cli","expiresInDays":1}' | jq -r .token.rawToken)"
+TOKEN="$(jpost "$URL/api/auth/tokens" "$JWT" '{"tokenName":"e2e-cli","expiresInDays":1}' | jq -r .rawToken)"
 [ -n "$TOKEN" ] && [ "$TOKEN" != null ] || die "token creation failed"
 
 # CLI environment: private HOME, no keychain, no env token (login stores the credential).
@@ -192,7 +190,7 @@ grep -q "\[new branch\]" "$WORK/out" || die "push output: $(cat "$WORK/out" "$WO
 id="$(sed -n 's/.*New HEAD commit: \([0-9a-f]*\).*/\1/p' "$WORK/out" | tail -1)"
 [ "$id" = "$(cat A/.fullrepo/refs/heads/main)" ] || die "push output has no full HEAD id"
 cv A tag v1.0.0 -m "test module release" >/dev/null
-tag="$(curl -fsS -u "$EMAIL:$TOKEN" "$URL/api/repositories/e2e/refs" | jq -r '.tags["v1.0.0"]')"
+tag="$(curl -fsS -u "$EMAIL:$TOKEN" "$URL/api/repositories/e2e/sync/refs" | jq -r '.tags["v1.0.0"]')"
 [ "$tag" = "$id" ] || die "the CLI tag did not reach the server"
 expect_fail 1 A tag v1.0.0 -m "duplicate"
 cv A tag -d v1.0.0 >/dev/null

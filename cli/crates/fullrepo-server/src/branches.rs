@@ -1,11 +1,11 @@
 use crate::{
     api_date,
     auth::{now, User},
+    browse::branch_name,
     commits::{self, Graph, Snapshot},
     error::{ApiError, Input, Params, Result},
     merge,
     repositories::{check_key, lock, require, Access, Repository},
-    v1::branch_name,
     AppState,
 };
 use axum::{
@@ -26,7 +26,6 @@ pub fn routes() -> Router<AppState> {
             "/api/repositories/{key}/branches/{*branch}",
             get(get_branch).delete(delete),
         )
-        .route("/api/repositories/{key}/branches/switch", post(switch))
         .route(
             "/api/repositories/{key}/branches/merge/analyze",
             get(analyze),
@@ -42,9 +41,9 @@ pub struct Branch {
 }
 
 impl Branch {
-    fn wire(&self, repo: &Repository, current: bool, distance: Option<(usize, usize)>) -> Value {
+    fn wire(&self, repo: &Repository, distance: Option<(usize, usize)>) -> Value {
         json!({"branchName":self.branch,"headCommitId":self.head_commit_id,"default":self.branch==repo.default_branch,
-            "current":current,"updatedAt":api_date::format(self.updated_at),
+            "updatedAt":api_date::format(self.updated_at),
             "commitsAhead":distance.map(|dist| dist.0),"commitsBehind":distance.map(|dist| dist.1)})
     }
 }
@@ -62,11 +61,11 @@ pub async fn read<'a>(conn: impl PgExecutor<'a>, repo: i64, name: &str) -> Resul
 }
 
 pub fn missing(name: &str) -> ApiError {
-    ApiError::new(404, "BRANCH_NOT_FOUND", format!("Branch not found: {name}"))
+    ApiError::new(404, "branch_not_found", format!("Branch not found: {name}"))
 }
 
 fn response(message: &str, branch: Value, details: String) -> Json<Value> {
-    Json(json!({"success":true,"message":message,"branch":branch,"details":details}))
+    Json(json!({"message":message,"branch":branch,"details":details}))
 }
 
 async fn permission(
@@ -129,20 +128,15 @@ async fn list(
                     .zip(default.zip(row.head_commit_id.as_deref()))
                     .map(|(graph, (target, source))| graph.distance(target, source))
             };
-            row.wire(&repo, false, distance)
+            row.wire(&repo, distance)
         })
         .collect();
     Ok(Json(
-        json!({"branches":branches,"defaultBranch":repo.default_branch,"currentBranch":null,"totalCount":rows.len()}),
+        json!({"branches":branches,"defaultBranch":repo.default_branch,"totalCount":rows.len()}),
     ))
 }
 
-async fn detailed(
-    conn: &mut PgConnection,
-    repo: &Repository,
-    branch: &Branch,
-    current: bool,
-) -> Result<Value> {
+async fn detailed(conn: &mut PgConnection, repo: &Repository, branch: &Branch) -> Result<Value> {
     let mut distance = None;
     if branch.branch != repo.default_branch {
         if let Some(source) = branch.head_commit_id.as_deref() {
@@ -154,7 +148,7 @@ async fn detailed(
             }
         }
     }
-    Ok(branch.wire(repo, current, distance))
+    Ok(branch.wire(repo, distance))
 }
 
 async fn get_branch(
@@ -168,20 +162,15 @@ async fn get_branch(
     let branch = read(&mut *conn, repo.id, &name)
         .await?
         .ok_or_else(|| missing(&name))?;
-    Ok(Json(detailed(&mut conn, &repo, &branch, false).await?))
+    Ok(Json(detailed(&mut conn, &repo, &branch).await?))
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Create {
-    #[serde(alias = "name")]
     branch_name: Option<String>,
-    from_commit_id: Option<String>,
-    from_branch: Option<String>,
-    /// Any ref: branch name, tag or commit id (AI Hub shape `{name, from}`).
+    /// Start point: branch name, tag or commit id. Default: head of the default branch.
     from: Option<String>,
-    #[serde(default)]
-    create_if_not_exists: bool,
 }
 
 fn body_name<'a>(value: Option<&'a str>, field: &str, message: &str) -> Result<&'a str> {
@@ -199,10 +188,10 @@ fn body_name<'a>(value: Option<&'a str>, field: &str, message: &str) -> Result<&
 }
 
 fn validate_start(from: Option<&str>) -> Result<()> {
-    if from.is_some_and(|id| id.encode_utf16().count() > 128) {
+    if from.is_some_and(|reference| reference.encode_utf16().count() > 255) {
         return Err(ApiError::validation(
-            "fromCommitId",
-            "Commit ID must not exceed 128 characters",
+            "from",
+            "Reference must not exceed 255 characters",
         ));
     }
     Ok(())
@@ -219,31 +208,18 @@ async fn create(
         "branchName",
         "Branch name is required",
     )?;
-    validate_start(input.from_commit_id.as_deref())?;
     let repo = permission(&state, &user, &key, Access::CreateBranch).await?;
     let mut tx = state.pool.begin().await?;
     lock(&mut tx, repo.id).await?;
     if read(&mut *tx, repo.id, name).await?.is_some() {
         return Err(ApiError::new(
             409,
-            "BRANCH_ALREADY_EXISTS",
+            "branch_already_exists",
             format!("Branch already exists: {name}"),
         ));
     }
-    let head = if let Some(source) = input.from_branch {
-        branch_name(&source)?;
-        read(&mut *tx, repo.id, &source)
-            .await?
-            .ok_or_else(|| missing(&source))?
-            .head_commit_id
-    } else if let Some(commit) = input.from_commit_id {
-        let found =
-            crate::v2::present(&mut tx, repo.id, std::slice::from_ref(&commit), true).await?;
-        if found.is_empty() {
-            return Err(ApiError::bad(format!("Commit not found: {commit}")));
-        }
-        Some(commit)
-    } else if let Some(reference) = input.from.as_deref().filter(|from| !from.trim().is_empty()) {
+    let head = if let Some(reference) = input.from.as_deref().filter(|from| !from.trim().is_empty())
+    {
         validate_start(Some(reference))?;
         Some(crate::files::resolve(&state.pool, repo.id, reference).await?)
     } else {
@@ -254,7 +230,7 @@ async fn create(
         "Created from commit: {}",
         head.as_deref().unwrap_or("repository default")
     );
-    let result = detailed(&mut tx, &repo, &branch, false).await?;
+    let result = detailed(&mut tx, &repo, &branch).await?;
     tx.commit().await?;
     Ok((
         StatusCode::CREATED,
@@ -280,42 +256,6 @@ async fn insert(
     .await?)
 }
 
-async fn switch(
-    State(state): State<AppState>,
-    Extension(user): Extension<User>,
-    Path(key): Path<String>,
-    Input(input): Input<Create>,
-) -> Result<Json<Value>> {
-    let name = body_name(
-        input.branch_name.as_deref(),
-        "branchName",
-        "Branch name is required",
-    )?;
-    validate_start(input.from_commit_id.as_deref())?;
-    let repo = permission(&state, &user, &key, Access::Read).await?;
-    let mut tx = state.pool.begin().await?;
-    lock(&mut tx, repo.id).await?;
-    let branch = match read(&mut *tx, repo.id, name).await? {
-        Some(branch) => branch,
-        None if input.create_if_not_exists => {
-            permission(&state, &user, &key, Access::CreateBranch).await?;
-            let head = match input.from_commit_id {
-                Some(head) => Some(head),
-                None => commits::head(&mut tx, repo.id, &repo.default_branch).await?,
-            };
-            insert(&mut tx, repo.id, name, head.as_deref()).await?
-        }
-        None => return Err(missing(name)),
-    };
-    let details = format!(
-        "Current HEAD: {}",
-        branch.head_commit_id.as_deref().unwrap_or("null")
-    );
-    let result = detailed(&mut tx, &repo, &branch, true).await?;
-    tx.commit().await?;
-    Ok(response("Switched to branch successfully", result, details))
-}
-
 async fn delete(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
@@ -339,7 +279,7 @@ async fn delete(
     );
     Ok(response(
         "Branch deleted successfully",
-        branch.wire(&repo, false, None),
+        branch.wire(&repo, None),
         details,
     ))
 }
@@ -364,7 +304,7 @@ pub fn dry_run(result: Result<Json<Value>>) -> Result<Json<Value>> {
         Ok(Json(merged)) => Ok(Json(
             json!({"dryRun":true,"mergeable":true,"conflicts":[],"result":merged}),
         )),
-        Err(error) if error.code() == "MERGE_CONFLICT" => {
+        Err(error) if error.code() == "merge_conflict" => {
             let conflicts = error
                 .extra()
                 .and_then(|extra| extra.get("conflicts"))
@@ -488,7 +428,7 @@ pub async fn perform_merge(
     if source_id == target_id || graph.ancestors([target_id]).contains(source_id) {
         return Ok(response(
             "Already up-to-date",
-            target.wire(repo, false, None),
+            target.wire(repo, None),
             "Source is already contained in target".into(),
         ));
     }
@@ -537,7 +477,7 @@ pub async fn perform_merge(
     let branch = read(&mut *conn, repo.id, &target.branch)
         .await?
         .ok_or_else(|| missing(&target.branch))?;
-    let branch = detailed(conn, repo, &branch, false).await?;
+    let branch = detailed(conn, repo, &branch).await?;
     Ok(response(message, branch, details))
 }
 

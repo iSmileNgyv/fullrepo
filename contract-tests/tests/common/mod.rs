@@ -251,8 +251,8 @@ impl Repo {
     pub fn api(&self, tail: &str) -> String {
         format!("/api/repositories/{}{}", self.key, tail)
     }
-    pub fn v2(&self, tail: &str) -> String {
-        format!("/api/v2/repositories/{}{}", self.key, tail)
+    pub fn sync(&self, tail: &str) -> String {
+        format!("/api/repositories/{}/sync{}", self.key, tail)
     }
     pub fn get(&self, tail: &str) -> Req {
         req("GET", &self.api(tail)).auth(&self.owner.jwt())
@@ -266,11 +266,11 @@ impl Repo {
     pub fn delete(&self, tail: &str) -> Req {
         req("DELETE", &self.api(tail)).auth(&self.owner.jwt())
     }
-    pub fn v2post(&self, tail: &str, body: &Value) -> Req {
-        req("POST", &self.v2(tail)).auth(&self.auth()).json(body)
+    pub fn sync_post(&self, tail: &str, body: &Value) -> Req {
+        req("POST", &self.sync(tail)).auth(&self.auth()).json(body)
     }
-    pub fn v2get(&self, tail: &str) -> Req {
-        req("GET", &self.v2(tail)).auth(&self.auth())
+    pub fn sync_get(&self, tail: &str) -> Req {
+        req("GET", &self.sync(tail)).auth(&self.auth())
     }
 }
 
@@ -280,7 +280,7 @@ pub fn create_repo_resp(user: &User, body: &Value) -> Resp {
 
 pub fn new_repo_for(user: &User, extra: Value) -> Repo {
     let name = format!("r{}", uniq());
-    let mut body = json!({"name": name, "versioningMode": "project"});
+    let mut body = json!({"name": name});
     if let Value::Object(m) = extra {
         for (k, v) in m {
             body[k] = v;
@@ -390,7 +390,7 @@ pub fn commit_id(parent: Option<&str>, merge_parent: Option<&str>, message: &str
     sha256_hex(canon.as_bytes())
 }
 
-/// A v2 commit JSON plus the blobs it needs.
+/// A commit JSON plus the blobs it needs.
 #[derive(Clone)]
 pub struct Cm {
     pub json: Value,
@@ -409,21 +409,12 @@ pub fn make_commit(parent: Option<&str>, merge_parent: Option<&str>, message: &s
     Cm { json, id, blobs }
 }
 
-// ------------------------------------------------------------------ v1 push
+// ------------------------------------------------------------------ push
 
-/// Push one commit through the v1 endpoint. Returns the raw response.
-pub fn v1_push(repo: &Repo, branch: &str, base: Option<&str>, cm: &Cm) -> Resp {
-    let blobs: serde_json::Map<String, Value> = cm.blobs.iter().map(|(k, v)| (k.clone(), json!(b64(v)))).collect();
-    let mut commit = cm.json.clone();
-    commit["branch"] = json!(branch);
-    let body = json!({"branch": branch, "baseCommitId": base, "newCommit": commit, "blobs": blobs});
-    req("POST", &repo.api("/push")).auth(&repo.auth()).json(&body).send()
-}
-
-/// v1 push that must succeed; returns the new head id.
+/// Push one new commit on top of `base` (upload + push) that must succeed.
 pub fn push1(repo: &Repo, branch: &str, base: Option<&str>, message: &str, files: &[(&str, &[u8])]) -> Cm {
     let cm = make_commit(base, None, message, branch, files);
-    v1_push(repo, branch, base, &cm).expect(200);
+    push_ok(repo, branch, base, &[&cm]);
     cm
 }
 
@@ -432,7 +423,7 @@ pub fn push1(repo: &Repo, branch: &str, base: Option<&str>, message: &str, files
 pub fn raw_pack(objects: &[(&[u8], Vec<u8>)]) -> Vec<u8> {
     // objects: (32-byte id, data)
     let mut v = Vec::new();
-    v.extend_from_slice(b"CVP1");
+    v.extend_from_slice(b"FRP1");
     v.extend_from_slice(&(objects.len() as u32).to_be_bytes());
     for (id, data) in objects {
         v.extend_from_slice(id);
@@ -458,7 +449,7 @@ pub fn pack_zst(contents: &[&[u8]]) -> Vec<u8> {
 
 /// Parse a decompressed pack into (hex id, data) pairs, verifying the framing.
 pub fn parse_pack(raw: &[u8]) -> Vec<(String, Vec<u8>)> {
-    assert_eq!(&raw[..4], b"CVP1", "pack magic");
+    assert_eq!(&raw[..4], b"FRP1", "pack magic");
     let count = u32::from_be_bytes(raw[4..8].try_into().unwrap()) as usize;
     let mut pos = 8;
     let mut out = vec![];
@@ -477,28 +468,31 @@ pub fn parse_pack(raw: &[u8]) -> Vec<(String, Vec<u8>)> {
 }
 
 pub fn upload(repo: &Repo, compressed: Vec<u8>) -> Resp {
-    req("POST", &repo.v2("/objects/upload")).auth(&repo.auth()).raw(compressed, "application/x-fullrepo-pack").send()
+    req("POST", &repo.sync("/objects/upload")).auth(&repo.auth()).raw(compressed, "application/x-fullrepo-pack").send()
 }
 
-/// Upload blobs of the given commits via v2 (all of them).
+/// Upload blobs of the given commits (all of them).
 pub fn upload_blobs(repo: &Repo, blobs: &BTreeMap<String, Vec<u8>>) {
+    if blobs.is_empty() {
+        return;
+    }
     let contents: Vec<&[u8]> = blobs.values().map(|v| v.as_slice()).collect();
     let v = upload(repo, pack_zst(&contents)).ok();
     assert_eq!(v["stored"].as_u64().unwrap() + v["alreadyPresent"].as_u64().unwrap(), blobs.len() as u64);
 }
 
-pub fn v2_push_resp(repo: &Repo, branch: &str, expected: Option<&str>, new_head: &str, commits: &[&Cm]) -> Resp {
+pub fn push_resp(repo: &Repo, branch: &str, expected: Option<&str>, new_head: &str, commits: &[&Cm]) -> Resp {
     let cs: Vec<Value> = commits.iter().map(|c| c.json.clone()).collect();
-    repo.v2post("/push", &json!({"branch": branch, "expectedHead": expected, "newHead": new_head, "commits": cs})).send()
+    repo.sync_post("/push", &json!({"branch": branch, "expectedHead": expected, "newHead": new_head, "commits": cs})).send()
 }
 
-/// Upload blobs + push a chain of commits via v2; asserts success.
-pub fn v2_push_ok(repo: &Repo, branch: &str, expected: Option<&str>, commits: &[&Cm]) -> Value {
+/// Upload blobs + push a chain of commits; asserts success.
+pub fn push_ok(repo: &Repo, branch: &str, expected: Option<&str>, commits: &[&Cm]) -> Value {
     for c in commits {
         upload_blobs(repo, &c.blobs);
     }
     let head = commits.last().unwrap().id.clone();
-    v2_push_resp(repo, branch, expected, &head, commits).ok()
+    push_resp(repo, branch, expected, &head, commits).ok()
 }
 
 // ------------------------------------------------------------------ shape checking
@@ -517,9 +511,9 @@ pub enum T {
     /// Object whose keys are arbitrary and whose values all have this type.
     MapOf(Box<T>),
     Arr(Box<T>),
-    /// LocalDateTime: `2026-11-22T23:56:38.700313` (no zone).
-    LocalDt,
-    OptLocalDt,
+    /// API date-time: `2026-11-22T23:56:38.700Z` (UTC, milliseconds).
+    Dt,
+    OptDt,
     /// Instant: `2026-11-22T19:56:25.126145Z`.
     Instant,
     /// RFC 3339 UTC with millisecond precision and Z.
@@ -569,6 +563,13 @@ pub fn is_instant(s: &str) -> bool {
     s.strip_suffix('Z').is_some_and(is_local_dt)
 }
 
+/// API date-time: `yyyy-MM-ddTHH:mm:ss.SSSZ`.
+pub fn is_api_dt(s: &str) -> bool {
+    s.strip_suffix('Z')
+        .and_then(|rest| rest.split_once('.'))
+        .is_some_and(|(main, frac)| frac.len() == 3 && is_local_dt(&format!("{main}.{frac}")))
+}
+
 pub fn is_ts_ms(s: &str) -> bool {
     let Some(body) = s.strip_suffix('Z') else { return false };
     let Some((main, frac)) = body.split_once('.') else { return false };
@@ -583,8 +584,8 @@ pub fn check(v: &Value, t: &T, path: &str) {
         T::Int => assert!(v.is_i64() || v.is_u64(), "{path}: expected integer, got {v}"),
         T::OptInt => assert!(v.is_i64() || v.is_u64() || v.is_null(), "{path}: expected integer|null, got {v}"),
         T::Bool => assert!(v.is_boolean(), "{path}: expected bool, got {v}"),
-        T::LocalDt => assert!(v.as_str().is_some_and(is_local_dt), "{path}: expected LocalDateTime string, got {v}"),
-        T::OptLocalDt => assert!(v.is_null() || v.as_str().is_some_and(is_local_dt), "{path}: expected LocalDateTime|null, got {v}"),
+        T::Dt => assert!(v.as_str().is_some_and(is_api_dt), "{path}: expected API date-time string, got {v}"),
+        T::OptDt => assert!(v.is_null() || v.as_str().is_some_and(is_api_dt), "{path}: expected API date-time|null, got {v}"),
         T::Instant => assert!(v.as_str().is_some_and(is_instant), "{path}: expected Instant string, got {v}"),
         T::TsMs => assert!(v.as_str().is_some_and(is_ts_ms), "{path}: expected ms timestamp, got {v}"),
         T::OptTsMs => assert!(v.is_null() || v.as_str().is_some_and(is_ts_ms), "{path}: expected ms timestamp|null, got {v}"),
@@ -620,37 +621,26 @@ pub fn assert_shape(v: &Value, t: &T) {
 
 // ------------------------------------------------------------------ canned shapes
 
-/// v1 error body.
-pub fn v1_error_shape() -> T {
-    obj(vec![("success", T::Bool), ("errorCode", T::Str), ("message", T::Str), ("path", T::Str), ("timestamp", T::Instant)])
+/// Error body: `{"error": code, "message": text}` plus optional extra fields.
+pub fn error_shape() -> T {
+    obj(vec![("error", T::Str), ("message", T::Str)])
 }
 
-/// Assert a v1 error response: status, errorCode, exact key set.
-pub fn expect_v1_error(r: Resp, status: u16, code: &str) -> Value {
-    assert_eq!(r.status, status, "status; body {}", r.text());
-    let v = r.json();
-    assert_shape(&v, &v1_error_shape());
-    assert_eq!(v["success"], json!(false));
-    assert_eq!(v["errorCode"], json!(code), "errorCode; body {v}");
-    v
-}
-
-/// Assert a v2 error response: status, error code, `error`+`message` present (plus extras).
-pub fn expect_v2_error(r: Resp, status: u16, code: &str) -> Value {
+/// Assert an error response: status, JSON content type, `error` code and `message`.
+pub fn expect_error(r: Resp, status: u16, code: &str) -> Value {
     assert_eq!(r.status, status, "status; body {}", r.text());
     assert!(
         r.header("content-type").unwrap_or("").starts_with("application/json"),
-        "v2 errors are JSON, got {:?}",
+        "errors are JSON, got {:?}",
         r.header("content-type")
     );
     let v = r.json();
     assert_eq!(v["error"], json!(code), "error code; body {v}");
     assert!(v["message"].is_string(), "message missing: {v}");
-    assert!(v.get("success").is_none() && v.get("errorCode").is_none(), "v2 error must not use the v1 shape: {v}");
     v
 }
 
-pub fn commit_v2_shape() -> T {
+pub fn commit_shape() -> T {
     obj(vec![
         ("id", T::Str),
         ("parent", T::OptStr),
@@ -685,12 +675,11 @@ pub fn repo_info_shape() -> T {
         ("name", T::Str),
         ("description", T::OptStr),
         ("privateRepo", T::Bool),
-        ("versioningMode", T::Str),
         ("defaultBranch", T::Str),
         ("releaseEnabled", T::Bool),
         ("ownerUid", T::Str),
-        ("createdAt", T::LocalDt),
-        ("updatedAt", T::OptLocalDt),
+        ("createdAt", T::Dt),
+        ("updatedAt", T::OptDt),
     ])
 }
 
@@ -699,15 +688,14 @@ pub fn branch_shape() -> T {
         ("branchName", T::Str),
         ("headCommitId", T::OptStr),
         ("default", T::Bool),
-        ("current", T::Bool),
-        ("updatedAt", T::OptLocalDt),
+        ("updatedAt", T::OptDt),
         ("commitsAhead", T::OptInt),
         ("commitsBehind", T::OptInt),
     ])
 }
 
 pub fn branch_op_shape() -> T {
-    obj(vec![("success", T::Bool), ("message", T::Str), ("branch", branch_shape()), ("details", T::OptStr)])
+    obj(vec![("message", T::Str), ("branch", branch_shape()), ("details", T::OptStr)])
 }
 
 pub fn diff_shape() -> T {
@@ -786,7 +774,7 @@ pub fn is_hex64(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Seed a repo with a linear history on `main` through v1 pushes; returns the commits oldest first.
+/// Seed a repo with a linear history on `main` through pushes; returns the commits oldest first.
 pub fn seed_linear(repo: &Repo, n: usize) -> Vec<Cm> {
     let mut out: Vec<Cm> = vec![];
     for i in 0..n {
@@ -809,7 +797,7 @@ pub fn granted_user(repo: &Repo, flags: Value) -> User {
 }
 
 pub fn assert_unauthorized(r: Resp) {
-    expect_v1_error(r, 401, "UNAUTHORIZED");
+    expect_error(r, 401, "unauthorized");
 }
 
 // ------------------------------------------------------------------ streaming upload (admission-cap tests)
@@ -842,7 +830,7 @@ impl std::io::Read for GatedBody {
 
 /// POST a pack whose body is produced by `body` (chunked transfer encoding).
 pub fn upload_streaming(repo: &Repo, body: GatedBody) -> Resp {
-    let url = format!("{}{}", base_url(), repo.v2("/objects/upload"));
+    let url = format!("{}{}", base_url(), repo.sync("/objects/upload"));
     let mut b = client().post(url).header("Content-Type", "application/x-fullrepo-pack");
     if let Auth::Basic(u, p) = repo.auth() {
         b = b.basic_auth(u, Some(p));

@@ -1,4 +1,4 @@
-//! Releases (v1 endpoints the CLI uses for `--release`) and release mode.
+//! Releases (used by the CLI for `--release`) and release mode.
 mod common;
 use common::*;
 use serde_json::{json, Value};
@@ -11,7 +11,7 @@ fn release_shape() -> T {
         ("message", T::OptStr),
         ("snapshotCommitId", T::Str),
         ("createdBy", T::OptStr),
-        ("createdAt", T::LocalDt),
+        ("createdAt", T::Dt),
         ("tasks", arr(obj(vec![("jiraIssueKey", T::Str), ("jiraIssueType", T::Str), ("versionType", T::Str)]))),
     ])
 }
@@ -29,7 +29,7 @@ fn rel(repo: &Repo, method: &str, tail: &str) -> Req {
 }
 
 fn create_release(repo: &Repo, body: Value) -> Value {
-    rel(repo, "POST", "").json(&body).send().ok()
+    rel(repo, "POST", "").json(&body).send().expect(201).json()
 }
 
 #[test]
@@ -63,7 +63,7 @@ fn versions_auto_increment() {
 fn list_get_and_latest() {
     let (repo, _) = release_repo();
     assert_eq!(rel(&repo, "GET", "").send().ok(), json!([]));
-    expect_v1_error(rel(&repo, "GET", "/latest").send(), 404, "RELEASE_NOT_FOUND");
+    expect_error(rel(&repo, "GET", "/latest").send(), 404, "release_not_found");
     let a = create_release(&repo, json!({"version": "1.0.0"}));
     let b = create_release(&repo, json!({"version": "1.1.0"}));
     let list = rel(&repo, "GET", "").send().ok();
@@ -72,7 +72,7 @@ fn list_get_and_latest() {
     assert_eq!(versions, vec![&b["version"], &a["version"]], "newest first");
     assert_eq!(rel(&repo, "GET", "/latest").send().ok(), b);
     assert_eq!(rel(&repo, "GET", "/1.0.0").send().ok(), a);
-    let v = expect_v1_error(rel(&repo, "GET", "/9.9.9").send(), 404, "RELEASE_NOT_FOUND");
+    let v = expect_error(rel(&repo, "GET", "/9.9.9").send(), 404, "release_not_found");
     assert!(v["message"].as_str().unwrap().contains("9.9.9"));
 }
 
@@ -106,10 +106,10 @@ fn recommend_version() {
 #[test]
 fn create_release_requires_release_mode_and_a_commit() {
     let repo = new_repo();
-    let v = expect_v1_error(rel(&repo, "POST", "").json(&json!({})).send(), 400, "INVALID_ARGUMENT");
+    let v = expect_error(rel(&repo, "POST", "").json(&json!({})).send(), 400, "invalid_request");
     assert!(v["message"].as_str().unwrap().contains("disabled"), "{v}");
     repo.put("/settings", &json!({"releaseEnabled": true})).send().expect(200);
-    let v = expect_v1_error(rel(&repo, "POST", "").json(&json!({})).send(), 400, "INVALID_ARGUMENT");
+    let v = expect_error(rel(&repo, "POST", "").json(&json!({})).send(), 400, "invalid_request");
     assert!(v["message"].as_str().unwrap().contains("no commits"), "{v}");
 }
 
@@ -129,22 +129,22 @@ fn disabling_release_mode_deletes_releases() {
 fn release_mode_protects_the_default_branch_for_pushes() {
     let (repo, c) = release_repo();
     let n = make_commit(Some(&c.id), None, "n", "main", &[("a.txt", b"2")]);
-    expect_v1_error(v1_push(&repo, "main", Some(&c.id), &n), 403, "PERMISSION_DENIED");
     upload_blobs(&repo, &n.blobs);
-    expect_v2_error(v2_push_resp(&repo, "main", Some(&c.id), &n.id, &[&n]), 403, "permission_denied");
+    expect_error(push_resp(&repo, "main", Some(&c.id), &n.id, &[&n]), 403, "permission_denied");
     // other branches are fine, and merges into the default branch are the way to change it
     let d = make_commit(Some(&c.id), None, "d", "dev", &[("a.txt", b"dev")]);
-    v1_push(&repo, "dev", None, &d).expect(200);
+    upload_blobs(&repo, &d.blobs);
+    push_resp(&repo, "dev", None, &d.id, &[&d]).expect(200);
     let v = repo.post("/branches/merge", &json!({"sourceBranch": "dev", "strategy": "fast-forward"})).send().ok();
     assert_eq!(v["branch"]["headCommitId"], json!(d.id));
 }
 
 #[test]
-fn release_snapshot_is_fetchable_via_v2() {
+fn release_snapshot_is_fetchable() {
     let (repo, c) = release_repo();
     let r = create_release(&repo, json!({"version": "1.0.0"}));
     let snap = r["snapshotCommitId"].as_str().unwrap();
     assert_eq!(snap, c.id);
-    let f = repo.v2post("/commits/fetch", &json!({"wants": [snap]})).send().ok();
+    let f = repo.sync_post("/commits/fetch", &json!({"wants": [snap]})).send().ok();
     assert_eq!(f["commits"].as_array().unwrap().last().unwrap()["id"], json!(snap));
 }

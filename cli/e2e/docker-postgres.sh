@@ -29,10 +29,6 @@ SQL
 
 drop_test_schema() {
   "$PSQL" "$E2E_DATABASE_URL" -Xq -v ON_ERROR_STOP=1 -v schema="$PG_SCHEMA" <<'SQL'
-BEGIN;
-SELECT format('SELECT lo_unlink(files_json) FROM (SELECT DISTINCT files_json FROM %I.fullrepo_commits) files', :'schema')
-WHERE to_regclass(format('%I.fullrepo_commits', :'schema')) IS NOT NULL \gexec
 DROP SCHEMA :"schema" CASCADE;
-COMMIT;
 SQL
 }

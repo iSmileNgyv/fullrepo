@@ -3,11 +3,11 @@
   "displayName": "FullRepo",
   "description": "FullRepo source control for VS Code: changes, staging, diffs, history, branches, push/pull (all through the fullrepo CLI)",
   "version": "0.4.1",
-  "publisher": "iSmileSoft",
+  "publisher": "iSmileNgyv",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/iSmileSoft/fullrepo"
+    "url": "https://github.com/iSmileNgyv/fullrepo"
   },
   "engines": {
     "vscode": "^1.90.0"

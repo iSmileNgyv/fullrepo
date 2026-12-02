@@ -1,4 +1,4 @@
-//! Branches: list/get/create/switch/delete, names containing '/', merge analysis and merges.
+//! Branches: list/get/create/delete, names containing '/', merge analysis and merges.
 mod common;
 use common::*;
 use serde_json::{json, Value};
@@ -28,13 +28,13 @@ fn analysis_shape() -> T {
 }
 
 fn list_shape() -> T {
-    obj(vec![("branches", arr(branch_shape())), ("defaultBranch", T::Str), ("currentBranch", T::OptStr), ("totalCount", T::Int)])
+    obj(vec![("branches", arr(branch_shape())), ("defaultBranch", T::Str), ("totalCount", T::Int)])
 }
 
 fn mk_branch(repo: &Repo, name: &str, from: Option<&str>) -> Value {
     let mut body = json!({"branchName": name});
     if let Some(f) = from {
-        body["fromBranch"] = json!(f);
+        body["from"] = json!(f);
     }
     repo.post("/branches", &body).send().expect(201).json()
 }
@@ -58,7 +58,7 @@ fn list_branches_empty_repository() {
     let repo = new_repo();
     let v = repo.get("/branches").send().ok();
     assert_shape(&v, &list_shape());
-    assert_eq!(v, json!({"branches": [], "defaultBranch": "main", "currentBranch": null, "totalCount": 0}));
+    assert_eq!(v, json!({"branches": [], "defaultBranch": "main", "totalCount": 0}));
 }
 
 #[test]
@@ -76,7 +76,6 @@ fn list_and_get_branches_with_distance_to_default() {
     let by_name = |n: &str| v["branches"].as_array().unwrap().iter().find(|b| b["branchName"] == json!(n)).unwrap().clone();
     let m = by_name("main");
     assert_eq!(m["default"], json!(true));
-    assert_eq!(m["current"], json!(false));
     assert_eq!(m["headCommitId"], json!(main2.id));
     assert!(m["commitsAhead"].is_null() && m["commitsBehind"].is_null(), "no distance for the default branch");
     let f = by_name("feature/x");
@@ -96,13 +95,13 @@ fn list_and_get_branches_with_distance_to_default() {
 fn get_branch_errors() {
     let repo = new_repo();
     push1(&repo, "main", None, "c", &[("a.txt", b"a")]);
-    expect_v1_error(repo.get("/branches/nope").send(), 404, "BRANCH_NOT_FOUND");
-    expect_v1_error(repo.get("/branches/no/such/branch").send(), 404, "BRANCH_NOT_FOUND");
-    expect_v1_error(repo.get("/branches/a..b").send(), 400, "INVALID_ARGUMENT");
-    expect_v1_error(repo.get("/branches/x.lock").send(), 400, "INVALID_ARGUMENT");
-    // an encoded slash is refused by the HTTP layer rather than treated as '/'
-    let r = req("GET", &repo.api("/branches/feature%2Fx")).auth(&repo.owner.jwt()).send();
-    assert_eq!(r.status, 400, "{}", r.text());
+    expect_error(repo.get("/branches/nope").send(), 404, "branch_not_found");
+    expect_error(repo.get("/branches/no/such/branch").send(), 404, "branch_not_found");
+    expect_error(repo.get("/branches/a..b").send(), 400, "invalid_request");
+    expect_error(repo.get("/branches/x.lock").send(), 400, "invalid_request");
+    // an encoded slash in a branch name is decoded like a plain one
+    mk_branch(&repo, "feature/x", None);
+    req("GET", &repo.api("/branches/feature%2Fx")).auth(&repo.owner.jwt()).send().expect(200);
 }
 
 #[test]
@@ -129,17 +128,15 @@ fn create_branch_shape_and_start_points() {
     // default start: head of the default branch
     let v = repo.post("/branches", &json!({"branchName": "b-default"})).send().expect(201).json();
     assert_shape(&v, &branch_op_shape());
-    assert_eq!(v["success"], json!(true));
     assert_eq!(v["message"], json!("Branch created successfully"));
     assert_eq!(v["branch"]["headCommitId"], json!(c2.id));
     assert_eq!(v["branch"]["default"], json!(false));
-    assert_eq!(v["branch"]["current"], json!(false));
     assert_eq!(v["branch"]["commitsAhead"], json!(0));
     assert_eq!(v["branch"]["commitsBehind"], json!(0));
     assert_eq!(v["details"], json!(format!("Created from commit: {}", c2.id)));
 
     // from a commit id
-    let v = repo.post("/branches", &json!({"branchName": "b-commit", "fromCommitId": c1.id})).send().expect(201).json();
+    let v = repo.post("/branches", &json!({"branchName": "b-commit", "from": c1.id})).send().expect(201).json();
     assert_eq!(v["branch"]["headCommitId"], json!(c1.id));
     assert_eq!(v["branch"]["commitsBehind"], json!(1));
     // from another branch
@@ -160,44 +157,21 @@ fn create_branch_in_an_empty_repo_has_no_head() {
 fn create_branch_errors() {
     let repo = new_repo();
     push1(&repo, "main", None, "c1", &[("a.txt", b"1")]);
-    expect_v1_error(repo.post("/branches", &json!({"branchName": "main"})).send(), 409, "BRANCH_ALREADY_EXISTS");
+    expect_error(repo.post("/branches", &json!({"branchName": "main"})).send(), 409, "branch_already_exists");
     for bad in ["a b", "a..b", "-lead", "/lead", "trail/", "x.lock", "a//b", "bad~name", "x:y"] {
-        expect_v1_error(repo.post("/branches", &json!({"branchName": bad})).send(), 400, "INVALID_ARGUMENT");
+        expect_error(repo.post("/branches", &json!({"branchName": bad})).send(), 400, "invalid_request");
     }
-    expect_v1_error(repo.post("/branches", &json!({"branchName": ""})).send(), 400, "VALIDATION_ERROR");
-    expect_v1_error(repo.post("/branches", &json!({})).send(), 400, "VALIDATION_ERROR");
-    expect_v1_error(repo.post("/branches", &json!({"branchName": "n1", "fromBranch": "nope"})).send(), 404, "BRANCH_NOT_FOUND");
-    expect_v1_error(repo.post("/branches", &json!({"branchName": "n2", "fromCommitId": "zzz"})).send(), 400, "INVALID_ARGUMENT");
+    expect_error(repo.post("/branches", &json!({"branchName": ""})).send(), 400, "invalid_request");
+    expect_error(repo.post("/branches", &json!({})).send(), 400, "invalid_request");
+    expect_error(repo.post("/branches", &json!({"branchName": "n1", "from": "nope"})).send(), 404, "ref_not_found");
+    expect_error(repo.post("/branches", &json!({"branchName": "n2", "from": "bad ref"})).send(), 400, "invalid_request");
     // permission
     let ro = granted_user(&repo, perms_with(true, &[("canCreateBranch", false)]));
-    expect_v1_error(
+    expect_error(
         req("POST", &repo.api("/branches")).auth(&ro.jwt()).json(&json!({"branchName": "denied"})).send(),
         403,
-        "PERMISSION_DENIED",
+        "permission_denied",
     );
-}
-
-// ------------------------------------------------------------------ switch
-
-#[test]
-fn switch_branch() {
-    let repo = new_repo();
-    let c1 = push1(&repo, "main", None, "c1", &[("a.txt", b"1")]);
-    mk_branch(&repo, "feature/s", None);
-    let v = repo.post("/branches/switch", &json!({"branchName": "feature/s"})).send().ok();
-    assert_shape(&v, &branch_op_shape());
-    assert_eq!(v["message"], json!("Switched to branch successfully"));
-    assert_eq!(v["branch"]["current"], json!(true));
-    assert_eq!(v["branch"]["branchName"], json!("feature/s"));
-    assert_eq!(v["details"], json!(format!("Current HEAD: {}", c1.id)));
-
-    expect_v1_error(repo.post("/branches/switch", &json!({"branchName": "missing"})).send(), 404, "BRANCH_NOT_FOUND");
-    let v = repo.post("/branches/switch", &json!({"branchName": "made/now", "createIfNotExists": true})).send().ok();
-    assert_eq!(v["branch"]["headCommitId"], json!(c1.id));
-    assert_eq!(v["branch"]["current"], json!(true));
-    repo.get("/branches/made/now").send().expect(200);
-    expect_v1_error(repo.post("/branches/switch", &json!({"branchName": "bad name"})).send(), 400, "INVALID_ARGUMENT");
-    expect_v1_error(repo.post("/branches/switch", &json!({})).send(), 400, "VALIDATION_ERROR");
 }
 
 // ------------------------------------------------------------------ delete
@@ -211,16 +185,15 @@ fn delete_branch() {
 
     let v = repo.delete("/branches/topic").send().ok();
     assert_shape(&v, &branch_op_shape());
-    assert_eq!(v["success"], json!(true));
     assert_eq!(v["message"], json!("Branch deleted successfully"));
     assert_eq!(v["branch"]["branchName"], json!("topic"));
     assert!(v["branch"]["commitsAhead"].is_null() && v["branch"]["commitsBehind"].is_null());
     assert_eq!(v["details"], json!(format!("Deleted branch at commit: {}", c1.id)));
-    expect_v1_error(repo.get("/branches/topic").send(), 404, "BRANCH_NOT_FOUND");
+    expect_error(repo.get("/branches/topic").send(), 404, "branch_not_found");
 
     let v = repo.delete("/branches/feature/deep/name").query("force", "true").send().ok();
     assert_eq!(v["branch"]["branchName"], json!("feature/deep/name"));
-    assert_eq!(repo.v2get("/refs").send().ok()["branches"], json!({"main": c1.id}));
+    assert_eq!(repo.sync_get("/refs").send().ok()["branches"], json!({"main": c1.id}));
     // the commits survive the branch
     repo.get(&format!("/commits/{}", c1.id)).send().expect(200);
 }
@@ -229,16 +202,16 @@ fn delete_branch() {
 fn delete_branch_rules() {
     let repo = new_repo();
     push1(&repo, "main", None, "c1", &[("a.txt", b"1")]);
-    expect_v1_error(repo.delete("/branches/main").send(), 409, "BRANCH_OPERATION_FAILED");
-    expect_v1_error(repo.delete("/branches/nope").send(), 404, "BRANCH_NOT_FOUND");
-    expect_v1_error(repo.delete("/branches/a..b").send(), 400, "INVALID_ARGUMENT");
+    expect_error(repo.delete("/branches/main").send(), 409, "branch_operation_failed");
+    expect_error(repo.delete("/branches/nope").send(), 404, "branch_not_found");
+    expect_error(repo.delete("/branches/a..b").send(), 400, "invalid_request");
     mk_branch(&repo, "t", None);
     let no_delete = granted_user(&repo, perms_with(true, &[("canDeleteBranch", false)]));
-    expect_v1_error(req("DELETE", &repo.api("/branches/t")).auth(&no_delete.jwt()).send(), 403, "PERMISSION_DENIED");
+    expect_error(req("DELETE", &repo.api("/branches/t")).auth(&no_delete.jwt()).send(), 403, "permission_denied");
     // a moved default branch can be deleted... once it is no longer the default
     mk_branch(&repo, "other", None);
     repo.put("", &json!({"defaultBranch": "other"})).send().expect(200);
-    expect_v1_error(repo.delete("/branches/other").send(), 409, "BRANCH_OPERATION_FAILED");
+    expect_error(repo.delete("/branches/other").send(), 409, "branch_operation_failed");
     repo.delete("/branches/main").send().expect(200);
 }
 
@@ -314,14 +287,14 @@ fn analyze_reports_conflicts_by_type() {
 fn analyze_errors() {
     let repo = new_repo();
     push1(&repo, "main", None, "c", &[("a.txt", b"1")]);
-    expect_v1_error(analyze(&repo, "nope", None), 404, "BRANCH_NOT_FOUND");
-    expect_v1_error(analyze(&repo, "main", Some("nope")), 404, "BRANCH_NOT_FOUND");
-    expect_v1_error(analyze(&repo, "a..b", None), 400, "INVALID_ARGUMENT");
+    expect_error(analyze(&repo, "nope", None), 404, "branch_not_found");
+    expect_error(analyze(&repo, "main", Some("nope")), 404, "branch_not_found");
+    expect_error(analyze(&repo, "a..b", None), 400, "invalid_request");
     // a branch with no commits cannot be analysed
     let fresh = new_repo();
     mk_branch(&fresh, "a", None);
     mk_branch(&fresh, "b", None);
-    expect_v1_error(analyze(&fresh, "a", Some("b")), 409, "BRANCH_OPERATION_FAILED");
+    expect_error(analyze(&fresh, "a", Some("b")), 409, "branch_operation_failed");
 }
 
 // ------------------------------------------------------------------ merge
@@ -338,7 +311,7 @@ fn fast_forward_merge_moves_the_target() {
     assert_eq!(v["branch"]["branchName"], json!("main"));
     assert_eq!(v["branch"]["headCommitId"], json!(f.id));
     assert_eq!(v["details"], json!(format!("Fast-forwarded from {} to {}", base.id, f.id)));
-    assert_eq!(repo.v2get("/refs").send().ok()["branches"]["main"], json!(f.id));
+    assert_eq!(repo.sync_get("/refs").send().ok()["branches"]["main"], json!(f.id));
 }
 
 #[test]
@@ -370,8 +343,8 @@ fn no_ff_merge_creates_a_two_parent_commit() {
     assert_eq!(content(&repo, "a.txt", "left"), "ONE\n2\n3\n4\nFIVE\n");
     assert_eq!(content(&repo, "r.txt", "left"), "r\n");
     assert_eq!(content(&repo, "b.txt", "left"), "b\n");
-    // both parents are reachable through v2 fetch
-    let f = repo.v2post("/commits/fetch", &json!({"wants": [head]})).send().ok();
+    // both parents are reachable through sync fetch
+    let f = repo.sync_post("/commits/fetch", &json!({"wants": [head]})).send().ok();
     let ids: Vec<&str> = f["commits"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
     for want in [&base.id, &l.id, &r.id, &head] {
         assert!(ids.contains(&want.as_str()), "{want} in {ids:?}");
@@ -400,20 +373,16 @@ fn merge_with_conflicts_is_409_with_the_conflict_list_and_changes_nothing() {
     assert_shape(
         &v,
         &obj(vec![
-            ("success", T::Bool),
-            ("errorCode", T::Str),
+            ("error", T::Str),
             ("message", T::Str),
-            ("path", T::Str),
-            ("timestamp", T::Instant),
             ("conflicts", analysis_shape_conflicts()),
         ]),
     );
-    assert_eq!(v["errorCode"], json!("MERGE_CONFLICT"));
-    assert_eq!(v["success"], json!(false));
+    assert_eq!(v["error"], json!("merge_conflict"));
     assert_eq!(v["conflicts"][0]["filePath"], json!("a.txt"));
     assert_eq!(v["conflicts"][0]["conflictType"], json!("MODIFIED_MODIFIED"));
     assert!(v["message"].as_str().unwrap().contains("1 conflict"), "{v}");
-    assert_eq!(repo.v2get("/refs").send().ok()["branches"]["main"], json!(m.id), "target untouched");
+    assert_eq!(repo.sync_get("/refs").send().ok()["branches"]["main"], json!(m.id), "target untouched");
 }
 
 fn analysis_shape_conflicts() -> T {
@@ -459,27 +428,27 @@ fn merge_already_up_to_date() {
 fn merge_errors() {
     let repo = new_repo();
     push1(&repo, "main", None, "c", &[("a.txt", b"1")]);
-    expect_v1_error(repo.post("/branches/merge", &json!({"sourceBranch": "nope"})).send(), 404, "BRANCH_NOT_FOUND");
+    expect_error(repo.post("/branches/merge", &json!({"sourceBranch": "nope"})).send(), 404, "branch_not_found");
     mk_branch(&repo, "ok", None);
-    expect_v1_error(repo.post("/branches/merge", &json!({"sourceBranch": "ok", "targetBranch": "nope"})).send(), 404, "BRANCH_NOT_FOUND");
-    expect_v1_error(repo.post("/branches/merge", &json!({"sourceBranch": "a..b"})).send(), 400, "INVALID_ARGUMENT");
-    expect_v1_error(repo.post("/branches/merge", &json!({})).send(), 400, "VALIDATION_ERROR");
+    expect_error(repo.post("/branches/merge", &json!({"sourceBranch": "ok", "targetBranch": "nope"})).send(), 404, "branch_not_found");
+    expect_error(repo.post("/branches/merge", &json!({"sourceBranch": "a..b"})).send(), 400, "invalid_request");
+    expect_error(repo.post("/branches/merge", &json!({})).send(), 400, "invalid_request");
     let v =
-        expect_v1_error(repo.post("/branches/merge", &json!({"sourceBranch": "ok", "strategy": "bogus"})).send(), 400, "VALIDATION_ERROR");
+        expect_error(repo.post("/branches/merge", &json!({"sourceBranch": "ok", "strategy": "bogus"})).send(), 400, "invalid_request");
     assert!(v["message"].as_str().unwrap().contains("Merge strategy must be"), "{v}");
     let no_merge = granted_user(&repo, perms_with(true, &[("canMerge", false)]));
-    expect_v1_error(
+    expect_error(
         req("POST", &repo.api("/branches/merge")).auth(&no_merge.jwt()).json(&json!({"sourceBranch": "ok"})).send(),
         403,
-        "PERMISSION_DENIED",
+        "permission_denied",
     );
     // empty branches cannot be merged
     let fresh = new_repo();
     mk_branch(&fresh, "a", None);
     mk_branch(&fresh, "b", None);
-    expect_v1_error(
+    expect_error(
         fresh.post("/branches/merge", &json!({"sourceBranch": "a", "targetBranch": "b"})).send(),
         409,
-        "BRANCH_OPERATION_FAILED",
+        "branch_operation_failed",
     );
 }

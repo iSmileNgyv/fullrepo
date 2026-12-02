@@ -2,6 +2,7 @@ mod api_date;
 mod auth;
 mod authoring;
 mod branches;
+mod browse;
 mod commits;
 pub mod config;
 mod diff;
@@ -15,9 +16,8 @@ mod releases;
 mod repositories;
 mod security;
 mod storage;
+mod sync;
 mod tags;
-mod v1;
-mod v2;
 
 use anyhow::{ensure, Result};
 use axum::{extract::DefaultBodyLimit, middleware, Router};
@@ -68,7 +68,7 @@ impl AppState {
             config: Arc::new(config),
             jwt_key: jwt_key.into(),
             master_key,
-            security: Arc::new(security::Security::new()?),
+            security: Arc::default(),
             uploads: Arc::default(),
         })
     }
@@ -83,8 +83,8 @@ impl AppState {
             .merge(diff::routes())
             .merge(integrations::routes())
             .merge(pulls::routes())
-            .merge(v2::routes())
-            .merge(v1::routes())
+            .merge(sync::routes())
+            .merge(browse::routes())
             .merge(tags::routes())
             .merge(releases::routes())
             .merge(repositories::routes())
@@ -94,9 +94,9 @@ impl AppState {
                 security::authenticate,
             ))
             .route("/healthz", axum::routing::get(|| async { "ok" }))
-            .fallback(|| async { error::ApiError::new(404, "NOT_FOUND", "Route not found") })
+            .fallback(|| async { error::ApiError::new(404, "not_found", "Route not found") })
             .method_not_allowed_fallback(|| async {
-                error::ApiError::new(405, "METHOD_NOT_ALLOWED", "Method not allowed")
+                error::ApiError::new(405, "method_not_allowed", "Method not allowed")
             })
             .layer(cors)
             .layer(middleware::from_fn_with_state(

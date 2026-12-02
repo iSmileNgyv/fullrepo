@@ -119,8 +119,6 @@ impl Server {
 
     pub async fn close(self) {
         self.worker.abort();
-        sqlx::query("SELECT lo_unlink(files_json) FROM (SELECT DISTINCT files_json FROM fullrepo_commits) files")
-            .execute(&self.state.pool).await.unwrap();
         self.state.pool.close().await;
         sqlx::query(&format!("DROP SCHEMA {} CASCADE", self.schema))
             .execute(&self.admin)

@@ -73,7 +73,7 @@ async fn round_trip_of_fifty_objects() {
         );
         let hashes: Vec<_> = objects.iter().map(|bytes| sha256_hex(bytes)).collect();
         let download = repo
-            .v2post("/objects/download", &json!({"hashes":hashes}))
+            .sync_post("/objects/download", &json!({"hashes":hashes}))
             .send()
             .expect(200);
         let decoded = parse_pack(&zstd::decode_all(download.body.as_slice()).unwrap());
@@ -89,7 +89,7 @@ async fn rejected_packs(packs: Vec<Vec<u8>>, reason: Option<&str>) {
     let checks = tokio::task::spawn_blocking(move || {
         let repo = http.new_repo();
         for pack in packs {
-            let body = expect_v2_error(upload(&repo, pack), 422, "corrupt_pack");
+            let body = expect_error(upload(&repo, pack), 422, "corrupt_pack");
             if let Some(reason) = &reason {
                 assert_eq!(body["reason"], reason.as_str(), "{body}");
             }

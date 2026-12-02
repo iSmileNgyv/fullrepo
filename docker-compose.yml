@@ -36,7 +36,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      FULLREPO_DB_URL: postgres://postgres:5432/${DB_DATABASE:-fullrepo_db}
+      FULLREPO_DATABASE_URL: postgres://postgres:5432/${DB_DATABASE:-fullrepo_db}
       FULLREPO_DB_USERNAME: ${DB_USERNAME:-fullrepo_user}
       FULLREPO_DB_PASSWORD: ${DB_PASSWORD:-fullrepo_password}
       FULLREPO_BLOB_PATH: /app/data/blobs

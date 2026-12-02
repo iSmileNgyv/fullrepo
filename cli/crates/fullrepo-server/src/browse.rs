@@ -1,8 +1,10 @@
+//! Read-only repository browsing (commits, blobs, tree) and helpers shared by the write paths.
+
 use crate::{
     auth::{now, User},
     commits::{self, Snapshot, Stored},
-    error::{ApiError, Input, Params, Result},
-    repositories::{authorized, lock, Access, Repository},
+    error::{ApiError, Params, Result},
+    repositories::{authorized, Access, Repository},
     storage::{self, storage_path},
     AppState,
 };
@@ -10,10 +12,9 @@ use axum::{
     extract::{Extension, Path, State},
     http::{header, HeaderValue},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::get,
     Json, Router,
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
 use fullrepo_core::{
     commit::valid_commit_id_syntax, paths::remote_branch_error, validate_repo_path, ObjectId,
 };
@@ -24,154 +25,25 @@ use std::collections::{BTreeMap, HashSet};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/repositories/{key}/push", post(push))
-        .route("/api/repositories/{key}/refs", get(refs))
         .route("/api/repositories/{key}/commits", get(history))
         .route("/api/repositories/{key}/commits/{id}", get(commit))
-        .route("/api/repositories/{key}/objects/batch", post(batch))
         .route("/api/repositories/{key}/blobs/{hash}", get(blob))
         .route("/api/repositories/{key}/tree", get(tree))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Push {
-    branch: Option<String>,
-    base_commit_id: Option<String>,
-    new_commit: Option<Value>,
-    blobs: Option<PushBlobs>,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum PushBlobs {
-    Map(BTreeMap<String, Option<String>>),
-    Empty([(); 0]),
-}
-
-async fn push(
-    State(state): State<AppState>,
-    Extension(user): Extension<User>,
-    Path(key): Path<String>,
-    Input(input): Input<Push>,
-) -> Result<Json<Value>> {
-    let repo = authorized(&state.pool, &user, &key, Access::Push).await?;
-    let branch = input
-        .branch
-        .filter(|name| !name.trim().is_empty())
-        .ok_or_else(|| ApiError::bad("Branch is required for push"))?;
-    branch_name(&branch)?;
-    let mut payload = input
-        .new_commit
-        .ok_or_else(|| ApiError::bad("newCommit is required for push"))?;
-    if let Some(payload) = payload.as_object_mut() {
-        for (name, alias) in [
-            ("parent", "parentCommitId"),
-            ("mergeParent", "mergeParentCommitId"),
-        ] {
-            if let Some(value) = payload.remove(alias) {
-                payload.entry(name).or_insert(value);
-            }
-        }
-        if payload.get("id").is_some_and(Value::is_null) {
-            payload.remove("id");
-        }
-        // PHP serializes an empty associative array as [] unless explicitly cast.
-        if let Some(files) = payload.get_mut("files") {
-            if files.as_array().is_some_and(Vec::is_empty) {
-                *files = json!({});
-            }
-        }
-    }
-    let mut commit: Snapshot = serde_json::from_value(payload)
-        .map_err(|error| ApiError::bad(format!("Invalid newCommit: {error}")))?;
-    if commit.id.trim().is_empty() {
-        return Err(ApiError::bad("newCommit.id is required"));
-    }
-    for path in commit.files.keys() {
-        path_name(path)?;
-    }
-    commit.parent = commit.parent.filter(|id| !id.trim().is_empty());
-    commit.merge_parent = commit.merge_parent.filter(|id| !id.trim().is_empty());
-    commit.branch = Some(branch.clone());
-    if commit
-        .timestamp
-        .as_ref()
-        .is_none_or(|value| value.trim().is_empty())
-    {
-        commit.timestamp =
-            Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true));
-    }
-    let expected = input.base_commit_id.filter(|id| !id.trim().is_empty());
-    let mut tx = state.pool.begin().await?;
-    lock(&mut tx, repo.id).await?;
-    ensure_writable(&mut tx, repo.id, &branch).await?;
-    let current = commits::head(&mut tx, repo.id, &branch).await?;
-    if expected != current {
-        return Err(ApiError::new(409,"NON_FAST_FORWARD",format!(
-            "Push rejected for branch '{branch}': expected head {} but remote is at {}. Pull the remote changes and merge them before pushing again.",
-            expected.as_deref().unwrap_or("<empty>"),current.as_deref().unwrap_or("<empty>"))));
-    }
-    let blobs = match input.blobs {
-        Some(PushBlobs::Map(blobs)) => blobs,
-        Some(PushBlobs::Empty([])) | None => BTreeMap::new(),
-    };
-    for (hash, encoded) in blobs {
-        if hash.trim().is_empty() {
-            continue;
-        }
-        let id = hash
-            .parse::<ObjectId>()
-            .map_err(|_| ApiError::bad(format!("Invalid blob hash: {hash}")))?;
-        let content = base64::engine::GeneralPurpose::new(
-            &base64::alphabet::STANDARD,
-            base64::engine::general_purpose::GeneralPurposeConfig::new()
-                .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
-        )
-        .decode(encoded.as_deref().unwrap_or_default())
-        .map_err(|error| ApiError::bad(error.to_string()))?;
-        save_blob(&state, &mut tx, &repo, &id, content).await?;
-    }
-    if state.config.fullrepo.gc.enabled {
-        let hashes: Vec<_> = commit.files.values().flatten().cloned().collect();
-        let present = crate::v2::present(&mut tx, repo.id, &hashes, false).await?;
-        if hashes.iter().any(|hash| !present.contains(hash))
-            || commit.files.values().any(Option::is_none)
-        {
-            return Err(ApiError::bad(
-                "Push references missing blobs; upload them before pushing",
-            ));
-        }
-    }
-    let id = commit.id.clone();
-    if crate::v2::present(&mut tx, repo.id, std::slice::from_ref(&id), true)
-        .await?
-        .is_empty()
-    {
-        commits::save(&mut tx, repo.id, &branch, &[commit]).await?;
-    }
-    commits::set_head(&mut tx, repo.id, &branch, Some(&id)).await?;
-    tx.commit().await?;
-    Ok(Json(
-        json!({"branch":branch,"newHeadCommitId":id,"fastForward":true}),
-    ))
-}
-
 /// Server-side write guards shared by every endpoint that advances a branch.
 pub async fn ensure_writable(conn: &mut sqlx::PgConnection, repo: i64, branch: &str) -> Result<()> {
-    let (default_branch,release,mode): (String,bool,String) = sqlx::query_as(
-        "SELECT r.default_branch,coalesce(s.release_enabled,false),r.versioning_mode FROM fullrepo_repositories r
-         LEFT JOIN fullrepo_repository_settings s ON s.repository_id=r.id WHERE r.id=$1")
-        .bind(repo).fetch_one(conn).await?;
+    let (default_branch, release): (String, bool) = sqlx::query_as(
+        "SELECT r.default_branch,coalesce(s.release_enabled,false) FROM fullrepo_repositories r
+         LEFT JOIN fullrepo_repository_settings s ON s.repository_id=r.id WHERE r.id=$1",
+    )
+    .bind(repo)
+    .fetch_one(conn)
+    .await?;
     if release && branch == default_branch {
         return Err(ApiError::forbidden(
             "Default branch is protected while release mode is enabled",
         ));
-    }
-    if mode != "PROJECT" {
-        return Err(ApiError::bad(format!(
-            "Versioning mode {mode} is not available yet; use PROJECT."
-        )));
     }
     Ok(())
 }
@@ -236,24 +108,6 @@ pub async fn save_blob(
     Ok(())
 }
 
-async fn refs(
-    State(state): State<AppState>,
-    Extension(user): Extension<User>,
-    Path(key): Path<String>,
-) -> Result<Json<Value>> {
-    let repo = authorized(&state.pool, &user, &key, Access::Read).await?;
-    let mut refs = json!({
-        "defaultBranch": repo.default_branch,
-        "branches": crate::v2::branch_refs(&state.pool, repo.id).await?,
-    });
-    let tags = crate::tags::refs(&state.pool, repo.id).await?;
-    // Repositories without tags answer without a `tags` key.
-    if !tags.is_empty() {
-        refs["tags"] = json!(tags);
-    }
-    Ok(Json(refs))
-}
-
 pub fn branch_name(name: &str) -> Result<()> {
     if let Some(reason) = remote_branch_error(name) {
         return Err(ApiError::bad(format!(
@@ -298,7 +152,7 @@ pub async fn load_commit<'a>(
 }
 
 pub fn commit_not_found(id: &str) -> ApiError {
-    ApiError::new(404, "COMMIT_NOT_FOUND", format!("Commit not found: {id}"))
+    ApiError::new(404, "commit_not_found", format!("Commit not found: {id}"))
 }
 
 fn url(key: &str, hash: Option<&str>) -> String {
@@ -388,35 +242,6 @@ async fn history(
     Ok(Json(json!({"commits":commits,"hasMore":cursor.is_some()})))
 }
 
-#[derive(Deserialize)]
-struct Batch {
-    hashes: Option<Vec<String>>,
-}
-
-async fn batch(
-    State(state): State<AppState>,
-    Extension(user): Extension<User>,
-    Path(key): Path<String>,
-    Input(input): Input<Batch>,
-) -> Result<Json<Value>> {
-    let repo = authorized(&state.pool, &user, &key, Access::Read).await?;
-    let hashes = input
-        .hashes
-        .ok_or_else(|| ApiError::validation("hashes", "hashes is required"))?;
-    let rows = storage::blobs(&state.pool, repo.id, &hashes).await?;
-    let mut found = BTreeMap::new();
-    for (hash, blob) in rows {
-        let path = storage_path(
-            &state.config.fullrepo.storage.local.base_path,
-            &blob.storage_path,
-        )?;
-        if let Ok(data) = tokio::fs::read(path).await {
-            found.insert(hash, STANDARD.encode(data));
-        }
-    }
-    Ok(Json(json!({"objects":found})))
-}
-
 async fn blob(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
@@ -429,7 +254,7 @@ async fn blob(
     let mut blobs = storage::blobs(&state.pool, repo.id, std::slice::from_ref(&hash)).await?;
     let blob = blobs
         .remove(&hash)
-        .ok_or_else(|| ApiError::new(404, "NOT_FOUND", "Blob not found"))?;
+        .ok_or_else(|| ApiError::new(404, "not_found", "Blob not found"))?;
     let path = storage_path(
         &state.config.fullrepo.storage.local.base_path,
         &blob.storage_path,
@@ -481,7 +306,7 @@ pub async fn resolve_ref(pool: &PgPool, repo: i64, reference: &str) -> Result<Op
     } else {
         Err(ApiError::new(
             404,
-            "REF_NOT_FOUND",
+            "ref_not_found",
             format!("Reference not found: {reference}"),
         ))
     }

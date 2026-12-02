@@ -1,7 +1,7 @@
 #[path = "common/mod.rs"]
 mod common;
 
-use common::{v1_client::Client, Server};
+use common::{api_client::Client, Server};
 use fullrepo_core::ObjectId;
 use serde_json::json;
 
@@ -154,11 +154,11 @@ async fn collector_waits_for_push_then_sees_its_committed_snapshot() {
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO fullrepo_commits (repository_id,commit_id,branch,created_at,files_json)
-        VALUES ($1,'new-head','main',now(),lo_from_bytea(0,$2))",
+        "INSERT INTO fullrepo_commits (repository_id,commit_id,branch,created_at,files)
+        VALUES ($1,'new-head','main',now(),$2::jsonb)",
     )
     .bind(repo.id)
-    .bind(serde_json::to_vec(&json!({"file":hash})).unwrap())
+    .bind(json!({"file":hash}).to_string())
     .execute(&mut *tx)
     .await
     .unwrap();

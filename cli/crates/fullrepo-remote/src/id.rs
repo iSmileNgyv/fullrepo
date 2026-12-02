@@ -1,7 +1,7 @@
 //! Identifier types used on the wire.
 //!
 //! * [`ObjectId`] — re-exported from `fullrepo-core`: SHA-256 blob id (§2.2).
-//! * [`CommitId`] — a validated commit id. v2 commits use a 64-hex SHA-256, server merge
+//! * [`CommitId`] — a validated commit id. client commits use a 64-hex SHA-256, server merge
 //!   commits use other ids (e.g. UUIDs), so a commit id is a string
 //!   checked with `fullrepo_core::commit::valid_commit_id_syntax` (`[A-Za-z0-9_-]{1,128}`, the
 //!   same rule as the server). That makes it safe as a file name and URL path segment.

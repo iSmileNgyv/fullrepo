@@ -94,14 +94,14 @@ DB
 schema="fullrepo_e2e_$(uuidgen | tr '[:upper:]-' '[:lower:]_')"
 "$PSQL" "$E2E_DATABASE_URL" -X -q -v ON_ERROR_STOP=1 -c "CREATE SCHEMA $schema"
 PG_SCHEMA="$schema"
-RUST_DB="$E2E_DATABASE_URL?options=-csearch_path%3D$PG_SCHEMA"
+SERVER_DB="$E2E_DATABASE_URL?options=-csearch_path%3D$PG_SCHEMA"
 
 log "server"
 PORT="$(free_port)"
 URL="http://localhost:$PORT"
 FULLREPO_PORT="$PORT" \
-FULLREPO_DATABASE_URL="$RUST_DB" \
-FULLREPO_STORAGE_LOCAL_BASE_PATH="$WORK/blobs" \
+FULLREPO_DATABASE_URL="$SERVER_DB" \
+FULLREPO_BLOB_PATH="$WORK/blobs" \
     "$CLI_DIR/target/release/fullrepo-server" >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
 for i in $(seq 1 120); do
@@ -124,10 +124,10 @@ JWT="$(curl -sf -X POST "$URL/api/auth/register" -H 'Content-Type: application/j
 [ -n "$JWT" ] && [ "$JWT" != null ] || die "register failed"
 for r in e2e; do
   jpost "$URL/api/repositories" "$JWT" \
-    "{\"name\":\"$r\",\"versioningMode\":\"project\",\"privateRepo\":true,\"defaultBranch\":\"main\"}" >/dev/null \
+    "{\"name\":\"$r\",\"privateRepo\":true,\"defaultBranch\":\"main\"}" >/dev/null \
     || die "create repo $r"
 done
-TOKEN="$(jpost "$URL/api/repositories/e2e/tokens/cli" "$JWT" '{"tokenName":"e2e-cli","expiresInDays":1}' | jq -r .token.rawToken)"
+TOKEN="$(jpost "$URL/api/auth/tokens" "$JWT" '{"tokenName":"e2e-cli","expiresInDays":1}' | jq -r .rawToken)"
 [ -n "$TOKEN" ] && [ "$TOKEN" != null ] || die "token creation failed"
 
 # CLI environment: private HOME, no keychain, no env token (login stores the credential).
@@ -206,5 +206,5 @@ tm "pull 100 changed files" sh -c "cd B && $BIN pull"
 tm "fetch, nothing new" sh -c "cd B && $BIN fetch"
 tm "push, nothing new" sh -c "cd A && $BIN push"
 du -sh "$WORK/blobs" | sed 's/^/  server blobs: /'
-"$PSQL" "$RUST_DB" -Atc "select count(*) from fullrepo_blobs" | sed 's/^/  blob rows: /'
+"$PSQL" "$SERVER_DB" -Atc "select count(*) from fullrepo_blobs" | sed 's/^/  blob rows: /'
 ok "benchmark"

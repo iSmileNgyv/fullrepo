@@ -2,11 +2,11 @@ use crate::{
     api_date,
     auth::{now, User},
     branches::{self, Merge},
+    browse::branch_name,
     commits::Graph,
     error::{ApiError, Input, Params, Result},
     merge,
     repositories::{authorized, check_key, lock, Access},
-    v1::branch_name,
     AppState,
 };
 use axum::{
@@ -86,7 +86,7 @@ async fn by_id<'a>(conn: impl PgExecutor<'a>, repo: i64, id: i64) -> Result<Pull
         .ok_or_else(|| {
             ApiError::new(
                 404,
-                "PULL_REQUEST_NOT_FOUND",
+                "pull_request_not_found",
                 format!("Pull request not found: {id}"),
             )
         })

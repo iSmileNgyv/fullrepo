@@ -1,4 +1,4 @@
-//! Blocking HTTP client for the v2 sync endpoints (§6.2) and the v1 endpoints still in use.
+//! Blocking HTTP client for the sync endpoints (§6.2) and the API routes the CLI uses.
 
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::time::Duration;
@@ -188,16 +188,16 @@ impl RemoteClient {
         self.cfg.upload_jobs.clamp(1, 16)
     }
 
-    fn v2_url(&self, path: &str) -> String {
+    fn sync_url(&self, path: &str) -> String {
         format!(
-            "{}/api/v2/repositories/{}/{}",
+            "{}/api/repositories/{}/sync/{}",
             self.base_url,
             encode_path_segment(&self.repo_key),
             path
         )
     }
 
-    fn v1_url(&self, path: &str) -> String {
+    fn api_url(&self, path: &str) -> String {
         format!(
             "{}/api/repositories/{}/{}",
             self.base_url,
@@ -271,16 +271,16 @@ impl RemoteClient {
         })
     }
 
-    // ---------------------------------- v2 -------------------------------------------
+    // ---------------------------------- sync -----------------------------------------
 
     /// `GET /refs`.
     pub fn refs(&self) -> Result<RefsResponse, RemoteError> {
-        self.get_json(&self.v2_url("refs"))
+        self.get_json(&self.sync_url("refs"))
     }
 
     /// `POST /objects/missing`, chunked at 10 000 ids. Result order follows the input.
     pub fn objects_missing(&self, ids: &[ObjectId]) -> Result<Vec<ObjectId>, RemoteError> {
-        let url = self.v2_url("objects/missing");
+        let url = self.sync_url("objects/missing");
         let mut out = Vec::new();
         for chunk in ids.chunks(MAX_IDS_PER_REQUEST) {
             let r: MissingObjectsResponse =
@@ -299,7 +299,7 @@ impl RemoteClient {
 
     /// `POST /commits/missing`, chunked at 10 000 ids. Result order follows the input.
     pub fn commits_missing(&self, ids: &[CommitId]) -> Result<Vec<CommitId>, RemoteError> {
-        let url = self.v2_url("commits/missing");
+        let url = self.sync_url("commits/missing");
         let mut out = Vec::new();
         for chunk in ids.chunks(MAX_IDS_PER_REQUEST) {
             let r: MissingCommitsResponse =
@@ -323,7 +323,7 @@ impl RemoteClient {
         limit: Option<u32>,
     ) -> Result<CommitsFetchResponse, RemoteError> {
         let r: CommitsFetchResponse = self.post_json(
-            &self.v2_url("commits/fetch"),
+            &self.sync_url("commits/fetch"),
             &CommitsFetchRequest {
                 wants,
                 haves,
@@ -347,7 +347,7 @@ impl RemoteClient {
                 "objects/download accepts at most {MAX_IDS_PER_REQUEST} ids"
             )));
         }
-        let url = self.v2_url("objects/download");
+        let url = self.sync_url("objects/download");
         let bytes = serde_json::to_vec(&HashesRequest { hashes: ids })
             .map_err(|e| RemoteError::Protocol(e.to_string()))?;
         self.with_retry(true, || {
@@ -375,7 +375,7 @@ impl RemoteClient {
         body: &mut B,
         len: u64,
     ) -> Result<UploadResponse, RemoteError> {
-        let url = self.v2_url("objects/upload");
+        let url = self.sync_url("objects/upload");
         self.with_retry_when(
             |error| {
                 error.is_retryable() || matches!(error, RemoteError::Server { status: 429, .. })
@@ -397,14 +397,14 @@ impl RemoteClient {
 
     /// `POST /push`. Never retried.
     pub fn push(&self, req: &PushRequest) -> Result<PushResponse, RemoteError> {
-        self.post_json(&self.v2_url("push"), req, false)
+        self.post_json(&self.sync_url("push"), req, false)
     }
 
-    // ---------------------------------- v1 -------------------------------------------
+    // ---------------------------------- API routes ----------------------------------
 
     /// `POST /api/repositories/{repoKey}/handshake`.
     pub fn handshake(&self) -> Result<HandshakeResponse, RemoteError> {
-        let url = self.v1_url("handshake");
+        let url = self.api_url("handshake");
         self.with_retry(true, || {
             let resp = send(
                 self.request("POST", &url).set("Accept", "application/json"),
@@ -416,7 +416,7 @@ impl RemoteClient {
 
     /// `GET /api/repositories/{repoKey}/info`.
     pub fn repository_info(&self) -> Result<RepositoryInfo, RemoteError> {
-        self.get_json(&self.v1_url("info"))
+        self.get_json(&self.api_url("info"))
     }
 
     pub fn create_tag(
@@ -425,7 +425,7 @@ impl RemoteClient {
         commit_id: &str,
         message: Option<&str>,
     ) -> Result<(), RemoteError> {
-        let url = self.v1_url(&format!("tags/{}", encode_path_segment(name)));
+        let url = self.api_url(&format!("tags/{}", encode_path_segment(name)));
         let _: serde_json::Value = self.post_json(
             &url,
             &serde_json::json!({"commitId": commit_id, "message": message}),
@@ -435,7 +435,7 @@ impl RemoteClient {
     }
 
     pub fn delete_tag(&self, name: &str) -> Result<(), RemoteError> {
-        let url = self.v1_url(&format!("tags/{}", encode_path_segment(name)));
+        let url = self.api_url(&format!("tags/{}", encode_path_segment(name)));
         send(self.request("DELETE", &url), Body::Empty)?;
         Ok(())
     }
@@ -452,7 +452,7 @@ impl RemoteClient {
         } else {
             format!("releases/{}", encode_path_segment(v))
         };
-        self.get_json(&self.v1_url(&path))
+        self.get_json(&self.api_url(&path))
     }
 }
 
@@ -541,8 +541,8 @@ fn status_error(status: u16, resp: ureq::Response) -> RemoteError {
             .and_then(|v| v.as_str())
             .map(str::to_string)
     };
-    // v2: {"error": code, "message"}; v1: {"errorCode", "message"}.
-    let code = field("error").or_else(|| field("errorCode"));
+    // Error body: {"error": code, "message": text, ...}.
+    let code = field("error");
     let message = field("message").unwrap_or_default();
     let missing: Vec<String> = json
         .as_ref()
@@ -603,11 +603,11 @@ mod tests {
         let c =
             RemoteClient::new("http://h:1/base//", "r k", None, ClientConfig::default()).unwrap();
         assert_eq!(
-            c.v2_url("refs"),
-            "http://h:1/base/api/v2/repositories/r%20k/refs"
+            c.sync_url("refs"),
+            "http://h:1/base/api/repositories/r%20k/sync/refs"
         );
         assert_eq!(
-            c.v1_url("releases/latest"),
+            c.api_url("releases/latest"),
             "http://h:1/base/api/repositories/r%20k/releases/latest"
         );
     }

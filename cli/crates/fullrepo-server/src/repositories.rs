@@ -1,6 +1,6 @@
 use crate::{
     api_date,
-    auth::{new_token, now, TokenRequest, User},
+    auth::{now, User},
     error::{ApiError, Input, Params, Result},
     AppState,
 };
@@ -25,11 +25,6 @@ pub fn routes() -> Router<AppState> {
             get(get_settings).put(update_settings),
         )
         .route("/api/repositories/{key}/handshake", post(handshake))
-        .route("/api/repositories/{key}/tokens/cli", post(cli_token))
-        .route(
-            "/api/repositories/{key}/tokens/permissions",
-            get(token_permissions),
-        )
         .route(
             "/api/repositories/{key}/permissions/effective",
             get(effective_permissions),
@@ -57,7 +52,6 @@ pub struct Repository {
     pub description: Option<String>,
     #[sqlx(rename = "is_private")]
     private_repo: bool,
-    pub versioning_mode: String,
     pub default_branch: String,
     pub release_enabled: bool,
     #[serde(skip)]
@@ -170,9 +164,9 @@ async fn resolve(
         }
         if repo.owner_id != user.user_id {
             return Err(ApiError::new(
-                401,
-                "TOKEN_PERMISSION_REQUIRED",
-                format!("Token permissions required for repository: {}", repo.key),
+                403,
+                "permission_denied",
+                format!("Token has no permissions for repository: {}", repo.key),
             ));
         }
     }
@@ -201,16 +195,8 @@ pub async fn authorized(
     key: &str,
     access: Access,
 ) -> Result<Repository> {
-    if crate::error::REQUEST_PATH
-        .try_with(|path| path.starts_with("/api/v2/"))
-        .unwrap_or(false)
-        && !valid_key(key)
-    {
-        return Err(ApiError::new(
-            400,
-            "invalid_request",
-            "Validation failed: repoKey: Invalid repository key",
-        ));
+    if !valid_key(key) {
+        return Err(ApiError::bad(format!("Invalid repository key: {key}")));
     }
     require(pool, user, key, access, None).await
 }
@@ -242,7 +228,6 @@ struct RepoRequest {
     name: Option<String>,
     description: Option<String>,
     private_repo: Option<bool>,
-    versioning_mode: Option<String>,
     default_branch: Option<String>,
     release_enabled: Option<bool>,
 }
@@ -286,22 +271,6 @@ impl RepoRequest {
                 "description",
                 "Description must not exceed 500 characters",
             ));
-        }
-        if let Some(mode) = &self.versioning_mode {
-            match mode.as_str() {
-                "project" => {}
-                "object" => {
-                    return Err(ApiError::bad(
-                        "Versioning mode OBJECT is not available yet; use PROJECT.",
-                    ))
-                }
-                _ => {
-                    return Err(ApiError::validation(
-                        "versioningMode",
-                        "Versioning mode must be 'project' or 'object'",
-                    ))
-                }
-            }
         }
         if let Some(branch) = &self.default_branch {
             if !(1..=50).contains(&branch.encode_utf16().count()) {
@@ -348,9 +317,6 @@ async fn create(
         .name
         .filter(|name| !name.trim().is_empty())
         .ok_or_else(|| ApiError::validation("name", "Repository name is required"))?;
-    if input.versioning_mode.is_none() {
-        return Err(ApiError::bad("Unknown versioning mode: null"));
-    }
     let key = name
         .split(['_', '-'])
         .filter(|part| !part.is_empty())
@@ -365,12 +331,27 @@ async fn create(
     let release_enabled = input.release_enabled.unwrap_or(false);
     let created = now();
     let mut tx = state.pool.begin().await?;
-    let id: i64 = sqlx::query_scalar("INSERT INTO fullrepo_repositories
-        (repo_key,name,description,is_private,versioning_mode,default_branch,owner_id,storage_type,created_at)
-        VALUES ($1,$2,$3,$4,'PROJECT',$5,$6,'LOCAL',$7) ON CONFLICT (repo_key) DO NOTHING RETURNING id")
-        .bind(&key).bind(&name).bind(&input.description).bind(private).bind(branch).bind(user.user_id).bind(created)
-        .fetch_optional(&mut *tx).await?
-        .ok_or_else(|| ApiError::new(409, "REPOSITORY_ALREADY_EXISTS", format!("Repository already exists: {key}")))?;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO fullrepo_repositories
+        (repo_key,name,description,is_private,default_branch,owner_id,created_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (repo_key) DO NOTHING RETURNING id",
+    )
+    .bind(&key)
+    .bind(&name)
+    .bind(&input.description)
+    .bind(private)
+    .bind(branch)
+    .bind(user.user_id)
+    .bind(created)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| {
+        ApiError::new(
+            409,
+            "repository_already_exists",
+            format!("Repository already exists: {key}"),
+        )
+    })?;
     sqlx::query("INSERT INTO fullrepo_repository_settings (repository_id,release_enabled,task_required,auto_increment,enforce_semantic_versioning,created_at)
         VALUES ($1,$2,false,true,true,$3)").bind(id).bind(release_enabled).bind(created).execute(&mut *tx).await?;
     tx.commit().await?;
@@ -378,7 +359,7 @@ async fn create(
         StatusCode::CREATED,
         Json(
             json!({"id":id,"key":key,"name":name,"description":input.description,
-        "privateRepo":private,"versioningMode":"PROJECT","defaultBranch":branch,"releaseEnabled":release_enabled,
+        "privateRepo":private,"defaultBranch":branch,"releaseEnabled":release_enabled,
         "ownerUid":user.user_uid,"createdAt":api_date::format(created)}),
         ),
     ))
@@ -396,9 +377,9 @@ async fn update(
     let mut tx = state.pool.begin().await?;
     sqlx::query("UPDATE fullrepo_repositories SET name=coalesce($2,name),description=coalesce($3,description),
         is_private=coalesce($4,is_private),default_branch=coalesce($5,default_branch),
-        versioning_mode=coalesce($6,versioning_mode),updated_at=$7 WHERE id=$1")
+        updated_at=$6 WHERE id=$1")
         .bind(repo.id).bind(input.name).bind(input.description).bind(input.private_repo)
-        .bind(&input.default_branch).bind(input.versioning_mode.map(|_| "PROJECT")).bind(now())
+        .bind(&input.default_branch).bind(now())
         .execute(&mut *tx).await?;
     if let Some(branch) = input.default_branch {
         sqlx::query(
@@ -548,35 +529,11 @@ async fn handshake(
     let repo = repository(&state.pool, &key).await?;
     let (permissions, _) = resolve(&state.pool, &user, &repo).await?;
     Ok(Json(
-        json!({"success":true,"user":{"id":user.user_id,"userUid":user.user_uid,"email":user.email},
+        json!({"user":{"id":user.user_id,"userUid":user.user_uid,"email":user.email},
         "repository":{"id":repo.id,"repoKey":repo.key,"name":repo.name,"description":repo.description,
-            "privateRepo":repo.private_repo,"versioningMode":repo.versioning_mode,"defaultBranch":repo.default_branch},
+            "privateRepo":repo.private_repo,"defaultBranch":repo.default_branch},
         "permissions":permissions.add_to(json!({}))}),
     ))
-}
-
-async fn cli_token(
-    State(state): State<AppState>,
-    Extension(user): Extension<User>,
-    Path(key): Path<String>,
-    Input(input): Input<TokenRequest>,
-) -> Result<Json<Value>> {
-    let repo = repository(&state.pool, &key).await?;
-    let (permissions, _) = resolve(&state.pool, &user, &repo).await?;
-    let token = new_token(&state.pool, &user, input, true).await?;
-    Ok(Json(
-        json!({"repoKey":key,"token":token,"permissions":permissions.add_to(json!({}))}),
-    ))
-}
-
-async fn token_permissions(
-    State(state): State<AppState>,
-    Extension(user): Extension<User>,
-    Path(key): Path<String>,
-) -> Result<Json<Value>> {
-    let repo = repository(&state.pool, &key).await?;
-    let (permissions, _) = resolve(&state.pool, &user, &repo).await?;
-    Ok(Json(permissions.add_to(json!({}))))
 }
 
 async fn effective_permissions(
@@ -601,7 +558,7 @@ struct Subject {
 async fn subject(pool: &PgPool, target: Subject) -> Result<(i64, String, String)> {
     let (column, value) =
         if let Some(email) = target.user_email.filter(|value| !value.trim().is_empty()) {
-            ("email", email)
+            ("email", email.to_lowercase())
         } else if let Some(uid) = target.user_uid.filter(|value| !value.trim().is_empty()) {
             ("user_uid", uid)
         } else {

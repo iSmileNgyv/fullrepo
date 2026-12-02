@@ -1,4 +1,4 @@
-//! Staging area `.fullrepo/index.json` v2 with stat cache (DESIGN §2.4).
+//! Staging area `.fullrepo/index.json` with stat cache (DESIGN §2.4).
 
 use crate::commit::FileMap;
 use crate::error::{Error, IoContext, Result};
@@ -106,7 +106,7 @@ impl Index {
             .map_err(|e| Error::corrupt(format!("cannot parse {}: {e}", path.display())))?;
         let entries = if let Some(e) = raw.entries {
             if let Some(v) = raw.version {
-                if v > 2 {
+                if v > 1 {
                     return Err(Error::corrupt(format!("unsupported index version {v}")));
                 }
             }
@@ -128,7 +128,7 @@ impl Index {
     /// Atomically write the index (keys sorted).
     pub fn save(&mut self) -> Result<()> {
         let out = DiskIndexOut {
-            version: 2,
+            version: 1,
             entries: &self.entries,
         };
         let data = serde_json::to_vec(&out).expect("serializing index cannot fail");
@@ -191,7 +191,7 @@ mod tests {
         let h = ObjectId::hash_bytes(b"x");
         std::fs::write(
             &p,
-            format!("{{\"version\":2,\"entries\":{{\"a/b.txt\":{{\"hash\":\"{h}\",\"size\":1,\"mtimeNs\":0,\"ctimeNs\":0,\"ino\":0,\"dev\":0}}}}}}"),
+            format!("{{\"version\":1,\"entries\":{{\"a/b.txt\":{{\"hash\":\"{h}\",\"size\":1,\"mtimeNs\":0,\"ctimeNs\":0,\"ino\":0,\"dev\":0}}}}}}"),
         )
         .unwrap();
         let mut idx = Index::load(&p).unwrap();
@@ -201,7 +201,7 @@ mod tests {
         let idx2 = Index::load(&p).unwrap();
         assert_eq!(idx2.entries, idx.entries);
         let raw = std::fs::read_to_string(&p).unwrap();
-        assert!(raw.contains("\"version\":2"));
+        assert!(raw.contains("\"version\":1"));
     }
 
     #[test]
@@ -211,7 +211,7 @@ mod tests {
         let h = ObjectId::hash_bytes(b"x");
         std::fs::write(
             &p,
-            format!("{{\"version\":2,\"entries\":{{\"../evil\":{{\"hash\":\"{h}\",\"size\":1,\"mtimeNs\":0,\"ctimeNs\":0,\"ino\":0,\"dev\":0}}}}}}"),
+            format!("{{\"version\":1,\"entries\":{{\"../evil\":{{\"hash\":\"{h}\",\"size\":1,\"mtimeNs\":0,\"ctimeNs\":0,\"ino\":0,\"dev\":0}}}}}}"),
         )
         .unwrap();
         assert!(Index::load(&p).is_err());

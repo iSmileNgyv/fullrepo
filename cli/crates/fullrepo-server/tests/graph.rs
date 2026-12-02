@@ -1,7 +1,7 @@
-//! CommitGraphTest scenarios via the server's branch analysis and v2 fetch endpoints.
+//! Commit graph scenarios via branch analysis and the sync fetch endpoint.
 mod common;
 
-use common::{v1_client::Client, Server};
+use common::{api_client::Client, Server};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashSet};
 
@@ -35,7 +35,7 @@ async fn set_ref(repo: &Client, name: &str, id: &str) {
             false,
             "POST",
             "/branches",
-            Some(json!({"branchName":name,"fromCommitId":id})),
+            Some(json!({"branchName":name,"from":id})),
         )
         .await;
     assert_eq!(status, 201, "{body}");
@@ -171,10 +171,9 @@ async fn topo_order_is_ancestors_first_and_prunes_haves() {
 async fn deep_linear_history_does_not_overflow_the_stack() {
     let server = Server::start().await;
     let repo = Client::setup(&server, "deep-graph").await;
-    sqlx::query("WITH payload AS MATERIALIZED (SELECT lo_from_bytea(0,'{}'::bytea) AS oid)
-        INSERT INTO fullrepo_commits (repository_id,commit_id,parent_commit_id,branch,created_at,files_json)
-        SELECT $1,'c' || i, CASE WHEN i>0 THEN 'c' || (i-1) END,'main',now(),oid
-        FROM generate_series(0,199999) i CROSS JOIN payload")
+    sqlx::query("INSERT INTO fullrepo_commits (repository_id,commit_id,parent_commit_id,branch,created_at,files)
+        SELECT $1,'c' || i, CASE WHEN i>0 THEN 'c' || (i-1) END,'main',now(),'{}'::jsonb
+        FROM generate_series(0,199999) i")
         .bind(repo.id).execute(&server.state.pool).await.unwrap();
     set_ref(&repo, "early", "c100").await;
     set_ref(&repo, "tip", "c199999").await;

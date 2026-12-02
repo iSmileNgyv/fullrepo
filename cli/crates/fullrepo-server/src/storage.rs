@@ -2,7 +2,7 @@ use crate::{
     auth::{now, User},
     error::{ApiError, Input, Result},
     repositories::{authorized, lock, Access},
-    v2::Hashes,
+    sync::Hashes,
     AppState,
 };
 use axum::{
@@ -165,7 +165,7 @@ pub async fn upload(
     let mut tx = state.pool.begin().await?;
     lock(&mut tx, repo.id).await?;
     let hashes: Vec<_> = entries.iter().map(|entry| entry.hash.clone()).collect();
-    let existing = crate::v2::present(&mut tx, repo.id, &hashes, false).await?;
+    let existing = crate::sync::present(&mut tx, repo.id, &hashes, false).await?;
     let base = state.config.fullrepo.storage.local.base_path.clone();
     let stored = tokio::task::spawn_blocking(move || {
         let mut published = Vec::new();

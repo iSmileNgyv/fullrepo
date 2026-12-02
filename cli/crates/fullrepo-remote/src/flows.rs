@@ -884,8 +884,8 @@ pub struct ReleaseSnapshot {
     pub stats: DownloadStats,
 }
 
-/// Resolve a release (v1 `releases/latest|{version}`) and make its snapshot commit (with
-/// its history and blobs) available locally via v2. Refs are not touched; the caller checks
+/// Resolve a release (`releases/latest|{version}`) and make its snapshot commit (with
+/// its history and blobs) available locally via the sync endpoints. Refs are not touched; the caller checks
 /// out `commit` detached.
 pub fn fetch_release_snapshot<L: LocalObjects>(
     client: &RemoteClient,

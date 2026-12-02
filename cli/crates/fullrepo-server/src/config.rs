@@ -7,7 +7,6 @@ use std::{env, path::PathBuf, str::FromStr, time::Duration};
 #[serde(default)]
 pub struct Config {
     pub server: Server,
-    pub spring: Spring,
     pub fullrepo: Fullrepo,
 }
 
@@ -23,26 +22,21 @@ impl Default for Server {
     }
 }
 
-#[derive(Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct Spring {
-    pub datasource: Datasource,
-}
-
+/// PostgreSQL connection. `username`/`password` override the ones in `url`.
 #[derive(Clone, Deserialize)]
 #[serde(default)]
-pub struct Datasource {
+pub struct Database {
     pub url: String,
-    pub username: String,
-    pub password: String,
+    pub username: Option<String>,
+    pub password: Option<String>,
 }
 
-impl Default for Datasource {
+impl Default for Database {
     fn default() -> Self {
         Self {
-            url: "jdbc:postgresql://localhost:5436/fullrepo_db".into(),
-            username: "fullrepo_user".into(),
-            password: "fullrepo_password".into(),
+            url: "postgres://fullrepo_user:fullrepo_password@localhost:5436/fullrepo_db".into(),
+            username: None,
+            password: None,
         }
     }
 }
@@ -50,6 +44,7 @@ impl Default for Datasource {
 #[derive(Clone, Default, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Fullrepo {
+    pub database: Database,
     pub storage: Storage,
     pub security: Security,
     pub cors: Cors,
@@ -219,18 +214,11 @@ impl Config {
             };
         }
         override_from_env!(
-            "SERVER_PORT" => config.server.port,
-            "FULLREPO_SERVER_PORT" => config.server.port,
             "FULLREPO_PORT" => config.server.port,
-            "SPRING_DATASOURCE_URL" => config.spring.datasource.url,
-            "SPRING_DATASOURCE_USERNAME" => config.spring.datasource.username,
-            "SPRING_DATASOURCE_PASSWORD" => config.spring.datasource.password,
+            "FULLREPO_DATABASE_URL" => config.fullrepo.database.url,
             "FULLREPO_BLOB_PATH" => config.fullrepo.storage.local.base_path,
-            "FULLREPO_STORAGE_BASE_PATH" => config.fullrepo.storage.local.base_path,
-            "FULLREPO_STORAGE_LOCAL_BASE_PATH" => config.fullrepo.storage.local.base_path,
             "FULLREPO_SECURITY_MASTER_KEY" => config.fullrepo.security.master_key,
             "FULLREPO_JWT_SECRET" => config.fullrepo.security.jwt.secret,
-            "FULLREPO_SECURITY_JWT_SECRET" => config.fullrepo.security.jwt.secret,
             "FULLREPO_SECURITY_JWT_ACCESS_TTL_SECONDS" => config.fullrepo.security.jwt.access_ttl_seconds,
             "FULLREPO_SECURITY_JWT_REFRESH_TTL_SECONDS" => config.fullrepo.security.jwt.refresh_ttl_seconds,
             "FULLREPO_CORS_ALLOWED_ORIGINS" => config.fullrepo.cors.allowed_origins,
@@ -247,43 +235,25 @@ impl Config {
             "FULLREPO_RATE_LIMITS_REFRESH" => config.fullrepo.rate_limits.refresh,
             "FULLREPO_RATE_LIMITS_CONCURRENT_UPLOADS" => config.fullrepo.rate_limits.concurrent_uploads,
         );
+        if let Ok(value) = env::var("FULLREPO_DB_USERNAME") {
+            config.fullrepo.database.username = Some(value);
+        }
+        if let Ok(value) = env::var("FULLREPO_DB_PASSWORD") {
+            config.fullrepo.database.password = Some(value);
+        }
         Ok(config)
     }
 
     pub fn postgres(&self) -> Result<PgConnectOptions> {
-        if let Ok(url) = env::var("FULLREPO_DATABASE_URL") {
-            return url.parse().context("invalid FULLREPO_DATABASE_URL");
+        let database = &self.fullrepo.database;
+        let mut options =
+            PgConnectOptions::from_str(&database.url).context("invalid database URL")?;
+        if let Some(username) = &database.username {
+            options = options.username(username);
         }
-        let datasource = &self.spring.datasource;
-        if let Ok(url) = env::var("FULLREPO_DB_URL") {
-            let jdbc = url.starts_with("jdbc:");
-            let mut options: PgConnectOptions = url
-                .strip_prefix("jdbc:")
-                .unwrap_or(&url)
-                .parse()
-                .context("invalid FULLREPO_DB_URL")?;
-            if let Ok(username) = env::var("FULLREPO_DB_USERNAME") {
-                options = options.username(&username);
-            } else if jdbc {
-                options = options.username(&datasource.username);
-            }
-            if let Ok(password) = env::var("FULLREPO_DB_PASSWORD") {
-                options = options.password(&password);
-            } else if jdbc {
-                options = options.password(&datasource.password);
-            }
-            return Ok(options);
+        if let Some(password) = &database.password {
+            options = options.password(password);
         }
-        let url = datasource
-            .url
-            .strip_prefix("jdbc:")
-            .unwrap_or(&datasource.url);
-        Ok(PgConnectOptions::from_str(url)?
-            .username(
-                &env::var("FULLREPO_DB_USERNAME").unwrap_or_else(|_| datasource.username.clone()),
-            )
-            .password(
-                &env::var("FULLREPO_DB_PASSWORD").unwrap_or_else(|_| datasource.password.clone()),
-            ))
+        Ok(options)
     }
 }

@@ -61,7 +61,7 @@ async fn refresh_rotates_the_refresh_token() {
             .fresh_ip()
             .json(&json!({"refreshToken": u.refresh}))
             .send();
-        expect_v1_error(again, 401, "INVALID_CREDENTIALS");
+        expect_error(again, 401, "invalid_credentials");
         // the new one works
         http.req("POST", "/api/auth/refresh")
             .fresh_ip()
@@ -92,7 +92,7 @@ async fn self_with_pat_reports_the_token_id() {
 async fn application_context_loads_and_serves_requests() {
     run(|http| {
         let response = http.req("GET", "/api/auth/self").send();
-        expect_v1_error(response, 401, "UNAUTHORIZED");
+        expect_error(response, 401, "unauthorized");
     })
     .await;
 }

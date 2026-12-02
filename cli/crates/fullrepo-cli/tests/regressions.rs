@@ -220,7 +220,7 @@ fn bug_path_traversal_from_commit_is_rejected() {
     t.write(
         ".fullrepo/index.json",
         format!(
-            "{{\"version\":2,\"entries\":{{\"../x\":{{\"hash\":\"{}\",\"size\":1,\"mtimeNs\":0,\"ctimeNs\":0,\"ino\":0,\"dev\":0}}}}}}",
+            "{{\"version\":1,\"entries\":{{\"../x\":{{\"hash\":\"{}\",\"size\":1,\"mtimeNs\":0,\"ctimeNs\":0,\"ino\":0,\"dev\":0}}}}}}",
             blob.to_hex()
         ),
     );
@@ -344,7 +344,7 @@ fn racy_git_entry_is_rehashed() {
     let old_hash = fullrepo_core::ObjectId::hash_bytes(b"aaaa").to_hex();
     // stat data that matches the modified file (ctime/ino/dev 0 = "don't compare")
     let idx = format!(
-        "{{\"version\":2,\"entries\":{{\"f.txt\":{{\"hash\":\"{old_hash}\",\"size\":4,\"mtimeNs\":{mtime_ns},\"ctimeNs\":0,\"ino\":0,\"dev\":0}}}}}}"
+        "{{\"version\":1,\"entries\":{{\"f.txt\":{{\"hash\":\"{old_hash}\",\"size\":4,\"mtimeNs\":{mtime_ns},\"ctimeNs\":0,\"ino\":0,\"dev\":0}}}}}}"
     );
     t.write(".fullrepo/index.json", &idx);
     set_mtime(&t.p(".fullrepo/index.json"), ts); // same granularity tick → racy
@@ -399,7 +399,7 @@ fn writes_are_atomic_no_temp_files_left() {
             }
         }
     }
-    // index is valid v2 JSON
+    // index is valid JSON
     let idx: serde_json::Value = serde_json::from_str(&t.read(".fullrepo/index.json")).unwrap();
-    assert_eq!(idx["version"], 2);
+    assert_eq!(idx["version"], 1);
 }

@@ -26,13 +26,13 @@ use url::Url;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/v1/task-integrations", get(list).post(create))
+        .route("/api/task-integrations", get(list).post(create))
         .route(
-            "/api/v1/task-integrations/{id}",
+            "/api/task-integrations/{id}",
             get(get_integration).put(update).delete(delete),
         )
         .route(
-            "/api/v1/task-integrations/{id}/fetch-tasks",
+            "/api/task-integrations/{id}/fetch-tasks",
             axum::routing::post(fetch),
         )
 }
@@ -79,11 +79,7 @@ impl MasterKey {
 }
 
 fn runtime(message: impl std::fmt::Display) -> ApiError {
-    ApiError::new(
-        500,
-        "RUNTIME_ERROR",
-        format!("An error occurred: {message}"),
-    )
+    ApiError::new(502, "integration_error", message.to_string())
 }
 
 #[derive(Clone, sqlx::FromRow)]
@@ -248,7 +244,7 @@ fn validate(input: &Edit) -> Result<()> {
     if !matches!(kind, "JIRA" | "GENERIC") {
         return Err(ApiError::new(
             500,
-            "INTERNAL_ERROR",
+            "internal_error",
             "Invalid task integration type",
         ));
     }

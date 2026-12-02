@@ -17,13 +17,12 @@ The root `docker-compose.yml` is a working example (server + PostgreSQL). The se
 
 | Variable | Value |
 |---|---|
-| `FULLREPO_DB_URL` | `postgres://postgres:5432/fullrepo_db` (a `jdbc:postgresql://` URL is also accepted). A native URL can carry its own credentials. |
-| `FULLREPO_DB_USERNAME` | PostgreSQL username. Overrides the username in `FULLREPO_DB_URL` when set. |
-| `FULLREPO_DB_PASSWORD` | PostgreSQL password. Overrides the password in `FULLREPO_DB_URL` when set. |
+| `FULLREPO_DATABASE_URL` | `postgres://host:5432/fullrepo_db` (may include `user:password@`). |
+| `FULLREPO_DB_USERNAME` | PostgreSQL username; overrides the one in the URL. |
+| `FULLREPO_DB_PASSWORD` | PostgreSQL password; overrides the one in the URL. |
 | `FULLREPO_BLOB_PATH` | Blob storage directory, `/app/data/blobs` by default. Mount a volume there. |
 | `FULLREPO_JWT_SECRET` | Signing key, standard Base64 with at least 32 decoded bytes (`openssl rand -base64 48`). |
-
-`FULLREPO_DATABASE_URL` takes precedence over the variables above.
+| `FULLREPO_PORT` | Listen port, 8081 by default. |
 
 The image runs as UID/GID 10001. A new named volume inherits the image directory's ownership. When mounting an existing volume, give UID 10001 read and write access first:
 

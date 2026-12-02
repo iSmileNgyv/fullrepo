@@ -1,4 +1,4 @@
-//! Test doubles: an in-memory `LocalObjects` and an in-process fake v2 server (tiny_http).
+//! Test doubles: an in-memory `LocalObjects` and an in-process fake server (tiny_http).
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -21,7 +21,7 @@ pub fn blob(s: &str) -> (ObjectId, Vec<u8>) {
     (ObjectId::hash_bytes(s.as_bytes()), s.as_bytes().to_vec())
 }
 
-/// Build a v2 commit whose id is its canonical hash.
+/// Build a commit whose id is its canonical hash.
 pub fn commit(
     parent: Option<&RemoteCommit>,
     merge: Option<&RemoteCommit>,
@@ -401,7 +401,7 @@ fn handle(state: &Arc<Mutex<ServerState>>, mut req: tiny_http::Request) {
             drop(s);
             let _ = req.respond(json_resp(
                 401,
-                serde_json::json!({"success":false,"errorCode":"UNAUTHORIZED","message":"bad credentials"}),
+                serde_json::json!({"error":"unauthorized","message":"bad credentials"}),
             ));
             return;
         }
@@ -437,8 +437,8 @@ fn handle(state: &Arc<Mutex<ServerState>>, mut req: tiny_http::Request) {
         return;
     }
 
-    let v2 = format!("/api/v2/repositories/{REPO}/");
-    let v1 = format!("/api/repositories/{REPO}/");
+    let sync = format!("/api/repositories/{REPO}/sync/");
+    let api = format!("/api/repositories/{REPO}/");
     let ids_of = |v: &serde_json::Value, k: &str| -> Vec<String> {
         v.get(k)
             .and_then(|a| a.as_array())
@@ -451,24 +451,24 @@ fn handle(state: &Arc<Mutex<ServerState>>, mut req: tiny_http::Request) {
     };
     let j: serde_json::Value = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
 
-    let resp = if path == format!("{v2}refs") && method == "GET" {
+    let resp = if path == format!("{sync}refs") && method == "GET" {
         json_resp(
             200,
             serde_json::json!({"branches": s.branches, "defaultBranch": s.default_branch, "tags": {}}),
         )
-    } else if path == format!("{v2}objects/missing") {
+    } else if path == format!("{sync}objects/missing") {
         let missing: Vec<String> = ids_of(&j, "hashes")
             .into_iter()
             .filter(|h| !s.blobs.contains_key(&ObjectId::from_hex(h).unwrap()))
             .collect();
         json_resp(200, serde_json::json!({ "missing": missing }))
-    } else if path == format!("{v2}commits/missing") {
+    } else if path == format!("{sync}commits/missing") {
         let missing: Vec<String> = ids_of(&j, "ids")
             .into_iter()
             .filter(|h| !s.commits.contains_key(h))
             .collect();
         json_resp(200, serde_json::json!({ "missing": missing }))
-    } else if path == format!("{v2}commits/fetch") {
+    } else if path == format!("{sync}commits/fetch") {
         let wants: Vec<CommitId> = ids_of(&j, "wants")
             .into_iter()
             .map(|w| CommitId::new(w).unwrap())
@@ -496,7 +496,7 @@ fn handle(state: &Arc<Mutex<ServerState>>, mut req: tiny_http::Request) {
             200,
             serde_json::json!({ "commits": sorted, "truncated": truncated }),
         )
-    } else if path == format!("{v2}objects/download") {
+    } else if path == format!("{sync}objects/download") {
         let ids: Vec<ObjectId> = ids_of(&j, "hashes")
             .iter()
             .map(|h| ObjectId::from_hex(h).unwrap())
@@ -525,7 +525,7 @@ fn handle(state: &Arc<Mutex<ServerState>>, mut req: tiny_http::Request) {
             let packed = if s.corrupt_download {
                 // Hand-build an uncompressed body with corrupted content (the encoder would
                 // refuse to write a mismatching object).
-                let mut raw = b"CVP1".to_vec();
+                let mut raw = b"FRP1".to_vec();
                 raw.extend_from_slice(&(objs.len() as u32).to_be_bytes());
                 for (id, len, c) in &objs {
                     raw.extend_from_slice(id.as_bytes());
@@ -552,7 +552,7 @@ fn handle(state: &Arc<Mutex<ServerState>>, mut req: tiny_http::Request) {
             tiny_http::Response::from_data(packed)
                 .with_header(tiny_http::Header::from_bytes("Content-Type", CONTENT_TYPE).unwrap())
         }
-    } else if path == format!("{v2}objects/upload") {
+    } else if path == format!("{sync}objects/upload") {
         if s.throttle_uploads > 0 {
             s.throttle_uploads -= 1;
             drop(s);
@@ -592,20 +592,21 @@ fn handle(state: &Arc<Mutex<ServerState>>, mut req: tiny_http::Request) {
                 serde_json::json!({"error":"bad_pack","message":e.to_string()}),
             ),
         }
-    } else if path == format!("{v2}push") {
+    } else if path == format!("{sync}push") {
         if let Some(h) = s.race_head.take() {
             let b = j["branch"].as_str().unwrap().to_string();
             s.branches.insert(b, h);
         }
         push(&mut s, &j)
-    } else if path == format!("{v1}releases/latest") || path.starts_with(&format!("{v1}releases/"))
+    } else if path == format!("{api}releases/latest")
+        || path.starts_with(&format!("{api}releases/"))
     {
         let v = path.rsplit('/').next().unwrap().to_string();
         match s.releases.get(&v) {
             Some(r) => json_resp(200, r.clone()),
             None => json_resp(
                 404,
-                serde_json::json!({"errorCode":"RELEASE_NOT_FOUND","message":"no release"}),
+                serde_json::json!({"error":"release_not_found","message":"no release"}),
             ),
         }
     } else if path == "/api/auth/self" {
@@ -613,11 +614,11 @@ fn handle(state: &Arc<Mutex<ServerState>>, mut req: tiny_http::Request) {
             200,
             serde_json::json!({"userId":7,"userUid":"uid-7","email":"me@example.com","tokenId":1}),
         )
-    } else if path == format!("{v1}handshake") && method == "POST" {
+    } else if path == format!("{api}handshake") && method == "POST" {
         json_resp(
             200,
-            serde_json::json!({"success":true,"user":{"id":7,"userUid":"uid-7","email":"me@example.com"},
-            "repository":{"repoKey":REPO,"defaultBranch":"main","versioningMode":"PROJECT"},
+            serde_json::json!({"user":{"id":7,"userUid":"uid-7","email":"me@example.com"},
+            "repository":{"repoKey":REPO,"defaultBranch":"main"},
             "permissions":{"canRead":true,"canPush":true}}),
         )
     } else {

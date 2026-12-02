@@ -83,7 +83,7 @@ impl Stored {
 
 pub const SELECT: &str =
     "SELECT commit_id,parent_commit_id,merge_parent_commit_id,timestamp,message,author_uid,branch,created_at,
-    convert_from(lo_get(files_json),'UTF8') AS files FROM fullrepo_commits";
+    files::text AS files FROM fullrepo_commits";
 
 pub async fn save(
     connection: &mut PgConnection,
@@ -94,12 +94,12 @@ pub async fn save(
     for chunk in commits.chunks(500) {
         let files = chunk
             .iter()
-            .map(|commit| serde_json::to_vec(&commit.files))
+            .map(|commit| serde_json::to_string(&commit.files))
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(ApiError::internal)?;
         let created = now();
         let mut query = QueryBuilder::<Postgres>::new("INSERT INTO fullrepo_commits
-            (repository_id,commit_id,parent_commit_id,merge_parent_commit_id,timestamp,message,author_uid,branch,created_at,files_json) ");
+            (repository_id,commit_id,parent_commit_id,merge_parent_commit_id,timestamp,message,author_uid,branch,created_at,files) ");
         query.push_values(chunk.iter().zip(files), |mut row, (commit, files)| {
             row.push_bind(repo)
                 .push_bind(&commit.id)
@@ -110,9 +110,8 @@ pub async fn save(
                 .push_bind(&commit.author_uid)
                 .push_bind(commit.branch.as_deref().unwrap_or(branch))
                 .push_bind(created)
-                .push("lo_from_bytea(0,")
-                .push_bind_unseparated(files)
-                .push_unseparated(")");
+                .push_bind(files)
+                .push_unseparated("::jsonb");
         });
         query.build().execute(&mut *connection).await?;
     }
