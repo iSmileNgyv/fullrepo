@@ -198,10 +198,9 @@ async fn blame(
         .iter()
         .map(|owner| commits[*owner].author_uid.as_deref())
         .collect();
-    Ok(Json(
-        json!({"filePath":path,"repoKey":key,"commitId":commit.id,"branch":commit.branch,"totalLines":entries.len(),
-        "lines":entries,"binary":binary,"uniqueCommits":unique_commits.len(),"uniqueAuthors":unique_authors.len()}),
-    ))
+    let body = json!({"filePath":path,"repoKey":key,"commitId":commit.id,"branch":commit.branch,"totalLines":entries.len(),
+        "lines":entries,"binary":binary,"uniqueCommits":unique_commits.len(),"uniqueAuthors":unique_authors.len()});
+    Ok(Json(crate::authors::annotate(&state.pool, body).await?))
 }
 
 fn short_message(commit: &Snapshot) -> String {
@@ -358,9 +357,8 @@ async fn history(
     if !found {
         return Err(missing_file(path, reference));
     }
-    Ok(Json(
-        json!({"filePath":path,"repoKey":key,"totalCommits":entries.len(),"commits":entries,"exists":exists,"currentBlobHash":blob}),
-    ))
+    let body = json!({"filePath":path,"repoKey":key,"totalCommits":entries.len(),"commits":entries,"exists":exists,"currentBlobHash":blob});
+    Ok(Json(crate::authors::annotate(&state.pool, body).await?))
 }
 
 async fn count_changes(state: &AppState, repo: i64, old: &str, new: &str) -> (usize, usize) {

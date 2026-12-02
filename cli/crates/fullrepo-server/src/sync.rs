@@ -500,6 +500,10 @@ async fn push(
         )));
     }
     batch.retain(|commit| !found.contains(&commit.id));
+    // The pusher is the author of every new commit (`authorUid` is not part of the commit id).
+    for commit in &mut batch {
+        commit.author_uid = Some(user.user_uid.clone());
+    }
     if let Some(expected) = expected.as_deref().filter(|id| *id != new_head) {
         let mut graph = Graph::default();
         graph.insert(expected.to_owned(), None, None);

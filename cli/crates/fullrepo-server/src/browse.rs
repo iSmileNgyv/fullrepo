@@ -176,7 +176,9 @@ async fn commit(
 ) -> Result<Json<Value>> {
     let repo = authorized(&state.pool, &user, &key, Access::Read).await?;
     let commit = load_commit_or_tag(&state.pool, repo.id, &id).await?;
-    Ok(Json(wire_snapshot(commit, &key, true)))
+    Ok(Json(
+        crate::authors::annotate(&state.pool, wire_snapshot(commit, &key, true)).await?,
+    ))
 }
 
 pub async fn load_commit_or_tag(pool: &PgPool, repo: i64, reference: &str) -> Result<Snapshot> {
@@ -239,7 +241,8 @@ async fn history(
         cursor = commit.parent.clone();
         commits.push(wire_snapshot(commit, &key, false));
     }
-    Ok(Json(json!({"commits":commits,"hasMore":cursor.is_some()})))
+    let body = json!({"commits":commits,"hasMore":cursor.is_some()});
+    Ok(Json(crate::authors::annotate(&state.pool, body).await?))
 }
 
 async fn blob(

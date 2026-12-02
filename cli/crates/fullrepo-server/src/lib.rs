@@ -2,6 +2,7 @@ mod access;
 mod api_date;
 mod auth;
 mod authoring;
+mod authors;
 mod branches;
 mod browse;
 mod commits;

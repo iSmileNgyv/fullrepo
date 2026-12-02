@@ -894,3 +894,18 @@ async fn permissions() {
             404,"repository_not_found");
     }).await;
 }
+
+#[tokio::test]
+async fn pushed_commits_are_authored_by_the_pusher() {
+    run(|http| {
+        let repo = http.new_repo();
+        let cs = chain(&repo, "main", None, 1);
+        let v = repo.get(&format!("/commits/{}", cs[0].id)).send().ok();
+        assert_eq!(v["authorUid"], json!(repo.owner.uid));
+        assert_eq!(v["authorEmail"], json!(repo.owner.email));
+        assert!(v["authorName"].is_string());
+        let list = repo.get("/commits?branch=main").send().ok();
+        assert_eq!(list["commits"][0]["authorEmail"], json!(repo.owner.email));
+    })
+    .await;
+}
