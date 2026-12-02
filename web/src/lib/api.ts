@@ -318,6 +318,47 @@ export interface PathRuleInput {
   tokenId?: number
 }
 
+export interface TaskTokenInput {
+  name: string
+  ttlMinutes: number
+  writablePaths: string[]
+  canMerge: boolean
+}
+
+export interface TaskToken {
+  id: number
+  name: string
+  ownerEmail: string
+  prefix: string
+  writablePaths: string[]
+  canMerge: boolean
+  createdAt: string
+  expiresAt: string
+  lastUsedAt: string | null
+  revoked: boolean
+  parentTokenId: number | null
+}
+
+export interface CreatedTaskToken {
+  id: number
+  name: string
+  token: string
+  email: string
+  expiresAt: string
+  repoKey: string
+  writablePaths: string[]
+  canMerge: boolean
+}
+
+export interface RepoToken {
+  id: number
+  name: string
+  ownerEmail: string
+  prefix: string
+  expiresAt: string | null
+  revoked: boolean
+}
+
 export interface EffectivePathRules {
   default: PathAccess
   rules: { path: string; access: PathAccess }[]
@@ -500,6 +541,11 @@ export const api = {
   pathRules: (key: string) => json<{ rules: PathRule[] }>(`${repoBase(key)}/path-rules`),
   createPathRule: (key: string, body: PathRuleInput) => post<PathRule>(`${repoBase(key)}/path-rules`, body),
   deletePathRule: (key: string, id: number) => del(`${repoBase(key)}/path-rules/${id}`),
+  taskTokens: (key: string) => json<{ tokens: TaskToken[] }>(`${repoBase(key)}/task-tokens`),
+  createTaskToken: (key: string, body: TaskTokenInput) =>
+    post<CreatedTaskToken>(`${repoBase(key)}/task-tokens`, body),
+  revokeTaskToken: (key: string, id: number) => del(`${repoBase(key)}/task-tokens/${id}`),
+  repoTokens: (key: string) => json<{ tokens: RepoToken[] }>(`${repoBase(key)}/tokens`),
   effectivePathRules: (key: string) => json<EffectivePathRules>(`${repoBase(key)}/path-rules/effective`),
 
   async content(key: string, path: string, ref: string): Promise<FileContent> {

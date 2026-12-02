@@ -1,73 +1,21 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronLeft, File as FileIcon, Folder, FolderOpen, Lock, Pencil, Trash2 } from 'lucide-react'
+import { Lock, Pencil, Trash2 } from 'lucide-react'
 import { api } from '../../lib/api'
 import type { PathAccess, PathRuleInput } from '../../lib/api'
 import { useRepoCtx } from '../../components/RepoLayout'
 import { Badge, Box, btn, btnPrimary, Empty, ErrorBox, input, Spinner } from '../../components/ui'
-import { Field, MutationError, PageTitle } from './shared'
+import { fullDate } from '../../lib/format'
+import { Field, MutationError, PageTitle, PathPicker } from './shared'
 
 type Who = 'everyone' | 'user' | 'token'
-
-/** Lets the user pick a file or folder from the repository tree. */
-function PathPicker({ repo, branch, onPick }: { repo: string; branch: string; onPick: (path: string) => void }) {
-  const [dir, setDir] = useState('')
-  const q = useQuery({ queryKey: ['tree', repo, branch, dir], queryFn: () => api.tree(repo, branch, dir) })
-  const parent = dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : ''
-  return (
-    <div className="rounded-md border border-line">
-      <div className="flex items-center gap-2 border-b border-line bg-subtle px-2 py-1 text-xs">
-        {dir && (
-          <button type="button" className="rounded p-0.5 hover:bg-inset" aria-label="Up one level" onClick={() => setDir(parent)}>
-            <ChevronLeft className="h-4 w-4" />
-          </button>
-        )}
-        <FolderOpen className="h-3.5 w-3.5 text-muted" aria-hidden />
-        <span className="font-mono">/{dir}</span>
-        <span className="flex-1" />
-        <button type="button" className={btn} onClick={() => onPick(dir ? `${dir}/` : '/')}>
-          Use this folder
-        </button>
-      </div>
-      <div className="max-h-56 overflow-auto">
-        {q.isPending ? (
-          <Spinner />
-        ) : q.isError ? (
-          <ErrorBox error={q.error} />
-        ) : q.data.entries.length === 0 ? (
-          <Empty>Empty folder.</Empty>
-        ) : (
-          <ul>
-            {q.data.entries.map((e) => (
-              <li key={e.path} className="flex items-center gap-2 border-b border-line px-2 py-1 text-sm last:border-b-0">
-                {e.type === 'DIR' ? (
-                  <button type="button" className="flex flex-1 items-center gap-2 text-left" onClick={() => setDir(e.path)}>
-                    <Folder className="h-4 w-4 text-accent" aria-hidden />
-                    {e.name}
-                  </button>
-                ) : (
-                  <span className="flex flex-1 items-center gap-2">
-                    <FileIcon className="h-4 w-4 text-muted" aria-hidden />
-                    {e.name}
-                  </span>
-                )}
-                <button type="button" className="text-xs text-accent hover:underline" onClick={() => onPick(e.type === 'DIR' ? `${e.path}/` : e.path)}>
-                  Select
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    </div>
-  )
-}
 
 export default function ProtectedPaths() {
   const { key, info } = useRepoCtx()
   const qc = useQueryClient()
   const rules = useQuery({ queryKey: ['pathrules', key], queryFn: () => api.pathRules(key) })
   const [who, setWho] = useState<Who>('everyone')
+  const tokens = useQuery({ queryKey: ['repo-tokens', key], queryFn: () => api.repoTokens(key) })
   const [email, setEmail] = useState('')
   const [tokenId, setTokenId] = useState('')
   const [path, setPath] = useState('')
@@ -129,8 +77,17 @@ export default function ProtectedPaths() {
                 </Field>
               )}
               {who === 'token' && (
-                <Field label="Token id" hint="The numeric id of a personal access token, e.g. one given to an AI task.">
-                  <input className={input} type="number" min={1} value={tokenId} onChange={(e) => setTokenId(e.target.value)} />
+                <Field label="Access token" hint="A token of a repository member, e.g. one given to an AI task.">
+                  <select className={input} value={tokenId} onChange={(e) => setTokenId(e.target.value)}>
+                    <option value="">{tokens.isPending ? 'Loading…' : 'Select a token…'}</option>
+                    {(tokens.data?.tokens ?? []).map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.prefix}…) - {t.ownerEmail}
+                        {t.expiresAt ? `, expires ${fullDate(t.expiresAt)}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  {tokens.isError && <span className="mt-1 block text-xs text-bad">Could not load tokens.</span>}
                 </Field>
               )}
               <Field label="Access" hint={access === 'read' ? 'Cannot be added, changed, deleted or moved.' : 'May be changed (useful as an exception inside a read-only folder).'}>
