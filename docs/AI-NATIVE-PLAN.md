@@ -118,7 +118,7 @@ auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
 - [x] A4. Web UI: repo üzrə "AI activity" səhifəsi
 
 ### B — MCP skeleti (read-only)
-- [ ] B1. MCP server: server daxilində `/mcp` endpoint və ya ayrıca binary (qərar B1-də verilir); PAT/Task Token ilə auth
+- [ ] B1. MCP server: server daxilində `/mcp` endpoint (qərar 2026-12-02: endpoint, ayrıca binary yox); PAT/Task Token ilə auth. Müqavilə: `docs/AI-NATIVE-B-CONTRACT.md`
 - [ ] B2. Tool-lar: `list_repositories`, `get_tree`, `read_file`, `list_commits`, `get_commit`, `compare`, `list_branches`, `list_pulls`, `get_pull`
 - [ ] B3. Bütün tool-larda icazə və Protected Paths filtri; hər çağırış audit-ə yazılır
 - [ ] B4. ChatGPT və Claude ilə real qoşulma testi + quraşdırma sənədi
