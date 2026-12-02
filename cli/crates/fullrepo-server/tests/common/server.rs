@@ -46,7 +46,12 @@ pub struct Server {
 
 impl Server {
     pub async fn start() -> Self {
-        Self::start_with(None).await
+        Self::start_with(None, None).await
+    }
+
+    /// Server that also serves the web UI from `dir`.
+    pub async fn start_web(dir: std::path::PathBuf) -> Self {
+        Self::start_with(None, Some(dir)).await
     }
 
     pub async fn start_measured() -> (Self, Queries) {
@@ -55,10 +60,10 @@ impl Server {
         // Register a global dispatcher so SQLx's callsites can enable scoped query events.
         static INIT: std::sync::Once = std::sync::Once::new();
         INIT.call_once(|| tracing::subscriber::set_global_default(Registry::default()).unwrap());
-        (Self::start_with(Some(subscriber)).await, queries)
+        (Self::start_with(Some(subscriber), None).await, queries)
     }
 
-    async fn start_with(subscriber: Option<Dispatch>) -> Self {
+    async fn start_with(subscriber: Option<Dispatch>, web_dir: Option<std::path::PathBuf>) -> Self {
         let admin = PgPoolOptions::new().connect(DATABASE).await.unwrap();
         let schema = format!("fullrepo_tests_{}", uuid::Uuid::new_v4().simple());
         sqlx::query(&format!("CREATE SCHEMA {schema}"))
@@ -84,6 +89,7 @@ impl Server {
         let directory = tempfile::tempdir().unwrap();
         let mut config = Config::default();
         config.fullrepo.storage.local.base_path = directory.path().to_owned();
+        config.fullrepo.web.dir = web_dir;
         let state = AppState::new(pool, config).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();

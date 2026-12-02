@@ -18,6 +18,7 @@ mod security;
 mod storage;
 mod sync;
 mod tags;
+mod web;
 
 use anyhow::{ensure, Result};
 use axum::{extract::DefaultBodyLimit, middleware, Router};
@@ -94,7 +95,7 @@ impl AppState {
                 security::authenticate,
             ))
             .route("/healthz", axum::routing::get(|| async { "ok" }))
-            .fallback(|| async { error::ApiError::new(404, "not_found", "Route not found") })
+            .fallback(web::fallback)
             .method_not_allowed_fallback(|| async {
                 error::ApiError::new(405, "method_not_allowed", "Method not allowed")
             })

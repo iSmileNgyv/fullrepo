@@ -50,6 +50,14 @@ pub struct Fullrepo {
     pub cors: Cors,
     pub rate_limits: RateLimits,
     pub gc: Gc,
+    pub web: Web,
+}
+
+/// Optional directory with the built web UI (`web/dist`), served at `/`.
+#[derive(Clone, Default, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Web {
+    pub dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -240,6 +248,9 @@ impl Config {
         }
         if let Ok(value) = env::var("FULLREPO_DB_PASSWORD") {
             config.fullrepo.database.password = Some(value);
+        }
+        if let Some(dir) = env::var_os("FULLREPO_WEB_DIR").filter(|dir| !dir.is_empty()) {
+            config.fullrepo.web.dir = Some(dir.into());
         }
         Ok(config)
     }
