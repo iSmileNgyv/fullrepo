@@ -345,6 +345,29 @@ export interface TaskToken {
   agent?: string | null
 }
 
+export interface PersonalTokenInput {
+  tokenName: string
+  expiresInDays?: number
+  kind?: TokenKind
+  agent?: string
+}
+
+export interface PersonalToken {
+  id: number
+  tokenName: string
+  tokenPrefix: string
+  expiresAt: string | null
+  createdAt: string
+  lastUsedAt: string | null
+  revoked: boolean
+  kind: TokenKind
+  agent: string | null
+}
+
+export interface CreatedPersonalToken extends PersonalToken {
+  rawToken: string
+}
+
 export interface CreatedTaskToken {
   id: number
   name: string
@@ -597,6 +620,9 @@ export const api = {
   pathRules: (key: string) => json<{ rules: PathRule[] }>(`${repoBase(key)}/path-rules`),
   createPathRule: (key: string, body: PathRuleInput) => post<PathRule>(`${repoBase(key)}/path-rules`, body),
   deletePathRule: (key: string, id: number) => del(`${repoBase(key)}/path-rules/${id}`),
+  personalTokens: () => json<PersonalToken[]>('/api/auth/tokens'),
+  createPersonalToken: (body: PersonalTokenInput) => post<CreatedPersonalToken>('/api/auth/tokens', body),
+  revokePersonalToken: (id: number) => del(`/api/auth/tokens/${id}`),
   taskTokens: (key: string) => json<{ tokens: TaskToken[] }>(`${repoBase(key)}/task-tokens`),
   createTaskToken: (key: string, body: TaskTokenInput) =>
     post<CreatedTaskToken>(`${repoBase(key)}/task-tokens`, body),
