@@ -149,6 +149,7 @@ fn action(route: &str, method: &Method, read: bool) -> &'static str {
         ("/branches", &Method::POST) => "branch.create",
         ("/branches/{*branch}", &Method::DELETE) => "branch.delete",
         ("/branches/merge" | "/pull-requests/{id}/merge", &Method::POST) => "merge",
+        ("/rules/{kind}", &Method::PUT) => "rule.update",
         ("/tags/{*name}", &Method::POST) => "tag.create",
         ("/tags/{*name}", &Method::DELETE) => "tag.delete",
         ("/task-tokens" | TOKEN_ROUTE, &Method::POST) => "token.create",
@@ -225,6 +226,8 @@ pub async fn observe(State(state): State<AppState>, mut request: Request, next: 
     };
     let details = if reason == Some("path_forbidden") {
         json!({"paths": error.map(|error| error.denied_paths.as_slice()).unwrap_or_default()})
+    } else if reason == Some("rule_violation") {
+        json!({"rules": error.map(|error| error.rules.as_slice()).unwrap_or_default()})
     } else if read {
         json!({"route":route})
     } else {

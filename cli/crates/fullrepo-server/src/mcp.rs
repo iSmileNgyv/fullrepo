@@ -230,7 +230,7 @@ async fn handle(
                 .unwrap_or(PRIMARY_VERSION);
             json!({"protocolVersion":version.name,"capabilities":{"tools":{"listChanged":false}},
                 "serverInfo":{"name":"fullrepo","version":env!("CARGO_PKG_VERSION")},
-                "instructions":"FullRepo tools are scoped to the caller's repository access. Tools are read-only except for the findings and docs write tools, which use REST permissions. Call get_project_context first when starting work on a repository."})
+                "instructions":"FullRepo tools are scoped to the caller's repository access. Tools are read-only except for the findings and docs write tools, which use REST permissions. Call get_project_context first when starting work on a repository, and get_rules before changing code so your commits are not rejected by repository rules. AI actors cannot approve pull requests; a human must (see get_pull_checks)."})
         }
         "ping" => json!({}),
         "tools/list" => {

@@ -84,6 +84,8 @@ fn transport_and_authentication() {
             "get_finding",
             "get_project_context",
             "get_pull",
+            "get_pull_checks",
+            "get_rules",
             "get_tree",
             "list_branches",
             "list_commits",

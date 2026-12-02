@@ -447,6 +447,8 @@ POSTs return 413. A call above the shared per-token or per-user quota returns 42
 | `list_branches` | `{repo}` |
 | `list_pulls` | `{repo, status? (open, closed, merged), limit? (1..100, default 30), offset? (default 0)}` |
 | `get_pull` | `{repo, id (integer)}` |
+| `get_pull_checks` | `{repo, id (integer)}`; the REST checks document (section 4.13) |
+| `get_rules` | `{repo}`; `{rules:[...]}` with only the enabled rules, each with `description` (section 4.13) |
 | `report_finding` | `{repo, ref, path, lineStart?, lineEnd?, category, severity, rule?, title, description?, pullId?}` (write, `read`) |
 | `list_findings` | `{repo, status?, severity?, category?, path?, branch?, pullId?, blocking?, before?, limit? (1..200)}` |
 | `get_finding` | `{repo, id (integer)}` |
@@ -461,7 +463,8 @@ POSTs return 413. A call above the shared per-token or per-user quota returns 42
 `repo` is the repository key. Tools use the same permissions and task-token scope as the REST endpoints.
 The finding and docs write tools have `readOnlyHint:false` and `destructiveHint:false`.
 An AI closing a blocking finding receives `isError:true` and `human_approval_required`.
-Call `get_project_context` when starting work on a repository. For `write_doc` updates, obtain the
+Call `get_project_context` when starting work on a repository and `get_rules` before changing code, so commits are not
+rejected by repository rules. AI actors cannot approve pull requests. For `write_doc` updates, obtain the
 `baseVersion` from `read_doc`. A conflicting edit returns `doc_version_conflict` and `currentVersion`
 in `structuredContent`. Re-read the document and merge your changes before retrying.
 Results include one `{type:"text",text}` item. Successful JSON results provide compact JSON text and the
@@ -579,6 +582,57 @@ folder prefix and other patterns match files exactly. A default-branch head upda
 active pages outdated and appends a system event. Marking a page outdated or current takes a reason
 of 1–2,000 characters. Saving a version clears the flag and records a `current` event. Audit records
 `doc.create`, `doc.update`, `doc.paths`, `doc.outdated` and `doc.archive` without Markdown or version messages.
+
+### 4.13 Repository rules - `/api/repositories/{repoKey}`
+
+Repository-wide guard rails for humans and AI alike (there is no bypass). Every rule is **off by default**, so repositories
+that never enable one behave exactly as before. They sit next to the per-user/per-token protected paths (4.2.1).
+
+| Method & path | Perm | Success |
+|---|---|---|
+| `GET /rules` | read | 200 `{rules:[Rule]}`: every kind in the order below, defaults for unset ones |
+| `PUT /rules/{kind}` | manage | 200 Rule. Body `{enabled?, config?}`, at least one; an omitted part keeps the stored value (defaults for a new rule). Unknown `kind` 404 `rule_not_found`; invalid config 400 `invalid_request` naming the field (`config.patterns`, `config.approvals`, ...). Audited as `rule.update` (target kind, details `{kind, enabled, config}`) |
+| `GET /pull-requests/{id}/checks` | read | 200 `{mergeable, checks:[{rule, passed, message, details}], approvals:{required, valid, approvers:[{email, commitId, current}]}}` |
+| `POST /pull-requests/{id}/approval` | push | 200 the checks document after approving the current source head. Author: 403 `self_approval`; AI actor: 403 `human_approval_required`; pull request not `OPEN`: 400 `invalid_request`. Approving again refreshes the approval to the current head. Audited as `pull.approve` |
+| `DELETE /pull-requests/{id}/approval` | push | 204; withdraws the caller's approval |
+
+Rule: `{kind, enabled, config, description, updatedAt, updatedBy}` (`updatedAt`/`updatedBy` null while never changed;
+`updatedBy` is the e-mail). `config` is always the full normalized object (missing fields are filled with the defaults
+below; unknown fields are rejected). Path patterns are globs on repository paths: `*` any characters except `/`, `**`
+any number of path segments (also none), `?` one character; a pattern without `/` matches the file name at any depth
+(`.env*` matches `a/b/.env.local`); a trailing `/` matches everything below that directory. At most 50 patterns, each 1..512
+characters, no leading `/`, no empty segments, at most four `**` segments. Branch lists hold at most 50 exact names.
+
+| `kind` | `config` (defaults) | Effect |
+|---|---|---|
+| `blocked_paths` | `{patterns: [".env", ".env.*", "**/*.pem", "**/id_rsa"]}` | Any change (add, modify, delete) to a matching path is rejected on push, web commit, branch merge and PR merge (merges: the paths the merge changes on the target) |
+| `protected_paths` | `{patterns: ["**/migrations/**"], branches: ["main"]}` | Push, web commit and branch merge to a listed branch that touch a matching path are rejected; a PR merge into it needs at least one valid human approval |
+| `branch_review` | `{branches: ["main"], approvals: 1}` (`approvals` 1..5) | Push, web commit and branch merge into a listed branch are rejected; a PR merge needs `approvals` valid approvals |
+| `secret_scan` | `{extraPatterns: []}` (regexes, at most 20, each 1..512 characters) | On push and web commit the added lines of changed text files (valid UTF-8, at most 1 MiB; a line that already existed in the old file is not new) are scanned; any hit rejects. Built-in: AWS access key ids, `-----BEGIN ... PRIVATE KEY-----`, FullRepo tokens `fr_...`, GitHub `gh[pousr]_...`, Slack `xox[baprs]-...`, and `(password\|secret\|api[_-]?key\|token)\s*[:=]\s*['"][^'"]{8,}['"]`. The violation names `path:line` and **never the matched text** |
+| `commit_task_reference` | `{pattern: "[A-Z][A-Z0-9]+-[0-9]+", branches: []}` (empty = all branches) | Every new commit message on push and web commit to a listed branch must match the regex (`commits` lists the offenders) |
+| `ai_changes_human_approval` | `{}` | (a) An AI actor cannot push, web-commit or branch-merge directly into the default branch. (b) A PR whose source branch received a push or web commit from an AI actor (audit actions `push`/`commit.create`, outcome allowed, target = branch) needs one valid human approval to merge |
+| `findings_block_merge` | `{severities: ["high","critical"]}` (any of `info|low|medium|high|critical`, at least one) | Branch merge and PR merge are rejected while findings of those severities with status `open`, `confirmed` or `needs_recheck` exist whose `branch` is the source branch or whose `pullId` is the PR |
+
+**Evaluation.** One evaluator serves `POST /sync/push`, `POST /commits`, `POST /branches/merge` and
+`POST /pull-requests/{id}/merge`; it runs inside the request's transaction before the branch head moves and reports
+**all** failing rules. Failure is 403 `rule_violation`:
+`{error, message, violations:[{rule, message, paths?, commits?, findings?}]}` (`message` is the first violation's
+message plus the count of the others). Violations come in a fixed evaluation order (blocked paths, protected paths, branch review, AI rule, findings), with `secret_scan` and
+`commit_task_reference` last. Merges are checked after the merge result is computed (nothing is stored when a rule
+fails); a merge conflict is reported before rules, and `Already up-to-date` merges are not checked. A PR `dryRun` merge
+returns the same 403. The audit middleware records the block as `outcome: blocked`, `reason: rule_violation` with
+`details: {rules: [kinds]}`; matched text and descriptions are never audited.
+
+**Approvals.** One per user per pull request. An approval is *valid* when it was given by a human actor with push
+permission who is not the PR author, on the **current** head of the source branch; a new push to the source branch (or
+revoking push access) makes older approvals not count (they stay listed with `current:false`). `approvals.required` is
+the highest number any enabled rule needs for this PR (0 when none), `valid` the number of valid approvals.
+
+**Checks.** `checks` holds one entry per enabled rule that applies to a PR merge (`blocked_paths`, `protected_paths`,
+`branch_review`, `ai_changes_human_approval`, `findings_block_merge`), each with `passed`, a `message` (`Passed` when it
+passed) and `details` (`paths`, `findings` of the failure, else `{}`). `mergeable` is true when the PR is `OPEN` and
+every check passed; it does not predict merge conflicts. Path-based checks use the paths the source branch changed since
+the merge base.
 
 ## 5. Response shapes
 

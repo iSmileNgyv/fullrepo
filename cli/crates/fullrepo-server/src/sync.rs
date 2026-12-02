@@ -5,6 +5,7 @@ use crate::{
     error::{ApiError, Input, Result},
     path_rules::{changed_paths, PathPolicy},
     repositories::{authorized, lock, resolve, Access},
+    rules::{self, Event, Scan, Source},
     AppState,
 };
 use axum::{
@@ -550,7 +551,7 @@ async fn push(
         }
     }
     let policy = PathPolicy::load(&mut tx, &repo, &user).await?;
-    let paths = check_push_paths(
+    let changes = check_push_paths(
         &mut tx,
         repo.id,
         &policy,
@@ -559,6 +560,24 @@ async fn push(
         &new_head,
     )
     .await?;
+    let paths = changes.paths.len();
+    let context = rules::Context {
+        event: Event::Push,
+        branch,
+        source: None,
+        paths: changes.paths,
+        commits: batch
+            .iter()
+            .map(|commit| {
+                (
+                    commit.id.clone(),
+                    commit.message.clone().unwrap_or_default(),
+                )
+            })
+            .collect(),
+        scans: changes.scans,
+    };
+    rules::enforce(&state, &mut tx, &repo, &user, &context).await?;
     commits::save(&mut tx, repo.id, branch, &batch).await?;
     commits::set_head(&mut tx, repo.id, branch, Some(&new_head)).await?;
     crate::webhooks::push(
@@ -589,6 +608,11 @@ async fn push(
     ))
 }
 
+struct PushChanges {
+    paths: BTreeSet<String>,
+    scans: Vec<Scan>,
+}
+
 async fn check_push_paths(
     conn: &mut PgConnection,
     repo: i64,
@@ -596,7 +620,7 @@ async fn check_push_paths(
     batch: &[Snapshot],
     expected: Option<&str>,
     new_head: &str,
-) -> Result<usize> {
+) -> Result<PushChanges> {
     let new: HashMap<_, _> = batch
         .iter()
         .map(|commit| (commit.id.as_str(), &commit.files))
@@ -632,6 +656,7 @@ async fn check_push_paths(
     };
     let empty = BTreeMap::new();
     let mut changed = BTreeSet::new();
+    let mut scans = Vec::new();
     for commit in batch {
         let before = commit
             .parent
@@ -639,15 +664,26 @@ async fn check_push_paths(
             .map(files)
             .transpose()?
             .unwrap_or(&empty);
-        changed.extend(changed_paths(before, &commit.files));
+        for path in changed_paths(before, &commit.files) {
+            changed.insert(path);
+            if let Some(Some(hash)) = commit.files.get(path) {
+                scans.push(Scan {
+                    path: path.to_owned(),
+                    old: before.get(path).cloned().flatten(),
+                    new: Source::Stored(hash.clone()),
+                });
+            }
+        }
     }
     // A ref update can introduce changes using already stored commits or a second-parent edge.
     if let Some(old_head) = head_moved {
         changed.extend(changed_paths(files(old_head)?, files(new_head)?));
     }
-    let count = changed.len();
     if policy.restricted() {
-        policy.check(changed)?;
+        policy.check(changed.iter().copied())?;
     }
-    Ok(count)
+    Ok(PushChanges {
+        paths: changed.into_iter().map(str::to_owned).collect(),
+        scans,
+    })
 }
