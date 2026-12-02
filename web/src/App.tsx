@@ -15,7 +15,9 @@ import FindingsPage from './pages/FindingsPage'
 import FindingPage from './pages/FindingPage'
 import ReleasesPage from './pages/ReleasesPage'
 import ConnectAI from './pages/ConnectAI'
-import Placeholder from './pages/Placeholder'
+import PullsPage from './pages/PullsPage'
+import NewPullPage from './pages/NewPullPage'
+import PullPage from './pages/PullPage'
 import SettingsLayout from './pages/settings/SettingsLayout'
 import GeneralSettings from './pages/settings/GeneralSettings'
 import MembersSettings from './pages/settings/MembersSettings'
@@ -65,10 +67,9 @@ export default function App() {
                 <Route path="findings" element={<FindingsPage />} />
                 <Route path="findings/:id" element={<FindingPage />} />
                 <Route path="compare/*" element={<ComparePage />} />
-                <Route
-                  path="pulls/*"
-                  element={<Placeholder title="Pull requests" note="Pull requests arrive in the next stage." />}
-                />
+                <Route path="pulls" element={<PullsPage />} />
+                <Route path="pulls/new" element={<NewPullPage />} />
+                <Route path="pulls/:id" element={<PullPage />} />
                 <Route path="settings" element={<SettingsLayout />}>
                   <Route index element={<GeneralSettings />} />
                   <Route path="members" element={<MembersSettings />} />
