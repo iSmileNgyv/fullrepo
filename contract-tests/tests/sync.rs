@@ -376,7 +376,7 @@ fn commits_fetch_returns_ancestors_first_with_all_fields() {
     assert_eq!(c0["timestamp"], cs[0].json["timestamp"]);
     assert_eq!(c0["branch"], json!("main"));
     assert_eq!(c0["files"], cs[0].json["files"]);
-    assert!(c0["authorUid"].is_null());
+    assert_eq!(c0["authorUid"], json!(repo.owner.uid)); // the pusher authors new commits
     assert_eq!(v["commits"][1]["parent"], json!(cs[0].id));
 }
 
@@ -501,7 +501,7 @@ fn commits_fetch_serves_uuid_ids() {
     let v = fetch(&repo, &[uuid_id], &[], None);
     assert_eq!(ids_of_commits(&v), vec![c1.id.clone(), uuid_id.to_string()]);
     assert_shape(&v, &obj(vec![("commits", arr(commit_shape())), ("truncated", T::Bool)]));
-    assert_eq!(v["commits"][0]["authorUid"], Value::Null);
+    assert_eq!(v["commits"][0]["authorUid"], json!(repo.owner.uid));
 }
 
 // ------------------------------------------------------------------ push

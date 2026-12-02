@@ -9,6 +9,8 @@ fn commit_snapshot_shape(with_entries: bool) -> T {
         ("parent", T::OptStr),
         ("mergeParent", T::OptStr),
         ("authorUid", T::OptStr),
+        ("authorName", T::OptStr),
+        ("authorEmail", T::OptStr),
         ("branch", T::OptStr),
         ("message", T::OptStr),
         ("timestamp", T::OptStr),
