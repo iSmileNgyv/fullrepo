@@ -22,6 +22,7 @@ import SettingsLayout from './pages/settings/SettingsLayout'
 import GeneralSettings from './pages/settings/GeneralSettings'
 import MembersSettings from './pages/settings/MembersSettings'
 import ProtectedPaths from './pages/settings/ProtectedPaths'
+import RulesSettings from './pages/settings/RulesSettings'
 import WebhooksSettings from './pages/settings/WebhooksSettings'
 import TaskTokens from './pages/settings/TaskTokens'
 import ReleasesSettings from './pages/settings/ReleasesSettings'
@@ -86,6 +87,7 @@ export default function App() {
                   <Route index element={<GeneralSettings />} />
                   <Route path="members" element={<MembersSettings />} />
                   <Route path="protected-paths" element={<ProtectedPaths />} />
+                  <Route path="rules" element={<RulesSettings />} />
                   <Route path="webhooks" element={<WebhooksSettings />} />
                   <Route path="task-tokens" element={<TaskTokens />} />
                   <Route path="releases" element={<ReleasesSettings />} />
