@@ -97,6 +97,7 @@ fn safe_return_to(value: Option<String>) -> String {
 
 #[derive(Deserialize)]
 struct LoginQuery {
+    #[serde(alias = "return")]
     return_to: Option<String>,
 }
 

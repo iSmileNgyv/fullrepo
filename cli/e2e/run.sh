@@ -21,6 +21,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/fullrepo-e2e.XXXXXX")"
 SERVER_PID=""
+IDP_PID=""
 PASSED=()
 FAILED=0
 
@@ -45,6 +46,7 @@ cleanup() {
   if [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
     kill "$SERVER_PID"; wait "$SERVER_PID" 2>/dev/null
   fi
+  if [ -n "$IDP_PID" ]; then kill "$IDP_PID" 2>/dev/null; fi
   if [ -n "$PG_SCHEMA" ]; then
     drop_test_schema >/dev/null 2>&1 || echo "Could not clean up test schema $PG_SCHEMA" >&2
   fi
@@ -96,13 +98,24 @@ schema="fullrepo_e2e_$(uuidgen | tr '[:upper:]-' '[:lower:]_')"
 PG_SCHEMA="$schema"
 SERVER_DB="$E2E_DATABASE_URL?options=-csearch_path%3D$PG_SCHEMA"
 
+log "fake identity provider"
+IDP_PORT="$(free_port)"
+python3 "$(dirname "${BASH_SOURCE[0]}")/fake_idp.py" "$IDP_PORT" e2e@example.com &
+IDP_PID=$!
+for i in $(seq 1 50); do
+  [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$IDP_PORT/realms/iso/protocol/openid-connect/certs" || true)" = 200 ] && break
+  sleep 0.1
+done
+
 log "server"
 PORT="$(free_port)"
 URL="http://localhost:$PORT"
 FULLREPO_PORT="$PORT" \
 FULLREPO_DATABASE_URL="$SERVER_DB" \
 FULLREPO_BLOB_PATH="$WORK/blobs" \
-FULLREPO_JWT_SECRET="$(printf '%s' 'FullRepo end-to-end test signing key' | base64 | tr -d '\n')" \
+FULLREPO_AUTH_ISSUER="http://127.0.0.1:$IDP_PORT/realms/iso" \
+FULLREPO_PUBLIC_BASE_URL="$URL" \
+FULLREPO_AUTH_COOKIE_SECURE=false \
     "$CLI_DIR/target/release/fullrepo-server" >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
 for i in $(seq 1 120); do
@@ -121,9 +134,8 @@ EMAIL="e2e@example.com"
 jpost() { # url bearer json
   curl -sf -X POST "$1" -H "Authorization: Bearer $2" -H 'Content-Type: application/json' -d "$3"
 }
-JWT="$(curl -sf -X POST "$URL/api/auth/register" -H 'Content-Type: application/json' \
-  -d "{\"email\":\"$EMAIL\",\"password\":\"secret-pass\",\"displayName\":\"E2E\"}" | jq -r .accessToken)"
-[ -n "$JWT" ] && [ "$JWT" != null ] || die "register failed"
+JWT="$(curl -sf "http://127.0.0.1:$IDP_PORT/mint" | jq -r .access_token)"
+[ -n "$JWT" ] && [ "$JWT" != null ] || die "could not obtain an SSO access token"
 for r in e2e e2erel; do
   jpost "$URL/api/repositories" "$JWT" \
     "{\"name\":\"$r\",\"privateRepo\":true,\"defaultBranch\":\"main\"}" >/dev/null \
@@ -154,15 +166,15 @@ nobjects() { find "$1/.fullrepo/objects" -type f ! -name '.tmp-*' | wc -l | tr -
 
 # ------------------------------------------------------------------------------------------
 log "login"
-echo "wrong-token" >"$WORK/bad"
-expect_fail 1 "$WORK" login --server "$URL" --email "$EMAIL" <"$WORK/bad"
-grep -q "401" "$WORK/err" || die "bad token not reported as 401: $(cat "$WORK/err")"
-echo "$TOKEN" | "$BIN" login --server "$URL/" --email "$EMAIL" >"$WORK/out"
+expect_fail 1 "$WORK" login "http://127.0.0.1:1"
+grep -qi "network error" "$WORK/err" || die "unreachable server not reported: $(cat "$WORK/err")"
+"$BIN" login "$URL/" --no-browser >"$WORK/out" 2>"$WORK/err" || { cat "$WORK/err" >&2; die "device login failed"; }
+grep -q "E2E-CODE" "$WORK/err" || die "device user code not shown"
 grep -q "Login successful" "$WORK/out" || die "login output"
 CRED="$HOME/.fullrepo/credentials.json"
 [ "$(stat -f '%Lp' "$CRED" 2>/dev/null || stat -c '%a' "$CRED")" = "600" ] || die "credentials file not 0600"
-grep -q "$TOKEN" "$CRED" || die "token should be in the file when the keychain is disabled"
-ok "login (bad token rejected with 401, credential stored 0600, keychain untouched)"
+grep -q '"fr_' "$CRED" || grep -q 'fr_' "$CRED" || die "token should be in the file when the keychain is disabled"
+ok "login (device flow, credential stored 0600, keychain untouched)"
 
 # ------------------------------------------------------------------------------------------
 log "clone empty repository"
