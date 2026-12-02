@@ -11,6 +11,8 @@ import CommitsPage from './pages/CommitsPage'
 import CommitPage from './pages/CommitPage'
 import ComparePage from './pages/ComparePage'
 import ActivityPage from './pages/ActivityPage'
+import FindingsPage from './pages/FindingsPage'
+import FindingPage from './pages/FindingPage'
 import ReleasesPage from './pages/ReleasesPage'
 import ConnectAI from './pages/ConnectAI'
 import Placeholder from './pages/Placeholder'
@@ -60,6 +62,8 @@ export default function App() {
                 <Route path="tags" element={<TagsPage />} />
                 <Route path="releases" element={<ReleasesPage />} />
                 <Route path="activity" element={<ActivityPage />} />
+                <Route path="findings" element={<FindingsPage />} />
+                <Route path="findings/:id" element={<FindingPage />} />
                 <Route path="compare/*" element={<ComparePage />} />
                 <Route
                   path="pulls/*"

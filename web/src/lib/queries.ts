@@ -1,5 +1,14 @@
-import { useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { api } from './api'
+import type { FindingsQuery } from './api'
+
+export const useFindings = (repo: string, filters: Omit<FindingsQuery, 'before'>) =>
+  useInfiniteQuery({
+    queryKey: ['findings', repo, 'list', filters],
+    initialPageParam: undefined as number | undefined,
+    queryFn: ({ pageParam }) => api.findings(repo, { ...filters, before: pageParam }),
+    getNextPageParam: (last) => last.nextBefore ?? undefined,
+  })
 
 export const useRefs = (repo: string) =>
   useQuery({ queryKey: ['refs', repo], queryFn: () => api.refs(repo) })

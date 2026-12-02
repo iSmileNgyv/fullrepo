@@ -30,6 +30,11 @@ export function enc(path: string): string {
 
 export const repoPath = (repo: string) => `/${encodeURIComponent(repo)}`
 
+export function findingsUrl(repo: string, id?: number): string {
+  const base = `${repoPath(repo)}/findings`
+  return id === undefined ? base : `${base}/${id}`
+}
+
 export function treeUrl(repo: string, ref: string, path = ''): string {
   return `${repoPath(repo)}/tree/${enc(ref)}${path ? '/' + enc(path) : ''}`
 }

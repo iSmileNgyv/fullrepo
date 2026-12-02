@@ -2,6 +2,7 @@ import { Link, Outlet, useLocation, useOutletContext, useParams } from 'react-ro
 import {
   Activity,
   Code2,
+  ClipboardList,
   GitBranch,
   GitCommitHorizontal,
   GitPullRequest,
@@ -12,7 +13,7 @@ import {
 } from 'lucide-react'
 import type { EffectivePermission, Refs, RepositoryInfo } from '../lib/api'
 import { usePermissions, useRefs, useRepo } from '../lib/queries'
-import { commitsUrl, repoPath } from '../lib/refs'
+import { commitsUrl, findingsUrl, repoPath } from '../lib/refs'
 import { Badge, ErrorBox, Spinner } from './ui'
 
 export interface RepoCtx {
@@ -42,6 +43,9 @@ export function RepoLayout() {
   const tabs = [
     { to: base, label: 'Code', icon: Code2, on: ['', 'tree', 'blob', 'blame'].includes(section) },
     { to: `${base}/pulls`, label: 'Pull requests', icon: GitPullRequest, on: section === 'pulls' },
+    ...(perms.data?.permissions.canRead
+      ? [{ to: findingsUrl(repo), label: 'Findings', icon: ClipboardList, on: section === 'findings' }]
+      : []),
     {
       to: commitsUrl(repo, info.data.defaultBranch),
       label: 'Commits',
