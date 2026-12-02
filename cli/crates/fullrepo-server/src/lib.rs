@@ -1,3 +1,4 @@
+mod access;
 mod api_date;
 mod auth;
 mod authoring;
@@ -11,6 +12,7 @@ mod files;
 pub mod gc;
 mod integrations;
 mod merge;
+mod oidc;
 mod pulls;
 mod releases;
 mod repositories;
@@ -19,10 +21,10 @@ mod storage;
 mod sync;
 mod tags;
 mod web;
+mod web_auth;
 
 use anyhow::{ensure, Result};
 use axum::{extract::DefaultBodyLimit, middleware, Router};
-use base64::{engine::general_purpose::STANDARD, Engine};
 use config::Config;
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use std::sync::Arc;
@@ -33,8 +35,8 @@ pub const MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
 pub struct AppState {
     pub pool: PgPool,
     pub config: Arc<Config>,
-    jwt_key: Arc<[u8]>,
     master_key: Arc<integrations::MasterKey>,
+    oidc: Arc<oidc::Oidc>,
     security: Arc<security::Security>,
     uploads: Arc<storage::Uploads>,
 }
@@ -50,11 +52,17 @@ impl AppState {
     }
 
     pub fn new(pool: PgPool, config: Config) -> Result<Self> {
-        let jwt_key = STANDARD.decode(&config.fullrepo.security.jwt.secret)?;
+        let auth = &config.fullrepo.auth;
         ensure!(
-            jwt_key.len() >= 32,
-            "JWT secret must decode to at least 32 bytes"
+            auth.issuer.starts_with("http://") || auth.issuer.starts_with("https://"),
+            "fullrepo.auth.issuer must be an http(s) URL"
         );
+        ensure!(
+            !auth.audience.is_empty(),
+            "fullrepo.auth.audience is required"
+        );
+        url::Url::parse(&auth.public_base_url)
+            .map_err(|error| anyhow::anyhow!("invalid fullrepo.auth.public-base-url: {error}"))?;
         let gc = &config.fullrepo.gc;
         config::duration(&gc.grace_period)?;
         ensure!(
@@ -64,10 +72,11 @@ impl AppState {
         let master_key = Arc::new(integrations::MasterKey::new(
             &config.fullrepo.security.master_key,
         )?);
+        let oidc = Arc::new(oidc::Oidc::new(config.fullrepo.auth.clone()));
         Ok(Self {
             pool,
             config: Arc::new(config),
-            jwt_key: jwt_key.into(),
+            oidc,
             master_key,
             security: Arc::default(),
             uploads: Arc::default(),
@@ -78,6 +87,7 @@ impl AppState {
         let cors = security::cors(&self.config.fullrepo.cors)?;
         Ok(Router::new()
             .merge(auth::routes())
+            .merge(access::routes())
             .merge(authoring::routes())
             .merge(branches::routes())
             .merge(files::routes())
@@ -94,6 +104,13 @@ impl AppState {
                 self.clone(),
                 security::authenticate,
             ))
+            .merge(auth::public_routes())
+            .merge(
+                web_auth::routes().route_layer(middleware::from_fn_with_state(
+                    self.clone(),
+                    security::throttle,
+                )),
+            )
             .route("/healthz", axum::routing::get(|| async { "ok" }))
             .fallback(web::fallback)
             .method_not_allowed_fallback(|| async {

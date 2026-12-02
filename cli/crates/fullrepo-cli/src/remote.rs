@@ -11,7 +11,8 @@ use clap::Args;
 use fullrepo_core::merge;
 use fullrepo_core::ops::{self, ResetMode};
 use fullrepo_core::{RepoLock, Repository};
-use fullrepo_remote::credentials::{login, normalize_server_url, Secret, TokenStorage, ENV_TOKEN};
+use fullrepo_remote::credentials::{normalize_server_url, TokenStorage};
+use fullrepo_remote::device_login::{device_login, logout, DeviceCode};
 use fullrepo_remote::flows::{
     clone_repository, fetch, fetch_release_snapshot, push, CloneOutcome, FetchReport, Progress,
 };
@@ -24,12 +25,17 @@ use crate::{cwd, open_repo, print_merge_outcome, print_switch, short};
 
 #[derive(Debug, Args)]
 pub struct LoginArgs {
-    /// Server base URL (e.g. http://localhost:8081)
+    /// Server base URL (e.g. https://fullrepo.example.org); default: the remote of this repository
+    pub server: Option<String>,
+    /// Do not try to open the verification page in a browser
     #[arg(long)]
-    pub server: String,
-    /// Account email (HTTP Basic user name)
-    #[arg(long)]
-    pub email: String,
+    pub no_browser: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct LogoutArgs {
+    /// Server base URL; default: the remote of this repository
+    pub server: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -124,11 +130,9 @@ fn load_remote(repo: &Repository) -> anyhow::Result<RemoteConfig> {
 /// Credentials for `server` → authenticated client.
 fn client(server: &str, repo_key: &str) -> anyhow::Result<RemoteClient> {
     let store = CredentialStore::system()?;
-    let cred = store.lookup(server)?.with_context(|| {
-        format!(
-            "no credentials found for {server}; run 'fullrepo login --server {server} --email <email>'"
-        )
-    })?;
+    let cred = store
+        .lookup(server)?
+        .with_context(|| format!("no credentials found for {server}; run 'fr login {server}'"))?;
     let auth = BasicAuth::from_credential(&cred)?;
     Ok(RemoteClient::new(
         server,
@@ -178,27 +182,30 @@ fn print_fetch(out: &mut impl Write, r: &FetchReport) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn read_token(email: &str) -> anyhow::Result<Secret> {
-    if let Ok(t) = std::env::var(ENV_TOKEN) {
-        if !t.trim().is_empty() {
-            return Ok(Secret::new(t.trim().to_string()));
-        }
+/// Server named on the command line, or the base URL of this repository's remote.
+fn login_server(arg: &Option<String>) -> anyhow::Result<String> {
+    if let Some(server) = arg {
+        return Ok(normalize_server_url(server)?);
     }
-    let t = if std::io::stdin().is_terminal() {
-        rpassword::prompt_password(format!("Token for {email}: "))
-            .context("cannot read token from terminal")?
+    let repo =
+        open_repo().map_err(|_| anyhow::anyhow!("no server given; run 'fr login <server-url>'"))?;
+    Ok(normalize_server_url(&load_remote(&repo)?.base_url)?)
+}
+
+fn open_browser(url: &str) {
+    let (program, args): (&str, Vec<&str>) = if cfg!(target_os = "macos") {
+        ("open", vec![url])
+    } else if cfg!(target_os = "windows") {
+        ("cmd", vec!["/c", "start", "", url])
     } else {
-        let mut line = String::new();
-        std::io::stdin()
-            .read_line(&mut line)
-            .context("cannot read token from stdin")?;
-        line
+        ("xdg-open", vec![url])
     };
-    let t = t.trim().to_string();
-    if t.is_empty() {
-        bail!("no token given");
-    }
-    Ok(Secret::new(t))
+    let _ = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 // ---------------------------------------------------------------------------------------
@@ -206,10 +213,33 @@ fn read_token(email: &str) -> anyhow::Result<Secret> {
 // ---------------------------------------------------------------------------------------
 
 pub fn login_cmd(out: &mut impl Write, a: &LoginArgs) -> anyhow::Result<i32> {
-    let server = normalize_server_url(&a.server)?;
-    let token = read_token(&a.email)?;
+    let server = login_server(&a.server)?;
     let store = CredentialStore::system()?;
-    let o = login(&store, &server, &a.email, &token, &ClientConfig::default())?;
+    let host = std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .unwrap_or_else(|_| "cli".into());
+    let name = format!("fr-cli@{host}");
+    let no_browser = a.no_browser;
+    let mut prompt = |code: &DeviceCode| {
+        let url = code
+            .verification_uri_complete
+            .as_deref()
+            .unwrap_or(&code.verification_uri);
+        eprintln!("To sign in, open:\n  {url}");
+        eprintln!("and confirm the code: {}", code.user_code);
+        eprintln!("Waiting for approval...");
+        if !no_browser {
+            open_browser(url);
+        }
+    };
+    let o = device_login(
+        &store,
+        &server,
+        &name,
+        &ClientConfig::default(),
+        &mut prompt,
+        &std::thread::sleep,
+    )?;
     if let Some(w) = &o.save.warning {
         eprintln!("{w}");
     }
@@ -220,7 +250,24 @@ pub fn login_cmd(out: &mut impl Write, a: &LoginArgs) -> anyhow::Result<i32> {
         TokenStorage::Keyring => "OS keychain".to_string(),
         TokenStorage::File => store.paths().store_file.display().to_string(),
     };
-    writeln!(out, "  Token  : stored in {loc}")?;
+    writeln!(out, "  Token  : access token '{name}' stored in {loc}")?;
+    Ok(0)
+}
+
+pub fn logout_cmd(out: &mut impl Write, a: &LogoutArgs) -> anyhow::Result<i32> {
+    let server = login_server(&a.server)?;
+    let store = CredentialStore::system()?;
+    let o = logout(&store, &server, &ClientConfig::default())?;
+    if !o.removed {
+        writeln!(out, "Not logged in to {server}.")?;
+        return Ok(0);
+    }
+    writeln!(out, "Logged out of {server}.")?;
+    if !o.revoked {
+        eprintln!(
+            "warning: the access token could not be revoked on the server; revoke it in the web UI"
+        );
+    }
     Ok(0)
 }
 

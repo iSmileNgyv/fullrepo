@@ -5,6 +5,7 @@ pub mod client;
 pub mod commit;
 pub mod core_repo;
 pub mod credentials;
+pub mod device_login;
 pub mod error;
 pub mod flows;
 pub mod id;

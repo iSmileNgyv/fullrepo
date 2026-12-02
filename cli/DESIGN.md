@@ -10,7 +10,7 @@ Goals, in order:
    every downloaded/uploaded object hash-verified, every error surfaced with exit code ≠ 0.
 2. **Fast.** Native binary (no JVM), stat-cached status, parallel hashing/IO, only missing
    objects travel over the network, binary + zstd transfer.
-3. **Simple.** Sync (push/fetch/clone) uses the sync protocol (§6); login, handshake, tags and
+3. **Simple.** Sync (push/fetch/clone) uses the sync protocol (§6); login (device flow), handshake, tags and
    releases use the regular API routes under `/api/`.
 
 ---
@@ -378,11 +378,20 @@ connection errors / 5xx. `upload` is idempotent too (content-addressed). `push` 
 retried automatically.
 
 ### 6.4 Credentials & login
-`login --server <url> --email <email>` checks the token with `GET /api/auth/self`. Token storage: OS keychain via the `keyring` crate, service
+Identity is Keycloak SSO (realm `iso`); the server only trusts its tokens (`contract-tests/API.md` section 2).
+`fr login [server]` runs the OAuth 2.0 Device Authorization Grant (RFC 8628) against the public client `fullrepo-cli`:
+`GET /api/auth/config` (unauthenticated) gives the issuer and endpoints; the CLI prints the verification URL and user
+code (and opens the browser unless `--no-browser`), polls the token endpoint (`authorization_pending`, `slow_down`,
+`access_denied`, `expired_token` handled), then uses the short-lived Keycloak access token once: `GET /api/auth/self`
+for the email and `POST /api/auth/tokens` to mint a personal access token (`fr-cli@<host>`). The PAT is validated with
+`GET /api/auth/self` (Basic) and stored; every other command keeps using it over HTTP Basic, so nothing in the CLI
+deals with token renewal. `fr logout [server]` revokes the stored PAT (`DELETE /api/auth/tokens/{id}`, authenticated
+by the PAT itself) and deletes the local credential even if the server is unreachable (warning printed). Without a
+server argument both commands use the base URL of the repository's remote. Token storage: OS keychain via the `keyring` crate, service
 `fullrepo`, account `<normalized server url>|<email>`; non-secret metadata (server, email,
 userUid) in `~/.fullrepo/credentials.json` (0600). If the keychain is unavailable, fall back
 to storing the token in that file (0600) and print a warning once. `FULLREPO_TOKEN` +
-`FULLREPO_EMAIL` env vars override (CI use). Tokens never printed or logged.
+`FULLREPO_EMAIL` env vars override (CI use: create a PAT in the web UI or via `fr login` once). Tokens never printed or logged.
 
 ---
 
@@ -511,8 +520,7 @@ Choices made by `fullrepo-remote` where §6 left room; the server must be compat
 - **CLI**: `clone <url> <repoKey> [dir]` defaults `dir` to `<repoKey>` (git-like). `pull --branch <b>` merges
   `origin/<b>` when `<b>` is checked out; for another branch it only fast-forwards the ref
   (refuses if diverged). `clone/pull --release` and `revert --release` check out the
-  snapshot detached. `login` reads the token from `FULLREPO_TOKEN`, else the TTY without
-  echo, else one line of stdin. `FULLREPO_NO_KEYRING=1` disables the OS keychain (token in
+  snapshot detached. `login` is the device flow (§6.4). `FULLREPO_NO_KEYRING=1` disables the OS keychain (token in
   `~/.fullrepo/credentials.json`, 0600) — used by the e2e tests.
 - Server behaviour seen in the e2e run: an unknown release version used to answer **500**
   (`RUNTIME_ERROR`), which the client retried like any 5xx; fixed on the server to **404**

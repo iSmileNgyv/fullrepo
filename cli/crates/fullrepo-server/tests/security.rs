@@ -31,12 +31,6 @@ async fn malformed_json_is_400() {
     run(|http| {
         let repo = http.new_repo();
         let r = http
-            .req("POST", "/api/auth/register")
-            .fresh_ip()
-            .raw(b"{nope".to_vec(), "application/json")
-            .send();
-        expect_error(r, 400, "invalid_request");
-        let r = http
             .req("POST", &repo.api("/branches"))
             .auth(&repo.auth())
             .raw(b"{nope".to_vec(), "application/json")
@@ -47,14 +41,6 @@ async fn malformed_json_is_400() {
             .auth(&repo.auth())
             .send();
         expect_error(r, 400, "invalid_request");
-        for body in [json!({}), json!({"refreshToken":null})] {
-            let response = http
-                .req("POST", "/api/auth/refresh")
-                .fresh_ip()
-                .json(&body)
-                .send();
-            expect_error(response, 400, "invalid_request");
-        }
         let invalid_type = repo.post("/branches", &json!({"branchName": false})).send();
         expect_error(invalid_type, 400, "invalid_request");
     })
@@ -114,22 +100,21 @@ repo_paths! {
 }
 
 #[tokio::test]
-async fn exhausted_auth_rate_limits_are_429() {
+async fn exhausted_login_rate_limit_is_429() {
     run(|http| {
-        for (path, limit, expected) in [("/api/auth/login",5,401),("/api/auth/register",3,200),("/api/auth/refresh",10,401)] {
-            let ip = fake_ip();
-            let request = |i| {
-                let input = match path {
-                    "/api/auth/login" => json!({"email":"nobody@example.test","password":"wrong-password"}),
-                    "/api/auth/register" => json!({"email":format!("limited-{i}@example.test"),"password":"limited-password"}),
-                    _ => json!({"refreshToken":format!("missing-{i}")}),
-                };
-                http.req("POST",path).header("X-Forwarded-For",&ip).json(&input).send()
-            };
-            for i in 0..limit {
-                request(i).expect(expected);
-            }
-            expect_error(request(limit),429,"rate_limit_exceeded");
+        let limit = 30;
+        let ip = fake_ip();
+        let request = || {
+            http.req("GET", "/auth/login")
+                .header("X-Forwarded-For", &ip)
+                .send()
+        };
+        for _ in 0..limit {
+            request().expect(302);
         }
-    }).await;
+        expect_error(request(), 429, "rate_limit_exceeded");
+        // another address has its own budget
+        http.req("GET", "/auth/login").fresh_ip().send().expect(302);
+    })
+    .await;
 }

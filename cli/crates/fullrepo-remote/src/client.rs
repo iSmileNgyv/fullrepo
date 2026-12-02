@@ -57,7 +57,7 @@ impl Default for ClientConfig {
 /// HTTP Basic credentials (`email:token` or `userUid:token`).
 #[derive(Clone)]
 pub struct BasicAuth {
-    header: String,
+    pub(crate) header: String,
 }
 
 impl std::fmt::Debug for BasicAuth {

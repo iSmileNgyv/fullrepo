@@ -13,10 +13,17 @@ fn exit_codes() {
     t.ok(&["init"]);
     t.fails(&["init"], 1);
     // network commands: missing arguments are usage errors, missing remote config fails
-    for c in ["login", "clone", "revert", "remote-config"] {
+    for c in ["clone", "revert", "remote-config"] {
         t.fails(&[c], 2);
     }
-    for c in ["fetch", "pull", "push", "remote-handshake"] {
+    for c in [
+        "fetch",
+        "pull",
+        "push",
+        "remote-handshake",
+        "login",
+        "logout",
+    ] {
         let o = t.fails(&[c], 1);
         assert!(
             o.stderr.contains("no remote configured"),

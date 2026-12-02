@@ -184,10 +184,9 @@ impl Req {
 #[derive(Clone)]
 pub struct User {
     pub email: String,
-    pub password: String,
     pub uid: String,
+    /// Keycloak-style access token (RS256, audience `fullrepo-api`).
     pub access: String,
-    pub refresh: String,
 }
 
 impl User {
@@ -196,29 +195,42 @@ impl User {
     }
 }
 
-pub fn register_with(email: &str, password: &str, display: Option<&str>) -> Resp {
-    let mut body = json!({"email": email, "password": password});
-    if let Some(d) = display {
-        body["displayName"] = json!(d);
-    }
-    req("POST", "/api/auth/register").fresh_ip().json(&body).send()
+/// Issuer the server under test trusts (run.sh serves its JWKS from a local static file server).
+pub fn issuer() -> String {
+    std::env::var("FULLREPO_TEST_ISSUER").expect("FULLREPO_TEST_ISSUER must be set (use run.sh)")
+}
+
+pub const AUDIENCE: &str = "fullrepo-api";
+
+/// Signs a token with the shared test key (`fixtures/test-rsa.pem`, published by run.sh as the
+/// fake realm's JWKS). `tweak` may change or remove any claim.
+pub fn mint_with(sub: &str, email: &str, tweak: impl FnOnce(&mut Value)) -> String {
+    let now = now_secs();
+    let mut claims = json!({
+        "iss": issuer(), "sub": sub, "aud": [AUDIENCE], "typ": "Bearer",
+        "iat": now, "exp": now + 3600, "email": email, "email_verified": true, "name": "Contract User",
+    });
+    tweak(&mut claims);
+    let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
+    header.kid = Some("test-key-1".into());
+    let key = jsonwebtoken::EncodingKey::from_rsa_pem(include_str!("../../fixtures/test-rsa.pem").as_bytes()).unwrap();
+    jsonwebtoken::encode(&header, &claims, &key).unwrap()
+}
+
+pub fn mint(sub: &str, email: &str) -> String {
+    mint_with(sub, email, |_| {})
+}
+
+/// Signs in as `sub`/`email` (the first request provisions the user) and returns the user.
+pub fn user_from(sub: &str, email: &str) -> User {
+    let access = mint(sub, email);
+    req("GET", "/api/auth/self").bearer(&access).send().expect(200);
+    User { email: email.to_string(), uid: sub.to_string(), access }
 }
 
 pub fn new_user() -> User {
-    let email = format!("u-{}@contract.test", uniq());
-    let password = "Secret-pass-1".to_string();
-    let v = register_with(&email, &password, Some("Contract User")).ok();
-    User {
-        email,
-        password,
-        uid: v["userUid"].as_str().unwrap().to_string(),
-        access: v["accessToken"].as_str().unwrap().to_string(),
-        refresh: v["refreshToken"].as_str().unwrap().to_string(),
-    }
-}
-
-pub fn login(email: &str, password: &str) -> Resp {
-    req("POST", "/api/auth/login").fresh_ip().json(&json!({"email": email, "password": password})).send()
+    let id = uniq();
+    user_from(&format!("sub-{id}"), &format!("u-{id}@contract.test"))
 }
 
 /// A PAT: the full raw token plus its database id.

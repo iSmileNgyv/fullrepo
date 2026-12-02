@@ -42,16 +42,12 @@ impl Client {
     pub async fn setup(server: &Server, key: &str) -> Self {
         let base = server.base();
         let key = key.to_owned();
+        let issuer = server.idp.issuer.clone();
         tokio::task::spawn_blocking(move || {
-            let (status, account) = request(
-                base.clone(),
-                "POST",
-                "/api/auth/register",
-                None,
-                Some(json!({"email":format!("{key}@example.org"),"password":"test-password"})),
+            let auth = format!(
+                "Bearer {}",
+                super::idp::bearer(&issuer, &format!("{key}@example.org"))
             );
-            assert_eq!(status, 200, "{account}");
-            let auth = format!("Bearer {}", account["accessToken"].as_str().unwrap());
             let (status, repo) = request(
                 base.clone(),
                 "POST",

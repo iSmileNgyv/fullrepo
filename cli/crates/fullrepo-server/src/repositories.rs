@@ -76,7 +76,7 @@ pub async fn repository(pool: &PgPool, key: &str) -> Result<Repository> {
         .ok_or_else(|| ApiError::repository(key))
 }
 
-const PERMISSIONS: [(&str, &str); 10] = [
+pub(crate) const PERMISSIONS: [(&str, &str); 10] = [
     ("can_read", "canRead"),
     ("can_pull", "canPull"),
     ("can_push", "canPush"),
@@ -115,7 +115,7 @@ const ACCESS_MESSAGES: [&str; 10] = [
 ];
 
 #[derive(Clone, Copy)]
-struct Permissions([bool; 10]);
+pub(crate) struct Permissions(pub(crate) [bool; 10]);
 
 impl Permissions {
     const FULL: Self = Self([true; 10]);
@@ -146,7 +146,7 @@ impl Permissions {
     }
 }
 
-async fn resolve(
+pub(crate) async fn resolve(
     pool: &PgPool,
     user: &User,
     repo: &Repository,
@@ -172,6 +172,9 @@ async fn resolve(
     }
     if repo.owner_id == user.user_id {
         return Ok((Permissions::FULL, "OWNER"));
+    }
+    if user.is_admin {
+        return Ok((Permissions::FULL, "PLATFORM_ADMIN"));
     }
     let row = sqlx::query(
         "SELECT * FROM fullrepo_repo_permissions WHERE repository_id=$1 AND user_id=$2",
@@ -291,9 +294,9 @@ async fn list(
     Extension(user): Extension<User>,
 ) -> Result<Json<Vec<Repository>>> {
     Ok(Json(sqlx::query_as(&format!("{SELECT}
-        WHERE r.owner_id = $1 OR EXISTS (SELECT 1 FROM fullrepo_repo_permissions p WHERE p.repository_id=r.id AND p.user_id=$1)
+        WHERE r.owner_id = $1 OR $2 OR EXISTS (SELECT 1 FROM fullrepo_repo_permissions p WHERE p.repository_id=r.id AND p.user_id=$1)
         ORDER BY (r.owner_id=$1) DESC,r.id"))
-        .bind(user.user_id).fetch_all(&state.pool).await?))
+        .bind(user.user_id).bind(user.is_admin).fetch_all(&state.pool).await?))
 }
 
 async fn info(
@@ -426,6 +429,7 @@ async fn remove(
     delete_releases(&mut tx, repo.id).await?;
     for table in [
         "pull_requests",
+        "pending_invites",
         "token_permissions",
         "repo_permissions",
         "repository_settings",
@@ -555,22 +559,41 @@ struct Subject {
     user_uid: Option<String>,
 }
 
-async fn subject(pool: &PgPool, target: Subject) -> Result<(i64, String, String)> {
+enum Resolved {
+    Member(i64, String, String),
+    /// Email of someone who cannot be granted access yet (never logged in, or email unverified).
+    Invite(String),
+}
+
+async fn subject(pool: &PgPool, target: Subject) -> Result<Resolved> {
     let (column, value) =
         if let Some(email) = target.user_email.filter(|value| !value.trim().is_empty()) {
-            ("email", email.to_lowercase())
+            ("email", email.trim().to_lowercase())
         } else if let Some(uid) = target.user_uid.filter(|value| !value.trim().is_empty()) {
             ("user_uid", uid)
         } else {
             return Err(ApiError::bad("userEmail or userUid is required"));
         };
-    sqlx::query_as(&format!(
-        "SELECT id,user_uid,email FROM fullrepo_users WHERE {column}=$1"
+    let found: Option<(i64, String, String, bool)> = sqlx::query_as(&format!(
+        "SELECT id,user_uid,email,email_verified FROM fullrepo_users WHERE {column}=$1"
     ))
-    .bind(value)
+    .bind(&value)
     .fetch_optional(pool)
-    .await?
-    .ok_or_else(|| ApiError::bad("User not found"))
+    .await?;
+    match found {
+        // An unverified email proves nothing about who owns it, so access is never granted to it
+        // directly: it becomes a pending invite that binds once the email is verified.
+        Some((id, uid, email, verified)) if verified || column == "user_uid" => {
+            Ok(Resolved::Member(id, uid, email))
+        }
+        _ if column == "email" => {
+            if value.encode_utf16().count() > 255 || !value.contains('@') {
+                return Err(ApiError::validation("userEmail", "Email must be valid"));
+            }
+            Ok(Resolved::Invite(value))
+        }
+        _ => Err(ApiError::bad("User not found")),
+    }
 }
 
 async fn list_permissions(
@@ -590,6 +613,19 @@ async fn list_permissions(
     for row in rows {
         values.push(Permissions::read(&row)?.add_to(json!({"repoKey":key,"userUid":row.try_get::<String,_>("user_uid")?,
             "userEmail":row.try_get::<String,_>("email")?,"owner":repo.owner_id==row.try_get::<i64,_>("id")?})));
+    }
+    let pending = sqlx::query(&format!(
+        "SELECT email,{} FROM fullrepo_pending_invites WHERE repository_id=$1 ORDER BY id",
+        PERMISSIONS.map(|(col, _)| col).join(",")
+    ))
+    .bind(repo.id)
+    .fetch_all(&state.pool)
+    .await?;
+    for row in pending {
+        values.push(
+            Permissions::read(&row)?.add_to(json!({"repoKey":key,"userUid":null,
+            "userEmail":row.try_get::<String,_>("email")?,"owner":false,"pending":true})),
+        );
     }
     Ok(Json(values))
 }
@@ -631,11 +667,37 @@ async fn set_permission(
     let permissions = Permissions::parse(&input)?;
     let target = serde_json::from_value(input)
         .map_err(|error| ApiError::bad(format!("Invalid permission subject: {error}")))?;
-    let (id, uid, email) = subject(&state.pool, target).await?;
-    save_permission(&state.pool, repo.id, id, permissions, false).await?;
-    Ok(Json(permissions.add_to(
-        json!({"repoKey":key,"userUid":uid,"userEmail":email,"owner":repo.owner_id==id}),
-    )))
+    match subject(&state.pool, target).await? {
+        Resolved::Member(id, uid, email) => {
+            save_permission(&state.pool, repo.id, id, permissions, false).await?;
+            Ok(Json(permissions.add_to(
+                json!({"repoKey":key,"userUid":uid,"userEmail":email,"owner":repo.owner_id==id}),
+            )))
+        }
+        Resolved::Invite(email) => {
+            let columns = PERMISSIONS.map(|(column, _)| column).join(",");
+            let assignments = PERMISSIONS
+                .map(|(column, _)| format!("{column}=excluded.{column}"))
+                .join(",");
+            let statement = format!(
+                "INSERT INTO fullrepo_pending_invites (repository_id,email,invited_by,created_at,{columns})
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+                 ON CONFLICT (repository_id,email) DO UPDATE SET {assignments}"
+            );
+            let mut query = sqlx::query(&statement)
+                .bind(repo.id)
+                .bind(&email)
+                .bind(user.user_id)
+                .bind(now());
+            for flag in permissions.0 {
+                query = query.bind(flag);
+            }
+            query.execute(&state.pool).await?;
+            Ok(Json(permissions.add_to(
+                json!({"repoKey":key,"userUid":null,"userEmail":email,"owner":false,"pending":true}),
+            )))
+        }
+    }
 }
 
 async fn delete_permission(
@@ -645,10 +707,21 @@ async fn delete_permission(
     Params(target): Params<Subject>,
 ) -> Result<StatusCode> {
     let repo = authorized(&state.pool, &user, &key, Access::Manage).await?;
-    let (id, _, _) = subject(&state.pool, target).await?;
-    sqlx::query("DELETE FROM fullrepo_repo_permissions WHERE repository_id=$1 AND user_id=$2")
+    let (member, email) = match subject(&state.pool, target).await {
+        Ok(Resolved::Member(id, _, email)) => (Some(id), email),
+        Ok(Resolved::Invite(email)) => (None, email),
+        Err(error) => return Err(error),
+    };
+    if let Some(id) = member {
+        sqlx::query("DELETE FROM fullrepo_repo_permissions WHERE repository_id=$1 AND user_id=$2")
+            .bind(repo.id)
+            .bind(id)
+            .execute(&state.pool)
+            .await?;
+    }
+    sqlx::query("DELETE FROM fullrepo_pending_invites WHERE repository_id=$1 AND email=$2")
         .bind(repo.id)
-        .bind(id)
+        .bind(email)
         .execute(&state.pool)
         .await?;
     Ok(StatusCode::NO_CONTENT)

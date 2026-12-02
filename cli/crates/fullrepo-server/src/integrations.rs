@@ -55,7 +55,7 @@ impl MasterKey {
         Ok(Self(cipher))
     }
 
-    fn encrypt(&self, value: &str) -> Result<String> {
+    pub(crate) fn encrypt(&self, value: &str) -> Result<String> {
         let mut iv = [0; 12];
         OsRng.try_fill_bytes(&mut iv).map_err(ApiError::internal)?;
         let ciphertext = self
@@ -65,7 +65,7 @@ impl MasterKey {
         Ok(STANDARD.encode([iv.as_slice(), &ciphertext].concat()))
     }
 
-    fn decrypt(&self, value: &str) -> Result<String> {
+    pub(crate) fn decrypt(&self, value: &str) -> Result<String> {
         let raw = STANDARD.decode(value).map_err(ApiError::internal)?;
         let (iv, cipher) = raw
             .split_at_checked(12)

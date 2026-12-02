@@ -114,6 +114,9 @@ pub struct SelfResponse {
     pub user_uid: Option<String>,
     #[serde(default)]
     pub email: Option<String>,
+    /// Set when the request was authenticated with a personal access token.
+    #[serde(default)]
+    pub token_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

@@ -1,5 +1,5 @@
 # Lokal FullRepo (Rust server + PostgreSQL).
-#   cp .env.example .env   # FULLREPO_JWT_SECRET doldur: openssl rand -base64 48
+#   cp .env.example .env   # FULLREPO_AUTH_WEB_CLIENT_SECRET və FULLREPO_SECURITY_MASTER_KEY doldur
 #   docker compose up -d --build
 # Server: http://127.0.0.1:8081
 name: fullrepo
@@ -40,11 +40,14 @@ services:
       FULLREPO_DB_USERNAME: ${DB_USERNAME:-fullrepo_user}
       FULLREPO_DB_PASSWORD: ${DB_PASSWORD:-fullrepo_password}
       FULLREPO_BLOB_PATH: /app/data/blobs
-      FULLREPO_JWT_SECRET: ${FULLREPO_JWT_SECRET:?FULLREPO_JWT_SECRET must be set}
-      # Login/register/refresh üçün IP başına limitlər (dəqiqədə/saatda).
+      FULLREPO_AUTH_ISSUER: ${FULLREPO_AUTH_ISSUER:-https://auth.iso.com.az/realms/iso}
+      FULLREPO_AUTH_WEB_CLIENT_SECRET: ${FULLREPO_AUTH_WEB_CLIENT_SECRET:?FULLREPO_AUTH_WEB_CLIENT_SECRET must be set}
+      FULLREPO_PUBLIC_BASE_URL: ${FULLREPO_PUBLIC_BASE_URL:-http://localhost:8081}
+      FULLREPO_AUTH_COOKIE_SECURE: ${FULLREPO_AUTH_COOKIE_SECURE:-true}
+      FULLREPO_AUTH_BOOTSTRAP_ADMINS: ${FULLREPO_AUTH_BOOTSTRAP_ADMINS:-}
+      FULLREPO_SECURITY_MASTER_KEY: ${FULLREPO_SECURITY_MASTER_KEY:-}
+      # /auth/login və /auth/callback üçün IP başına limit (dəqiqədə).
       FULLREPO_RATE_LIMITS_LOGIN: ${FULLREPO_RATE_LIMITS_LOGIN:-120}
-      FULLREPO_RATE_LIMITS_REGISTER: ${FULLREPO_RATE_LIMITS_REGISTER:-60}
-      FULLREPO_RATE_LIMITS_REFRESH: ${FULLREPO_RATE_LIMITS_REFRESH:-120}
     ports:
       - "127.0.0.1:${SERVER_PORT:-8081}:8081"
     volumes:

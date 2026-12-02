@@ -21,6 +21,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/fullrepo-e2e.XXXXXX")"
 SERVER_PID=""
+IDP_PID=""
 PASSED=()
 FAILED=0
 
@@ -42,6 +43,7 @@ while True:
 cleanup() {
   local rc=$?
   set +e
+  if [ -n "$IDP_PID" ]; then kill "$IDP_PID" 2>/dev/null; fi
   if [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
     kill "$SERVER_PID"; wait "$SERVER_PID" 2>/dev/null
   fi
@@ -96,12 +98,22 @@ schema="fullrepo_e2e_$(uuidgen | tr '[:upper:]-' '[:lower:]_')"
 PG_SCHEMA="$schema"
 SERVER_DB="$E2E_DATABASE_URL?options=-csearch_path%3D$PG_SCHEMA"
 
+log "fake identity provider"
+IDP_PORT="$(free_port)"
+python3 "$(dirname "${BASH_SOURCE[0]}")/fake_idp.py" "$IDP_PORT" e2e@example.com &
+IDP_PID=$!
+for i in $(seq 1 50); do
+  [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$IDP_PORT/realms/iso/protocol/openid-connect/certs" || true)" = 200 ] && break
+  sleep 0.1
+done
+
 log "server"
 PORT="$(free_port)"
 URL="http://localhost:$PORT"
 FULLREPO_PORT="$PORT" \
 FULLREPO_DATABASE_URL="$SERVER_DB" \
 FULLREPO_BLOB_PATH="$WORK/blobs" \
+FULLREPO_AUTH_ISSUER="http://127.0.0.1:$IDP_PORT/realms/iso" \
     "$CLI_DIR/target/release/fullrepo-server" >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
 for i in $(seq 1 120); do
@@ -119,9 +131,8 @@ EMAIL="e2e@example.com"
 jpost() { # url bearer json
   curl -sf -X POST "$1" -H "Authorization: Bearer $2" -H 'Content-Type: application/json' -d "$3"
 }
-JWT="$(curl -sf -X POST "$URL/api/auth/register" -H 'Content-Type: application/json' \
-  -d "{\"email\":\"$EMAIL\",\"password\":\"secret-pass\",\"displayName\":\"E2E\"}" | jq -r .accessToken)"
-[ -n "$JWT" ] && [ "$JWT" != null ] || die "register failed"
+JWT="$(curl -sf "http://127.0.0.1:$IDP_PORT/mint" | jq -r .access_token)"
+[ -n "$JWT" ] && [ "$JWT" != null ] || die "could not obtain an SSO access token"
 for r in e2e; do
   jpost "$URL/api/repositories" "$JWT" \
     "{\"name\":\"$r\",\"privateRepo\":true,\"defaultBranch\":\"main\"}" >/dev/null \
@@ -150,7 +161,7 @@ expect_fail() {
 commit_json() { local d="$1" id="$2"; cat "$d/.fullrepo/commits/$id.json" 2>/dev/null || cat "$d/.fullrepo/commits/$id"; }
 nobjects() { find "$1/.fullrepo/objects" -type f ! -name '.tmp-*' | wc -l | tr -d ' '; }
 log "benchmark"
-cv . login --server "$URL" --email "$EMAIL" <<<"$TOKEN" >/dev/null 2>&1
+cv . login "$URL" --no-browser >/dev/null 2>&1
 mkdir A && cv A init >/dev/null && cv A remote-config --url "$URL" --repo e2e >/dev/null
 python3 -I - "$WORK/A" <<'PY'
 import os, sys

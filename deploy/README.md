@@ -21,10 +21,52 @@ The root `docker-compose.yml` is a working example (server + PostgreSQL). The se
 | `FULLREPO_DB_USERNAME` | PostgreSQL username; overrides the one in the URL. |
 | `FULLREPO_DB_PASSWORD` | PostgreSQL password; overrides the one in the URL. |
 | `FULLREPO_BLOB_PATH` | Blob storage directory, `/app/data/blobs` by default. Mount a volume there. |
-| `FULLREPO_JWT_SECRET` | Signing key, standard Base64 with at least 32 decoded bytes (`openssl rand -base64 48`). |
+| `FULLREPO_SECURITY_MASTER_KEY` | Base64 of 32 bytes (`openssl rand -base64 32`). Encrypts the Keycloak refresh tokens kept in web sessions (and integration secrets). If empty a random key is used per process: sessions and integration secrets do not survive a restart. |
 | `FULLREPO_PORT` | Listen port, 8081 by default. |
 
 `FULLREPO_WEB_DIR` (set to `/app/web` in the image) is the directory with the built web UI; unset it to serve the API only.
+
+## Identity (Keycloak SSO)
+
+FullRepo has no accounts or passwords of its own. People sign in with the shared realm `iso` at `https://auth.iso.com.az`
+(the same realm as AI Hub); FullRepo only reads *who* they are from the token and keeps every permission in its own
+database. The first admins come from `bootstrap-admins` (matched against the **verified** email of the token).
+
+| Variable (config key `fullrepo.auth.*`) | Value |
+|---|---|
+| `FULLREPO_AUTH_ISSUER` (`issuer`) | `https://auth.iso.com.az/realms/iso`. Endpoints are derived as `<issuer>/protocol/openid-connect/...`. |
+| `FULLREPO_AUTH_INTERNAL_ISSUER` (`internal-issuer`) | Optional base for the server's own calls (JWKS, token endpoint) when the public issuer is not reachable from the container. |
+| `FULLREPO_AUTH_AUDIENCE` (`audience`) | Required `aud` of bearer tokens, `fullrepo-api`. |
+| `FULLREPO_AUTH_WEB_CLIENT_ID` / `FULLREPO_AUTH_WEB_CLIENT_SECRET` | The confidential client `fullrepo-web` used by the browser login. |
+| `FULLREPO_AUTH_CLI_CLIENT_ID` | Public client `fullrepo-cli` advertised to `fr login` (device flow). |
+| `FULLREPO_PUBLIC_BASE_URL` (`public-base-url`) | Externally visible URL of this server, e.g. `https://fullrepo.example.org` (redirect URIs, post-logout redirect, trusted `Origin`). |
+| `FULLREPO_AUTH_COOKIE_SECURE` (`cookie-secure`) | `true` (default). Set `false` only for plain-http local development. |
+| `FULLREPO_AUTH_BOOTSTRAP_ADMINS` (`bootstrap-admins`) | Comma-separated emails that become platform admins on their first verified login. |
+
+Config-file keys accept kebab-case (`web-client-id`) and snake_case (`web_client_id`). Terminate TLS in front of the server
+and forward `X-Forwarded-For`; the browser cookie is `HttpOnly; SameSite=Lax; Secure`.
+
+### Registering the Keycloak clients
+
+`deploy/keycloak/register-clients.sh` creates (or updates, it is idempotent) `fullrepo-web` (confidential, code flow +
+PKCE S256, back-channel logout) and `fullrepo-cli` (public, device grant), both with an audience mapper that adds
+`fullrepo-api` to their access tokens. Try it on the local identity stack first (default target
+`http://auth.lvh.me:8180`, realm `iso`); applying it to production is the owner's decision.
+
+```sh
+export KC_ADMIN_USER=admin KC_ADMIN_PASSWORD=...        # never passed as arguments
+deploy/keycloak/register-clients.sh --web-url http://localhost:8081 --dry-run   # preview, contacts nothing
+deploy/keycloak/register-clients.sh --web-url http://localhost:8081 --print-secret
+# production, after approval:
+deploy/keycloak/register-clients.sh --keycloak-url https://auth.iso.com.az --web-url https://fullrepo.example.org
+```
+
+Copy the printed secret to `FULLREPO_AUTH_WEB_CLIENT_SECRET`. A browser already signed in at AI Hub enters FullRepo without a
+password; logging out of either ends the shared session, and Keycloak notifies `POST /auth/backchannel-logout`.
+Bearer tokens issued for other clients (e.g. `aihub-web`) are rejected because they lack the `fullrepo-api` audience.
+
+Personal access tokens (`fr_...`, HTTP Basic) remain for CI and scripts, but only a signed-in user can create one: through
+`fr login` (device flow, which mints one for that machine) or the web UI.
 
 The image runs as UID/GID 10001. A new named volume inherits the image directory's ownership. When mounting an existing volume, give UID 10001 read and write access first:
 

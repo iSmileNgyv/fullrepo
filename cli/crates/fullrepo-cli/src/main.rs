@@ -175,8 +175,10 @@ enum Cmd {
         quiet: bool,
     },
     // ---- network commands (see remote.rs) ----
-    /// Log in to a FullRepo server (token from FULLREPO_TOKEN, the terminal, or stdin)
+    /// Sign in to a FullRepo server through the browser (SSO device login)
     Login(remote::LoginArgs),
+    /// Revoke the stored access token and sign out of a FullRepo server
+    Logout(remote::LogoutArgs),
     /// Configure the remote (.fullrepo/remote.json)
     RemoteConfig(remote::RemoteConfigArgs),
     /// Check access to the remote repository
@@ -736,6 +738,7 @@ fn run_cmd(cmd: Cmd, out: &mut impl Write) -> anyhow::Result<i32> {
             }
         }
         Cmd::Login(a) => return remote::login_cmd(out, &a),
+        Cmd::Logout(a) => return remote::logout_cmd(out, &a),
         Cmd::RemoteConfig(a) => return remote::remote_config_cmd(out, &a),
         Cmd::RemoteHandshake => return remote::handshake_cmd(out),
         Cmd::Clone(a) => return remote::clone_cmd(out, &a),

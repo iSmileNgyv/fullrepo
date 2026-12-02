@@ -31,16 +31,38 @@ Contents: 1 conventions - 2 authentication and permissions - 3 errors - 4 endpoi
 
 ## 2. Authentication and permissions
 
+Identity comes from Keycloak (realm `iso`, issuer `https://auth.iso.com.az/realms/iso`); FullRepo keeps every
+permission in its own database. `fullrepo_users.user_uid` is the Keycloak `sub`; the row is created on the first
+authenticated request (JIT) and its email/name are refreshed from the token afterwards. There is no register,
+password login or refresh endpoint.
+
 | Mode | Header | Notes |
 |---|---|---|
-| JWT bearer | `Authorization: Bearer <accessToken>` | HS256; claims `sub`=email, `userId`, `userUid`, `iat`, `exp` (15 minutes). Invalid or expired -> 401 `unauthorized`. |
-| Basic email:PAT | `Authorization: Basic base64(email:fr_...)` | The password must be a personal access token (`fr_` + 43 URL-safe base64 chars); the account password is rejected. Revoked/expired/unknown -> 401. `tokenPrefix` = first 10 chars; tokens are stored hashed; `lastUsedAt` is updated on use. |
-| none | - | Only `POST /api/auth/register`, `/login`, `/refresh` and CORS preflight. |
+| Keycloak bearer | `Authorization: Bearer <access token>` | RS256, verified against the realm JWKS (cached; one refetch per unknown `kid`). `iss` must equal the configured issuer, `aud` must contain `fullrepo-api`, `exp`/`nbf` are checked (30 s leeway). The token needs the `email` claim. ID/logout tokens (`typ` other than `Bearer`) are refused. Invalid -> 401 `unauthorized`; no email -> 401 `email_required`; disabled account -> 401 `account_disabled`; email owned by another account -> 409 `email_conflict`. |
+| Session cookie | `Cookie: fr_session=...` | Web login (BFF, section 2.1). State-changing requests (anything but GET/HEAD/OPTIONS) must also send an `X-Requested-With` header and, if the browser sends `Origin`, it must be this server's public origin or an allowed CORS origin; otherwise 403 `csrf_rejected`. |
+| Basic email:PAT | `Authorization: Basic base64(email:fr_...)` | The password must be a personal access token (`fr_` + 43 URL-safe base64 chars). Revoked/expired/unknown -> 401. `tokenPrefix` = first 10 chars; tokens are stored hashed; `lastUsedAt` is updated on use. |
+| none | - | `GET /api/auth/config`, `GET /auth/login`, `/auth/callback`, `/auth/logout`, `POST /auth/backchannel-logout`, `/healthz` and CORS preflight. |
 
 * Missing or bad credentials anywhere else: 401 `unauthorized`.
-* `GET /api/auth/self` returns `tokenId` = the PAT id for Basic auth, `null` for a JWT.
-* Refresh tokens: opaque 43-char string, single use (rotated on every refresh), valid 7 days.
+* `GET /api/auth/self` returns `tokenId` = the PAT id for Basic auth (`null` otherwise) and `authMethod` (`bearer`, `session` or `pat`).
 * Emails are case-insensitive (stored lower-case).
+* **PATs are created only by SSO-authenticated callers** (bearer or session): `POST /api/auth/tokens` with a PAT -> 403 `sso_required`.
+* **Platform admin**: `fullrepo_users.is_admin`. Seeded from `fullrepo.auth.bootstrap_admins` (emails; only when the IdP reports `email_verified`). Admins have full rights on every repository (`source: PLATFORM_ADMIN`) and list all repositories.
+* **Email invitations**: granting access by `userEmail` to someone who never logged in (or whose email is not verified) stores a *pending invite* (response has `"pending": true`, `userUid: null`). It becomes a normal permission row on the first login whose token has `email_verified=true` for that email. Pending invites show up in `GET /permissions` with `pending: true` and are removed with `DELETE /permissions?userEmail=`.
+
+### 2.1 Web login (BFF)
+
+Server-side sessions in PostgreSQL; Keycloak tokens never reach the browser (the refresh token is encrypted with the master key).
+
+| Endpoint | Behaviour |
+|---|---|
+| `GET /auth/login?return_to=/path` | 302 to the realm's authorization endpoint (code flow, PKCE S256, `state`, `nonce`). Sets the short-lived `fr_login` cookie. `return_to` must be a local path. |
+| `GET /auth/callback?code&state` | Verifies `state` against the cookie, exchanges the code, validates the ID token (signature, `aud`=`fullrepo-web`, nonce), provisions the user, creates the session and 302s to `return_to`. Cookie `fr_session`: `HttpOnly; SameSite=Lax; Secure` (Secure unless `cookie-secure=false`), `Path=/`. Failures: 401 `login_failed`, 503 `identity_provider_unavailable`. |
+| `GET\|POST /auth/logout` | Deletes the session, clears the cookie and 302s to the realm's RP-initiated logout (`id_token_hint`, `post_logout_redirect_uri`). |
+| `POST /auth/backchannel-logout` | Form `logout_token=<JWT>` (signature, issuer, `aud`=`fullrepo-web`, back-channel logout event, no `nonce`). Deletes all sessions of the `sid` (or of the `sub` when absent). 200; invalid -> 400 `invalid_logout_token`. |
+
+The access token is renewed transparently with the refresh token when it is about to expire; a refused refresh
+(user logged out or disabled at the IdP) ends the session -> 401.
 
 ### Permission resolution
 
@@ -48,7 +70,7 @@ For a repository: 404 `repository_not_found` first if the key does not exist. Th
 
 1. **PAT caller**: token permission row for this repository -> those flags (`source: TOKEN_OVERRIDE`); else the
    owner -> full rights (`OWNER`); else 403 `permission_denied`.
-2. **JWT caller**: owner -> full rights (`OWNER`); else the user's repository permission row (`USER_REPO`); else 403.
+2. **Bearer/session caller**: owner -> full rights (`OWNER`); platform admin -> full rights (`PLATFORM_ADMIN`); else the user's repository permission row (`USER_REPO`); else 403.
 
 Flags: `canRead canPull canPush canCreateBranch canDeleteBranch canMerge canCreateTag canDeleteTag canManageRepo canBypassTaskPolicy`.
 A token permission can never grant a flag the user lacks (400). A missing flag -> 403 `permission_denied`.
@@ -102,16 +124,23 @@ Literal routes win over catch-alls (e.g. `/branches/merge/analyze`).
 
 | Method & path | Request | Success |
 |---|---|---|
-| `POST /register` | `{email (valid, <=255), password (6..255), displayName? (<=255)}` | 200 LoginResponse |
-| `POST /login` | `{email, password}` | 200 LoginResponse |
-| `POST /refresh` | `{refreshToken}` | 200 LoginResponse (rotated) |
+| `GET /config` | - (no credentials) | 200 AuthConfig: what a client needs to start a login |
 | `GET /self` | - | 200 Self |
-| `POST /tokens` | `{tokenName (3..100), expiresInDays? (1..3650; absent = never expires)}` | 200 TokenResponse (`rawToken` only here) |
+| `POST /tokens` | `{tokenName (3..100), expiresInDays? (1..3650; absent = never expires)}` | 200 TokenResponse (`rawToken` only here); SSO callers only (403 `sso_required` for a PAT) |
 | `GET /tokens` | - | 200 [TokenSummary], newest first |
-| `DELETE /tokens/{tokenId}` | - | 204, idempotent; another user's token -> 400 |
+| `DELETE /tokens/{tokenId}` | - | 204, idempotent; another user's token -> 400. A PAT may revoke itself (`fr logout`) |
 | `GET /tokens/{tokenId}/permissions` | - | 200 [TokenPermission] |
 | `PUT /tokens/{tokenId}/permissions/{repoKey}` | all 10 flags | 200 TokenPermission (upsert) |
 | `DELETE /tokens/{tokenId}/permissions/{repoKey}` | - | 204, idempotent |
+
+### 4.1.1 Access report - `GET /api/me/access[?resource=repo:<key>]`
+
+Implements `/me/access` of the shared ISO access contract (`contracts-shared/access/ACCESS.md`); the wire format is snake_case.
+Without `resource`: platform scope (`roles` `user` or `platform_admin`; operations `repo.create`, and `platform.admin` for admins).
+With `resource=repo:<key>`: the caller's role on that repository (`owner`, `platform_admin`, `member`, `token`), the allowed
+operations (`repo.read`, `repo.pull`, `repo.push`, `repo.branch.create`, `repo.branch.delete`, `repo.merge`, `repo.tag.create`,
+`repo.tag.delete`, `repo.manage`, `repo.task_policy.bypass`) and per-operation `sources`. A caller without any grant gets
+200 with empty `operations`; unknown repository -> 404; malformed `resource` -> 400.
 
 ### 4.2 Repositories - `/api/repositories`
 
@@ -232,7 +261,9 @@ used by releases (not repository-scoped).
 ## 5. Response shapes
 
 ```
-LoginResponse       {accessToken, refreshToken, email, userUid}
+Self                {userId, userUid, email, displayName|null, isAdmin, tokenId|null, authMethod: bearer|session|pat}
+AuthConfig          {issuer, audience, cliClientId, scopes, authorizationEndpoint, tokenEndpoint, deviceAuthorizationEndpoint, loginUrl, logoutUrl}
+AccessReport        {user_id, roles:[str], operations:[str], sources:[{permission, source, role_id|null, grant_id|null, resource_role|null, via|null}], resource|null, version}
 Self                {userId, userUid, email, tokenId|null}
 TokenResponse       {id, tokenName, rawToken, tokenPrefix, expiresAt|null, createdAt, lastUsedAt|null, revoked}
 TokenSummary        {id, tokenName, tokenPrefix, expiresAt|null, createdAt, lastUsedAt|null, revoked}
@@ -285,7 +316,7 @@ Pragma: no-cache
 ### 6.2 Rate limits
 
 Per client IP (first `X-Forwarded-For` entry, else `X-Real-IP`, else the socket address), token buckets:
-`POST /api/auth/login` 5/min, `/register` 3/hour, `/refresh` 10/min (configurable, `FULLREPO_RATE_LIMITS_*`).
+`GET /auth/login` and `/auth/callback` 30/min (configurable, `FULLREPO_RATE_LIMITS_LOGIN`).
 Exhausted -> 429 `rate_limit_exceeded`. Sync uploads: at most 8 concurrent per user across repositories; the next one
 gets 429 `too_many_concurrent_uploads`.
 
