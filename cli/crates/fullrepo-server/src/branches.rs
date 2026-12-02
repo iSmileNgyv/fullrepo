@@ -427,7 +427,7 @@ async fn merge_branch(
         .clone()
         .unwrap_or_else(|| repo.default_branch.clone());
     let old_head = commits::head(&mut tx, repo.id, &target_name).await?;
-    let output = perform_merge(&state, &mut tx, &repo, &user, input).await;
+    let output = perform_merge(&state, &mut tx, &repo, &user, input, None).await;
     if dry {
         tx.rollback().await?;
         return dry_run(output);
@@ -459,6 +459,7 @@ pub async fn perform_merge(
     repo: &Repository,
     user: &User,
     input: Merge,
+    pull: Option<i64>,
 ) -> Result<Json<Value>> {
     let source_name = input
         .source_branch
@@ -535,6 +536,18 @@ pub async fn perform_merge(
         .await?
         .ok_or_else(|| missing(&target.branch))?;
     if let Some(head) = branch.head_commit_id.as_deref() {
+        crate::rules::enforce_merge(
+            state,
+            conn,
+            repo,
+            user,
+            &target.branch,
+            &source.branch,
+            target_id,
+            head,
+            pull,
+        )
+        .await?;
         crate::webhooks::push(
             state,
             conn,

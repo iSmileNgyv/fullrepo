@@ -471,6 +471,7 @@ async fn merge_pull(
             auto_resolve: input.auto_resolve,
             dry_run: dry,
         },
+        Some(id),
     )
     .await
     .map_err(ApiError::into_pr_error);

@@ -22,6 +22,7 @@ mod path_rules;
 mod pulls;
 mod releases;
 mod repositories;
+mod rules;
 mod security;
 mod storage;
 mod sync;
@@ -144,6 +145,7 @@ impl AppState {
             .merge(integrations::routes())
             .merge(mcp::routes(&self.config.fullrepo.mcp))
             .merge(pulls::routes())
+            .merge(rules::routes())
             .merge(path_rules::routes())
             .merge(sync::routes())
             .merge(browse::routes())

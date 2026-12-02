@@ -12,6 +12,7 @@ use crate::{
     error::{ApiError, Input, Result},
     path_rules::PathPolicy,
     repositories::{authorized, check_key, lock, Access},
+    rules::{self, Event, Scan, Source},
     AppState,
 };
 use axum::{
@@ -179,6 +180,7 @@ async fn create(
     let mut report = Vec::with_capacity(changes.len());
     let mut changed = Vec::new();
     let mut blobs = Vec::new();
+    let mut scans = Vec::new();
     for (path, op) in changes {
         match op {
             Op::Upsert(content) => {
@@ -186,6 +188,14 @@ async fn create(
                 let hash = id.to_hex();
                 if files.get(&path).and_then(Option::as_deref) != Some(hash.as_str()) {
                     changed.push(path.clone());
+                    // Larger files are not scanned.
+                    if content.len() <= 1 << 20 {
+                        scans.push(Scan {
+                            path: path.clone(),
+                            old: files.get(&path).cloned().flatten(),
+                            new: Source::Memory(content.clone()),
+                        });
+                    }
                 }
                 blobs.push((id, content));
                 files.insert(path.clone(), Some(hash.clone()));
@@ -208,11 +218,21 @@ async fn create(
     PathPolicy::load(&mut tx, &repo, &user)
         .await?
         .check(changed.iter().map(String::as_str))?;
+    let commit_id = uuid::Uuid::new_v4().simple().to_string();
+    let context = rules::Context {
+        event: Event::WebCommit,
+        branch: &branch,
+        source: None,
+        paths: changed.iter().cloned().collect(),
+        commits: vec![(commit_id.clone(), message.clone())],
+        scans,
+    };
+    rules::enforce(&state, &mut tx, &repo, &user, &context).await?;
     for (id, content) in blobs {
         save_blob(&state, &mut tx, &repo, &id, content).await?;
     }
     let commit = Snapshot {
-        id: uuid::Uuid::new_v4().simple().to_string(),
+        id: commit_id,
         parent: current,
         message: Some(message),
         timestamp: Some(fullrepo_core::commit::now_timestamp()),

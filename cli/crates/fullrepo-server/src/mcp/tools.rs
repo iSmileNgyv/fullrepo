@@ -27,6 +27,7 @@ enum Shape {
     Commit,
     Pulls,
     WriteDoc,
+    Rules,
 }
 
 struct Rest {
@@ -53,7 +54,7 @@ pub(super) struct Tool {
     rest: Rest,
 }
 
-pub(super) static TOOLS: LazyLock<[Tool; 19]> = LazyLock::new(|| {
+pub(super) static TOOLS: LazyLock<[Tool; 21]> = LazyLock::new(|| {
     let string = json!({"type":"string"});
     let segment = json!({"type":"string","minLength":1});
     let array = json!({"type":"array","items":{"type":"object"}});
@@ -93,6 +94,17 @@ pub(super) static TOOLS: LazyLock<[Tool; 19]> = LazyLock::new(|| {
         "",
         &["section", "contextKind", "parentId", "title", "content", "baseVersion", "message"],
     );
+    let mut pull_checks = read(
+        "get_pull_checks",
+        "Show whether a pull request can be merged: each enabled rule as passed or failed with the reason, and the human approvals it has and needs.",
+        ("/pull-requests/", Some("id"), &[], Shape::Json),
+        (&["repo", "id"], json!({"repo":segment,"id":integer})),
+        (
+            &["mergeable", "checks", "approvals"],
+            json!({"mergeable":{"type":"boolean"},"checks":array,"approvals":{"type":"object"}}),
+        ),
+    );
+    pull_checks.rest.suffix = "/checks";
     write_doc.input_schema["dependentRequired"] = json!({"id":["baseVersion"]});
     [
         read(
@@ -303,6 +315,16 @@ pub(super) static TOOLS: LazyLock<[Tool; 19]> = LazyLock::new(|| {
             (&["id", "version", "content"], json!({"id":integer,"version":integer,"content":string})),
         ),
         write_doc,
+        read(
+            "get_rules",
+            "List the repository rules that are enabled. Call this before changing code so your commits are not rejected: \
+             blocked paths, protected paths and branches that need a pull request, secret scanning, required task references in commit messages, \
+             and merge gates. AI actors cannot approve pull requests; a human must.",
+            ("/rules", None, &[], Shape::Rules),
+            (&["repo"], json!({"repo":segment})),
+            (&["rules"], json!({"rules":array})),
+        ),
+        pull_checks,
         write(
             read(
                 "mark_doc_outdated",
@@ -561,6 +583,12 @@ impl Tool {
                 } else {
                     Value::Null
                 };
+            }
+            Shape::Rules => {
+                let rules = value["rules"]
+                    .as_array_mut()
+                    .ok_or_else(|| Failure::internal("rules response has no rules"))?;
+                rules.retain(|rule| rule["enabled"] == true);
             }
             Shape::Commit => {
                 let commit = value
@@ -909,6 +937,12 @@ mod tests {
                 "write_doc",
                 json!({"repo":"r","title":"Doc","content":"md"}),
                 json!({"id":1,"version":1,"content":"md"}),
+            ),
+            ("get_rules", json!({"repo":"r"}), json!({"rules":[]})),
+            (
+                "get_pull_checks",
+                json!({"repo":"r","id":1}),
+                json!({"mergeable":true,"checks":[],"approvals":{}}),
             ),
             (
                 "mark_doc_outdated",

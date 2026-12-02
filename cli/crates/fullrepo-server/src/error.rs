@@ -96,6 +96,7 @@ impl From<std::io::Error> for ApiError {
 pub struct ErrorMetadata {
     pub code: &'static str,
     pub denied_paths: Vec<String>,
+    pub rules: Vec<String>,
 }
 
 impl IntoResponse for ApiError {
@@ -117,10 +118,25 @@ impl IntoResponse for ApiError {
         } else {
             Vec::new()
         };
+        let rules = if self.code == "rule_violation" {
+            let mut rules: Vec<String> = payload
+                .get("violations")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|violation| violation.get("rule")?.as_str())
+                .map(str::to_owned)
+                .collect();
+            rules.dedup();
+            rules
+        } else {
+            Vec::new()
+        };
         let mut response = (self.status, Json(payload)).into_response();
         response.extensions_mut().insert(ErrorMetadata {
             code: self.code,
             denied_paths,
+            rules,
         });
         response
     }
