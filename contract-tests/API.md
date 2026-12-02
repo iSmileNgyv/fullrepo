@@ -40,11 +40,11 @@ password login or refresh endpoint.
 |---|---|---|
 | Keycloak bearer | `Authorization: Bearer <access token>` | RS256, verified against the realm JWKS (cached; one refetch per unknown `kid`). `iss` must equal the configured issuer, `aud` must contain `fullrepo-api`, `exp`/`nbf` are checked (30 s leeway). The token needs the `email` claim. ID/logout tokens (`typ` other than `Bearer`) are refused. Invalid -> 401 `unauthorized`; no email -> 401 `email_required`; disabled account -> 401 `account_disabled`; email owned by another account -> 409 `email_conflict`. |
 | Session cookie | `Cookie: fr_session=...` | Web login (BFF, section 2.1). State-changing requests (anything but GET/HEAD/OPTIONS) must also send an `X-Requested-With` header and, if the browser sends `Origin`, it must be this server's public origin or an allowed CORS origin; otherwise 403 `csrf_rejected`. |
-| Basic email:PAT | `Authorization: Basic base64(email:fr_...)` | The password must be a personal access token (`fr_` + 43 URL-safe base64 chars). Revoked/expired/unknown -> 401. `tokenPrefix` = first 10 chars; tokens are stored hashed; `lastUsedAt` is updated on use. |
+| Basic email:token | `Authorization: Basic base64(email:fr_...)` | The password must be a personal access token or a repository task token (`fr_` + 43 URL-safe base64 chars). Revoked/expired/unknown -> 401. `tokenPrefix` = first 10 chars; tokens are stored hashed; `lastUsedAt` is updated on use. |
 | none | - | `GET /api/auth/config`, `GET /auth/login`, `/auth/callback`, `/auth/logout`, `POST /auth/backchannel-logout`, `/healthz` and CORS preflight. |
 
 * Missing or bad credentials anywhere else: 401 `unauthorized`.
-* `GET /api/auth/self` returns `tokenId` = the PAT id for Basic auth (`null` otherwise) and `authMethod` (`bearer`, `session` or `pat`).
+* `GET /api/auth/self` returns `tokenId` = the PAT or task token id for Basic auth (`null` otherwise) and `authMethod` (`bearer`, `session` or `pat`).
 * Emails are case-insensitive (stored lower-case).
 * **PATs are created only by SSO-authenticated callers** (bearer or session): `POST /api/auth/tokens` with a PAT -> 403 `sso_required`.
 * **Platform admin**: `fullrepo_users.is_admin`. Seeded from `fullrepo.auth.bootstrap_admins` (emails; only when the IdP reports `email_verified`). Admins have full rights on every repository (`source: PLATFORM_ADMIN`) and list all repositories.
@@ -72,6 +72,9 @@ For a repository: 404 `repository_not_found` first if the key does not exist. Th
    owner -> full rights (`OWNER`); else 403 `permission_denied`.
 2. **Bearer/session caller**: owner -> full rights (`OWNER`); platform admin -> full rights (`PLATFORM_ADMIN`); else the user's repository permission row (`USER_REPO`); else 403.
 
+Task tokens use the override for their issuing repository and are limited by the owner's current permissions and
+any ancestor overrides. They have no owner fallback and cannot use platform-wide or PAT management endpoints.
+
 Flags: `canRead canPull canPush canCreateBranch canDeleteBranch canMerge canCreateTag canDeleteTag canManageRepo canBypassTaskPolicy`.
 A token permission can never grant a flag the user lacks (400). A missing flag -> 403 `permission_denied`.
 
@@ -92,8 +95,10 @@ Some errors add fields (listed below). Clients branch on the status and `error`;
 | 401 | `unauthorized` | - | missing/invalid credentials |
 | 401 | `invalid_credentials` | - | login, refresh, and register of an existing email; message `Invalid email or password` |
 | 403 | `path_forbidden` | `paths:[…]` | a push, web commit, branch merge, or PR merge changes a read-only path |
+| 403 | `forbidden` | - | task token issuance exceeds the caller's access, or task token management is denied |
 | 403 | `permission_denied` | - | missing permission; default-branch protection in release mode |
 | 403 | `cors_rejected` | - | request from an origin not in the CORS list |
+| 404 | `token_not_found` | - | task token id does not exist in the requested repository |
 | 404 | `not_found` | - | unknown route, unknown blob |
 | 404 | `repository_not_found`, `branch_not_found`, `ref_not_found`, `file_not_found`, `pull_request_not_found`, `release_not_found`, `tag_not_found` | - | |
 | 404 | `commit_not_found` | `missing:[ids]` (sync fetch) | |
@@ -185,6 +190,33 @@ branch's head transition against its previous snapshot. Web commits and merges c
 using the caller's policy. A replaying rebase checks each newly produced commit. A denial returns
 `403 path_forbidden` with sorted unique paths in the top-level `paths` array and the first paths in the message.
 The branch heads and PR status stay unchanged on denial.
+
+### 4.2.2 Task tokens
+
+| Method & path | Perm | Request | Success |
+|---|---|---|---|
+| `POST /{repoKey}/task-tokens` | push | `{name, ttlMinutes?=120, writablePaths, canMerge?=false}` | 201 TaskTokenCreated |
+| `GET /{repoKey}/task-tokens` | own or manage | - | 200 `{"tokens":[TaskTokenSummary…]}`, newest first |
+| `DELETE /{repoKey}/task-tokens/{id}` | own or manage | - | 204, idempotent while the token is retained |
+| `GET /{repoKey}/tokens` | manage | - | 200 `{"tokens":[RepositoryToken…]}` for the Protected paths picker |
+
+Task tokens can be issued using an SSO session, an SSO bearer token, or Basic auth with an existing token.
+The creation response is the only place the raw token is returned. Use its `email` and `token` as Basic credentials.
+Names must be nonblank and at most 255 characters. `ttlMinutes` is an integer from 1 through 10080.
+`writablePaths` contains 1–50 Protected paths patterns (section 4.2.1). Each requested pattern must be writable
+throughout the caller's effective path policy. For example, a protected file inside `src/` prevents delegating
+all of `src/`. The token may read any path when it has repository read permission.
+
+Task tokens inherit only the caller's read, pull, push, branch and tag permissions. Merge is granted only if
+requested and allowed for the caller. Task tokens cannot manage the repository or bypass task policy.
+A task token's original write scope is fixed. Protected paths rules can further restrict it, including via
+rules on an ancestor token. When Basic auth is used to issue a token, the new token records its parent
+and expires no later than the parent. Revoking any token revokes its descendants, and an expired ancestor
+makes descendants unusable. Expired and revoked task tokens remain visible in their summaries until
+garbage collection purges them and their permissions and path rules, seven days after they became unusable.
+
+The picker includes active PATs and active task tokens for this repository owned by its owner or its members.
+An expired or revoked token uses the standard Basic auth failure (`401 unauthorized`).
 
 ### 4.3 Browsing (perm `read`)
 
@@ -354,6 +386,9 @@ Self                {userId, userUid, email, tokenId|null}
 TokenResponse       {id, tokenName, rawToken, tokenPrefix, expiresAt|null, createdAt, lastUsedAt|null, revoked}
 TokenSummary        {id, tokenName, tokenPrefix, expiresAt|null, createdAt, lastUsedAt|null, revoked}
 TokenPermission     {repoKey, <10 flags>}
+TaskTokenCreated    {id, name, token, email, expiresAt, repoKey, writablePaths:[str], canMerge}
+TaskTokenSummary    {id, name, ownerEmail, prefix, writablePaths:[str], canMerge, createdAt, expiresAt, lastUsedAt|null, revoked, parentTokenId|null}
+RepositoryToken     {id, name, ownerEmail, prefix, expiresAt|null, revoked}
 Permissions         {<10 flags>}
 RepoPermission      {repoKey, userUid, userEmail, owner, <10 flags>}
 EffectivePermission {source: OWNER|USER_REPO|TOKEN_OVERRIDE, tokenId|null, permissions:Permissions}
@@ -430,7 +465,7 @@ contract-tests/run.sh -- --test-threads=4 sync_          # extra args go to `car
 
 Environment: `FULLREPO_BASE_URL` (set by `run.sh`), `FULLREPO_BLOB_DIR` (optional). Tests: `tests/common/mod.rs`
 (client, factories, pack and commit builders, `assert_shape`), `auth.rs`, `repos.rs`, `browse.rs`, `sync.rs`,
-`branches.rs`, `authoring.rs`, `pulls.rs`, `releases.rs`, `diff_history.rs`, `security.rs`, `regressions.rs`.
+`branches.rs`, `authoring.rs`, `pulls.rs`, `releases.rs`, `diff_history.rs`, `security.rs`, `regressions.rs`, `task_tokens.rs`.
 Every test creates its own user and repository, so tests run in parallel against one database.
 
 `run.sh` starts the server with `FULLREPO_DATABASE_URL=postgres://fullrepo_user@localhost:55432/fullrepo_contract`,
