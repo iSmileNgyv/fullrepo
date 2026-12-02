@@ -6,7 +6,7 @@
 > "Cari vəziyyət" bölməsini yenilə.
 >
 > Mənbə: Notion "Product Ideas — AI-native FullRepo" (8 konsept mockup) + müzakirə,
-> həmçinin docs müəllifinin tənqidi (2026-12-02). Status: **A, B, C, D tamamlandı (2026-12-02); növbəti E.**
+> həmçinin docs müəllifinin tənqidi (2026-12-02). Status: **A–E tamamlandı (2026-12-03); növbəti F.**
 
 ---
 
@@ -140,10 +140,10 @@ auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
 - [x] D6. MCP: `get_project_context`, `list_docs`, `read_doc`, `write_doc`, `mark_doc_outdated`
 
 ### E — Repository Rules
-- [ ] E1. Path Rules-u ümumi qaydalar sisteminə genişləndirmək (UI-dan idarə)
-- [ ] E2. Qaydalar: `.env` bloku, migration qorunması, `main` üçün review, secret aşkarlama, commit-də task reference, AI dəyişikliyinə insan təsdiqi
-- [ ] E3. Qayda: açıq high/critical finding varsa merge olmaz
-- [ ] E4. MCP: `get_rules` (AI qaydaları əvvəlcədən bilsin)
+- [x] E1. Path Rules-u ümumi qaydalar sisteminə genişləndirmək (UI-dan idarə)
+- [x] E2. Qaydalar: `.env` bloku, migration qorunması, `main` üçün review, secret aşkarlama, commit-də task reference, AI dəyişikliyinə insan təsdiqi
+- [x] E3. Qayda: açıq high/critical finding varsa merge olmaz
+- [x] E4. MCP: `get_rules` (AI qaydaları əvvəlcədən bilsin)
 
 ### F — AI Task Workspace (task-lar xarici sistemdədir, burada yalnız repo tərəfi)
 - [ ] F1. Task Token-ə xarici task istinadı (`taskRef`, məs. `MT-227`) + token yaradılanda avtomatik branch (`ai/<taskRef>`)
@@ -223,7 +223,15 @@ auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
   arxiv, silmə yoxdur), 5 MCP tool (`get_project_context`, `list_docs`, `read_doc`, `write_doc`,
   `mark_doc_outdated`), web Docs tab + Context səhifəsi. Testlər: workspace 354/354, contract 203/203.
   Prod-a deploy olundu (backup `*-pre-docs.sql.gz`, migrasiya 8). ChatGPT ilə canlı test hələ edilməyib.
-- Növbəti addım: **E1** (Repository Rules).
+- 2026-12-03: Docs web səhifələri boş açılırdı (`DocsLayout` repo kontekstini ötürmürdü) — düzəldildi.
+- 2026-12-03: **E bitdi.** Müqavilə: `docs/AI-NATIVE-E-CONTRACT.md`. Migrasiya `0009_repo_rules`
+  (qaydalar + PR approvals), `src/rules.rs`: 7 qayda (`blocked_paths`, `protected_paths`, `branch_review`,
+  `secret_scan`, `commit_task_reference`, `ai_changes_human_approval`, `findings_block_merge`), hamısı
+  default söndürülü; push / web commit / branch merge / PR merge eyni evaluator-dan keçir → 403
+  `rule_violation`. PR approvals (müəllif və AI təsdiq edə bilməz, yeni push köhnə təsdiqi etibarsız edir),
+  `/checks`. MCP: `get_rules`, `get_pull_checks`. Web: Settings → Rules, PR-da Checks + Approve.
+  Testlər: workspace 377 (3 flaky yenidən keçdi), contract 206/206.
+- Növbəti addım: **F1** (AI Task Workspace).
 
 ## 9. İş qaydası
 
