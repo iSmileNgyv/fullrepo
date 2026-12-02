@@ -2,6 +2,7 @@ use crate::{
     auth::User,
     commits::{self, Graph, Snapshot, Stored},
     error::{ApiError, Input, Result},
+    path_rules::{changed_paths, PathPolicy},
     repositories::{authorized, lock, Access},
     AppState,
 };
@@ -530,6 +531,18 @@ async fn push(
             }
         }
     }
+    let policy = PathPolicy::load(&mut tx, &repo, &user).await?;
+    if policy.restricted() {
+        check_push_paths(
+            &mut tx,
+            repo.id,
+            &policy,
+            &batch,
+            expected.as_deref(),
+            &new_head,
+        )
+        .await?;
+    }
     commits::save(&mut tx, repo.id, branch, &batch).await?;
     commits::set_head(&mut tx, repo.id, branch, Some(&new_head)).await?;
     crate::webhooks::push(
@@ -547,4 +560,63 @@ async fn push(
     Ok(Json(
         json!({"branch":branch,"oldHead":current,"newHead":new_head}),
     ))
+}
+
+async fn check_push_paths(
+    conn: &mut PgConnection,
+    repo: i64,
+    policy: &PathPolicy,
+    batch: &[Snapshot],
+    expected: Option<&str>,
+    new_head: &str,
+) -> Result<()> {
+    let new: HashMap<_, _> = batch
+        .iter()
+        .map(|commit| (commit.id.as_str(), &commit.files))
+        .collect();
+    let head_moved = expected.filter(|id| *id != new_head);
+    let stored_ids: Vec<_> = batch
+        .iter()
+        .filter_map(|commit| commit.parent.as_deref())
+        .chain(head_moved.into_iter().flat_map(|id| [id, new_head]))
+        .filter(|id| !new.contains_key(id))
+        .collect();
+    let mut stored = HashMap::new();
+    if !stored_ids.is_empty() {
+        let query = format!(
+            "{} WHERE repository_id=$1 AND commit_id=ANY($2)",
+            commits::SELECT
+        );
+        let mut rows = sqlx::query_as::<_, Stored>(&query)
+            .bind(repo)
+            .bind(&stored_ids)
+            .fetch(conn);
+        use futures_util::TryStreamExt;
+        while let Some(row) = rows.try_next().await? {
+            let commit = row.snapshot()?;
+            stored.insert(commit.id, commit.files);
+        }
+    }
+    let files = |id| {
+        new.get(id)
+            .copied()
+            .or_else(|| stored.get(id))
+            .ok_or_else(|| ApiError::internal(format!("Missing snapshot {id} during push")))
+    };
+    let empty = BTreeMap::new();
+    let mut changed = BTreeSet::new();
+    for commit in batch {
+        let before = commit
+            .parent
+            .as_deref()
+            .map(files)
+            .transpose()?
+            .unwrap_or(&empty);
+        changed.extend(changed_paths(before, &commit.files));
+    }
+    // A ref update can introduce changes using already stored commits or a second-parent edge.
+    if let Some(old_head) = head_moved {
+        changed.extend(changed_paths(files(old_head)?, files(new_head)?));
+    }
+    policy.check(changed)
 }

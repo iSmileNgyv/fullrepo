@@ -146,8 +146,8 @@ impl Permissions {
     }
 }
 
-pub(crate) async fn resolve(
-    pool: &PgPool,
+pub(crate) async fn resolve<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     user: &User,
     repo: &Repository,
 ) -> Result<(Permissions, &'static str)> {
@@ -157,18 +157,19 @@ pub(crate) async fn resolve(
         )
         .bind(repo.id)
         .bind(token_id)
-        .fetch_optional(pool)
+        .fetch_optional(executor)
         .await?;
         if let Some(row) = row {
             return Ok((Permissions::read(&row)?, "TOKEN_OVERRIDE"));
         }
-        if repo.owner_id != user.user_id {
-            return Err(ApiError::new(
-                403,
-                "permission_denied",
-                format!("Token has no permissions for repository: {}", repo.key),
-            ));
-        }
+        return if repo.owner_id == user.user_id {
+            Ok((Permissions::FULL, "OWNER"))
+        } else {
+            Err(ApiError::forbidden(format!(
+                "Token has no permissions for repository: {}",
+                repo.key
+            )))
+        };
     }
     if repo.owner_id == user.user_id {
         return Ok((Permissions::FULL, "OWNER"));
@@ -181,7 +182,7 @@ pub(crate) async fn resolve(
     )
     .bind(repo.id)
     .bind(user.user_id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?
     .ok_or_else(|| {
         ApiError::forbidden(format!(
