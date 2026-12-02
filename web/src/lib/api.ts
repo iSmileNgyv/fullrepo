@@ -225,6 +225,24 @@ export function startLogin(returnTo: string = '/'): void {
   window.location.assign(`/auth/login?return=${encodeURIComponent(returnTo)}`)
 }
 
+const SIGN_IN_ATTEMPT = 'fullrepo.signInAttempt'
+
+/**
+ * Unauthenticated: go straight to ISO sign-in and come back to the current page.
+ * If we were just sent there and still have no session, stop on /login instead of looping.
+ */
+function redirectToSignIn(): void {
+  let recent = false
+  try {
+    recent = Date.now() - Number(sessionStorage.getItem(SIGN_IN_ATTEMPT) ?? 0) < 15_000
+    sessionStorage.setItem(SIGN_IN_ATTEMPT, String(Date.now()))
+  } catch {
+    /* storage unavailable: sign in directly */
+  }
+  if (recent) window.location.assign(loginUrl())
+  else startLogin(currentPath())
+}
+
 export function logoutUrl(): string {
   return '/auth/logout'
 }
@@ -246,7 +264,7 @@ async function send(path: string, init: RequestInit = {}): Promise<Response> {
   const code = String(b.errorCode ?? b.error ?? response.status)
   const message = String(b.message ?? response.statusText ?? 'Request failed')
   if (response.status === 401 && !window.location.pathname.startsWith('/login')) {
-    window.location.assign(loginUrl())
+    redirectToSignIn()
   }
   throw new ApiError(response.status, code, message, body)
 }
