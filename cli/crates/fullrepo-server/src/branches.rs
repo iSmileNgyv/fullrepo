@@ -231,6 +231,7 @@ async fn create(
         head.as_deref().unwrap_or("repository default")
     );
     let result = detailed(&mut tx, &repo, &branch).await?;
+    crate::webhooks::branch_created(&mut tx, &repo, &user, name, head.as_deref()).await?;
     tx.commit().await?;
     Ok((
         StatusCode::CREATED,
@@ -272,6 +273,14 @@ async fn delete(
     }
     let branch: Branch = sqlx::query_as("DELETE FROM fullrepo_branch_heads WHERE repository_id=$1 AND branch=$2 RETURNING branch,head_commit_id,updated_at")
         .bind(repo.id).bind(&name).fetch_optional(&mut *tx).await?.ok_or_else(|| missing(&name))?;
+    crate::webhooks::branch_deleted(
+        &mut tx,
+        &repo,
+        &user,
+        &name,
+        branch.head_commit_id.as_deref(),
+    )
+    .await?;
     tx.commit().await?;
     let details = format!(
         "Deleted branch at commit: {}",
@@ -477,6 +486,19 @@ pub async fn perform_merge(
     let branch = read(&mut *conn, repo.id, &target.branch)
         .await?
         .ok_or_else(|| missing(&target.branch))?;
+    if let Some(head) = branch.head_commit_id.as_deref() {
+        crate::webhooks::push(
+            state,
+            conn,
+            repo,
+            user,
+            &target.branch,
+            Some(target_id),
+            head,
+            None,
+        )
+        .await?;
+    }
     let branch = detailed(conn, repo, &branch).await?;
     Ok(response(message, branch, details))
 }

@@ -258,6 +258,65 @@ release mode is on, the default branch only changes through merges (direct pushe
 `POST /`, `GET /`, `GET /{id}`, `PUT /{id}`, `DELETE /{id}`, `POST /{id}/fetch-tasks`: Jira/HTTP task-source configuration
 used by releases (not repository-scoped).
 
+### 4.9 Webhooks - `/api/repositories/{repoKey}/webhooks` (perm `manage`)
+
+On a repository event the server POSTs JSON to every matching webhook. One delivery per webhook per triggering action; it
+is queued in the same transaction as the action and sent by a background worker.
+
+| Call | Body / query | Result |
+| --- | --- | --- |
+| `GET /` | | `{webhooks:[Webhook]}` |
+| `POST /` | `{url, events:[…], secret?, pathFilter?, branchFilter?, enabled?=true}` | 201 Webhook |
+| `GET /{id}` | | Webhook |
+| `PUT /{id}` | any subset of the create body; empty `secret`/`pathFilter`/`branchFilter` clears it | Webhook |
+| `DELETE /{id}` | | 204 |
+| `POST /{id}/test` | | Delivery (a `ping` event sent at once, one attempt, no retries) |
+| `GET /{id}/deliveries?limit=` | newest first, default 20, max 100 | `{deliveries:[Delivery]}` |
+| `POST /{id}/deliveries/{deliveryId}/redeliver` | | Delivery (copy of the payload, new `deliveryId`, sent at once, normal retries) |
+
+`Webhook` = `{id, url, events, pathFilter, branchFilter, enabled, hasSecret, createdAt, updatedAt, lastDelivery}`
+(`lastDelivery` = `{id,status,responseCode,createdAt}` or null). The secret is write-only and never returned.
+`Delivery` = `{id, deliveryId, event, status: pending|ok|failed, attempts, nextAttemptAt, responseCode, responseBody (first
+2000 chars), createdAt, deliveredAt, payload}`.
+
+Events: `push`, `branch.created`, `branch.deleted`, `tag.created`, `release.created`, `pull_request.opened`,
+`pull_request.merged`, `pull_request.closed`, `file.added`, `file.modified`, `file.deleted`, `file.moved`. Unknown event,
+empty list, non-http(s) URL -> 400 `invalid_request`.
+
+Filters: `branchFilter` is an exact branch name, or a prefix ending in `*` (`release/*`); it applies to push/file events,
+branch events, release events (default branch) and pull-request events (target branch); not to tags. `pathFilter` is a
+path prefix (`docs/`): the `files` array only lists matching files (a moved file matches on either path), and a webhook
+with a path filter, or one subscribed only to `file.*` events, fires only if at least one file matches.
+
+Request sent to the target: `POST` with `Content-Type: application/json` and headers `X-FullRepo-Event`,
+`X-FullRepo-Delivery` (= payload `deliveryId`) and, when a secret is set, `X-FullRepo-Signature: sha256=<hex HMAC-SHA256
+of the raw body with the secret>`. 10 s timeout, no redirects. Any 2xx is success; otherwise retries after 1m, 5m, 30m, 2h,
+12h (6 attempts in all), then `failed`.
+
+Push payload (`push`, also merges/PR merges and web commits, for the branch that moved):
+
+```json
+{"event":"push","deliveryId":"uuid","repository":{"key":"r","name":"R"},"branch":"main",
+ "before":"<old head or null>","after":"<new head>","pusher":{"uid":"","email":"","name":""},
+ "commits":[{"id":"","message":"","timestamp":"","authorUid":"","authorEmail":"","authorName":""}],
+ "files":[{"change":"added|modified|deleted|moved","path":"","oldPath":"(moved)","blobHash":"(not for deleted)",
+           "oldBlobHash":"(modified, deleted, moved)","size":123}]}
+```
+
+`files` compares the file maps of the old and new head; a blob hash removed at one path and added at another is `moved`.
+For a new branch, `before` is null and the comparison base is the commit it forked from. `commits` lists the new commits
+oldest first (at most the last 100). A webhook subscribed to `push` receives event `push` with all matching files; one
+subscribed only to `file.*` events receives only the subscribed change types, and `event` is `file.<change>` of the first
+change in the order moved, added, modified, deleted. Other events carry `repository`, `sender` (`{uid,email,name}`) and:
+`branch.created|deleted` `{branch, head}`, `tag.created` `{tag, commitId, message}`, `release.created` `{release}`,
+`pull_request.*` `{pullRequest}` (the pull-request JSON); `ping` carries `{hook}`.
+
+SSRF: targets that are or resolve to loopback, private, link-local, CGNAT, multicast or unspecified addresses are refused
+(create/update -> 400 `webhook_target_forbidden`; at delivery time the delivery fails) unless
+`fullrepo.webhooks.allow-private` (env `FULLREPO_WEBHOOKS_ALLOW_PRIVATE`) is true. Other settings:
+`fullrepo.webhooks.enabled` (worker on/off, default true), `poll-interval` (default `5s`). Errors: 404 `webhook_not_found`,
+404 `delivery_not_found`.
+
 ## 5. Response shapes
 
 ```

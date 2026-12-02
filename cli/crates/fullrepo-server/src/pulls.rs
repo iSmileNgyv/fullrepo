@@ -254,6 +254,14 @@ async fn create(
         .bind(repo.id).bind(input.title.as_deref().unwrap_or_default().trim()).bind(&input.description).bind(source).bind(target)
         .bind(source_tip).bind(target_tip).bind(now()).bind(user.user_id).fetch_one(&mut *tx).await?;
     let result = by_id(&mut *tx, repo.id, id).await?;
+    crate::webhooks::pull_request(
+        &mut tx,
+        &repo,
+        &user,
+        "pull_request.opened",
+        serde_json::to_value(&result).map_err(ApiError::internal)?,
+    )
+    .await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(result)))
 }
@@ -338,6 +346,16 @@ async fn change_status(
     .execute(&mut *tx)
     .await?;
     let result = by_id(&mut *tx, repo.id, id).await?;
+    if !reopening {
+        crate::webhooks::pull_request(
+            &mut tx,
+            &repo,
+            user,
+            "pull_request.closed",
+            serde_json::to_value(&result).map_err(ApiError::internal)?,
+        )
+        .await?;
+    }
     tx.commit().await?;
     Ok(Json(result))
 }
@@ -453,8 +471,9 @@ async fn merge_pull(
     .execute(&mut *tx)
     .await?;
     let result = by_id(&mut *tx, repo.id, id).await?;
+    let result = serde_json::to_value(result).map_err(ApiError::internal)?;
+    crate::webhooks::pull_request(&mut tx, &repo, &user, "pull_request.merged", result.clone())
+        .await?;
     tx.commit().await?;
-    Ok(Json(
-        serde_json::to_value(result).map_err(ApiError::internal)?,
-    ))
+    Ok(Json(result))
 }

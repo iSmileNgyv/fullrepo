@@ -17,6 +17,7 @@ chrono = { version = "0.4", features = ["serde"] }
 fullrepo-core = { path = "../fullrepo-core" }
 fullrepo-remote = { path = "../fullrepo-remote", default-features = false }
 futures-util = "0.3"
+hmac = "0.12"
 jsonwebtoken = "9"
 libc = "0.2"
 rand = "0.8"

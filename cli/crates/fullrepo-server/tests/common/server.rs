@@ -47,12 +47,17 @@ pub struct Server {
 
 impl Server {
     pub async fn start() -> Self {
-        Self::start_with(None, None).await
+        Self::start_with(None, None, |_| {}).await
+    }
+
+    /// Server whose configuration is adjusted by `tweak` before it starts.
+    pub async fn start_config(tweak: impl FnOnce(&mut Config)) -> Self {
+        Self::start_with(None, None, tweak).await
     }
 
     /// Server that also serves the web UI from `dir`.
     pub async fn start_web(dir: std::path::PathBuf) -> Self {
-        Self::start_with(None, Some(dir)).await
+        Self::start_with(None, Some(dir), |_| {}).await
     }
 
     pub async fn start_measured() -> (Self, Queries) {
@@ -61,10 +66,17 @@ impl Server {
         // Register a global dispatcher so SQLx's callsites can enable scoped query events.
         static INIT: std::sync::Once = std::sync::Once::new();
         INIT.call_once(|| tracing::subscriber::set_global_default(Registry::default()).unwrap());
-        (Self::start_with(Some(subscriber), None).await, queries)
+        (
+            Self::start_with(Some(subscriber), None, |_| {}).await,
+            queries,
+        )
     }
 
-    async fn start_with(subscriber: Option<Dispatch>, web_dir: Option<std::path::PathBuf>) -> Self {
+    async fn start_with(
+        subscriber: Option<Dispatch>,
+        web_dir: Option<std::path::PathBuf>,
+        tweak: impl FnOnce(&mut Config),
+    ) -> Self {
         let admin = PgPoolOptions::new().connect(DATABASE).await.unwrap();
         let schema = format!("fullrepo_tests_{}", uuid::Uuid::new_v4().simple());
         sqlx::query(&format!("CREATE SCHEMA {schema}"))
@@ -101,6 +113,7 @@ impl Server {
         auth.cookie_secure = false;
         auth.jwks_refetch_cooldown_seconds = 0;
         auth.bootstrap_admins = vec!["root@contract.test".into()];
+        tweak(&mut config);
         let state = AppState::new(pool, config).unwrap();
         let mut router = state.router().unwrap();
         if let Some(subscriber) = subscriber {

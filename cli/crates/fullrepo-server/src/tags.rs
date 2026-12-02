@@ -107,6 +107,15 @@ async fn create(
             commit_not_found(&input.commit_id)
         });
     }
+    crate::webhooks::tag_created(
+        &mut tx,
+        &repo,
+        &user,
+        &name,
+        &input.commit_id,
+        input.message.as_deref(),
+    )
+    .await?;
     tx.commit().await?;
     Ok((
         StatusCode::CREATED,

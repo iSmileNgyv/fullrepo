@@ -1053,6 +1053,7 @@ dependencies = [
  "fullrepo-core",
  "fullrepo-remote",
  "futures-util",
+ "hmac",
  "jsonwebtoken",
  "libc",
  "rand 0.8.8",

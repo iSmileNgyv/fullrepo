@@ -23,6 +23,7 @@ mod sync;
 mod tags;
 mod web;
 mod web_auth;
+pub mod webhooks;
 
 use anyhow::{ensure, Result};
 use axum::{extract::DefaultBodyLimit, middleware, Router};
@@ -74,6 +75,10 @@ impl AppState {
             &config.fullrepo.security.master_key,
         )?);
         let oidc = Arc::new(oidc::Oidc::new(config.fullrepo.auth.clone()));
+        ensure!(
+            !config::duration(&config.fullrepo.webhooks.poll_interval)?.is_zero(),
+            "webhooks poll interval must be positive"
+        );
         Ok(Self {
             pool,
             config: Arc::new(config),
@@ -99,6 +104,7 @@ impl AppState {
             .merge(browse::routes())
             .merge(tags::routes())
             .merge(releases::routes())
+            .merge(webhooks::routes())
             .merge(repositories::routes())
             .layer(DefaultBodyLimit::max(128 * 1024 * 1024))
             .route_layer(middleware::from_fn_with_state(

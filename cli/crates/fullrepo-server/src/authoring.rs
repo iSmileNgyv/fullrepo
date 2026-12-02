@@ -214,6 +214,17 @@ async fn create(
     };
     commits::save(&mut tx, repo.id, &branch, std::slice::from_ref(&commit)).await?;
     commits::set_head(&mut tx, repo.id, &branch, Some(&commit.id)).await?;
+    crate::webhooks::push(
+        &state,
+        &mut tx,
+        &repo,
+        &user,
+        &branch,
+        commit.parent.as_deref(),
+        &commit.id,
+        Some(std::slice::from_ref(&commit)),
+    )
+    .await?;
     tx.commit().await?;
     Ok((
         StatusCode::CREATED,

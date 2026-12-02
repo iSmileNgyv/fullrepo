@@ -281,6 +281,14 @@ async fn create(
             version_type: Some("MINOR".into()),
         });
     }
+    crate::webhooks::release_created(
+        &mut tx,
+        &repo,
+        &user,
+        json!({"id":id,"version":version,"versionType":input.version_type,"message":input.message,
+            "snapshotCommitId":head,"createdBy":user.email}),
+    )
+    .await?;
     tx.commit().await?;
     Ok((
         StatusCode::CREATED,

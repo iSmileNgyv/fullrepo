@@ -532,6 +532,17 @@ async fn push(
     }
     commits::save(&mut tx, repo.id, branch, &batch).await?;
     commits::set_head(&mut tx, repo.id, branch, Some(&new_head)).await?;
+    crate::webhooks::push(
+        &state,
+        &mut tx,
+        &repo,
+        &user,
+        branch,
+        current.as_deref(),
+        &new_head,
+        Some(&batch),
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(
         json!({"branch":branch,"oldHead":current,"newHead":new_head}),

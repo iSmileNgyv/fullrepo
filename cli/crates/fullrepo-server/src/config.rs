@@ -52,6 +52,7 @@ pub struct Fullrepo {
     pub rate_limits: RateLimits,
     pub gc: Gc,
     pub web: Web,
+    pub webhooks: Webhooks,
 }
 
 /// Optional directory with the built web UI (`web/dist`), served at `/`.
@@ -203,6 +204,26 @@ impl Default for Gc {
     }
 }
 
+/// Outgoing webhooks. Private, loopback and link-local targets are refused (SSRF) unless
+/// `allow-private` is set, e.g. for services inside your own network.
+#[derive(Clone, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Webhooks {
+    pub enabled: bool,
+    pub allow_private: bool,
+    pub poll_interval: String,
+}
+
+impl Default for Webhooks {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            allow_private: false,
+            poll_interval: "5s".into(),
+        }
+    }
+}
+
 pub fn duration(raw: &str) -> Result<Duration> {
     let unit_at = raw
         .find(|ch: char| !ch.is_ascii_digit())
@@ -279,6 +300,9 @@ impl Config {
             "FULLREPO_GC_ENABLED" => config.fullrepo.gc.enabled,
             "FULLREPO_GC_GRACE_PERIOD" => config.fullrepo.gc.grace_period,
             "FULLREPO_GC_INTERVAL" => config.fullrepo.gc.interval,
+            "FULLREPO_WEBHOOKS_ENABLED" => config.fullrepo.webhooks.enabled,
+            "FULLREPO_WEBHOOKS_ALLOW_PRIVATE" => config.fullrepo.webhooks.allow_private,
+            "FULLREPO_WEBHOOKS_POLL_INTERVAL" => config.fullrepo.webhooks.poll_interval,
             "FULLREPO_RATE_LIMITS_LOGIN" => config.fullrepo.rate_limits.login,
             "FULLREPO_RATE_LIMITS_CONCURRENT_UPLOADS" => config.fullrepo.rate_limits.concurrent_uploads,
         );
