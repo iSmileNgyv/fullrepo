@@ -100,7 +100,10 @@ struct LoginQuery {
     return_to: Option<String>,
 }
 
-async fn login(State(state): State<AppState>, Params(query): Params<LoginQuery>) -> Result<Response> {
+async fn login(
+    State(state): State<AppState>,
+    Params(query): Params<LoginQuery>,
+) -> Result<Response> {
     let verifier = random_token()?;
     let flow_state = random_token()?;
     let nonce = random_token()?;
@@ -118,7 +121,8 @@ async fn login(State(state): State<AppState>, Params(query): Params<LoginQuery>)
         .execute(&state.pool)
         .await?;
     let auth = &state.config.fullrepo.auth;
-    let mut url = url::Url::parse(&state.oidc.public_endpoint("auth")).map_err(ApiError::internal)?;
+    let mut url =
+        url::Url::parse(&state.oidc.public_endpoint("auth")).map_err(ApiError::internal)?;
     url.query_pairs_mut()
         .append_pair("response_type", "code")
         .append_pair("client_id", &auth.web_client_id)
@@ -143,7 +147,12 @@ async fn login(State(state): State<AppState>, Params(query): Params<LoginQuery>)
 fn redirect_uri(state: &AppState) -> String {
     format!(
         "{}/auth/callback",
-        state.config.fullrepo.auth.public_base_url.trim_end_matches('/')
+        state
+            .config
+            .fullrepo
+            .auth
+            .public_base_url
+            .trim_end_matches('/')
     )
 }
 
@@ -181,7 +190,8 @@ async fn callback(
     .bind(now() - Duration::minutes(FLOW_TTL_MINUTES))
     .fetch_optional(&state.pool)
     .await?;
-    let (verifier, nonce, return_to) = flow.ok_or_else(|| login_failed("Login expired; try again"))?;
+    let (verifier, nonce, return_to) =
+        flow.ok_or_else(|| login_failed("Login expired; try again"))?;
     let tokens = state
         .oidc
         .exchange_code(&code, &verifier, &redirect_uri(&state))
@@ -217,7 +227,9 @@ async fn callback(
 
 fn token_error(error: TokenError) -> ApiError {
     match error {
-        TokenError::Rejected(message) => login_failed(&format!("Identity provider refused: {message}")),
+        TokenError::Rejected(message) => {
+            login_failed(&format!("Identity provider refused: {message}"))
+        }
         TokenError::Unavailable(message) => {
             tracing::warn!(%message, "token endpoint failed");
             idp_unavailable()
@@ -231,8 +243,7 @@ fn expiry(tokens: &TokenSet) -> (NaiveDateTime, NaiveDateTime) {
     let session = if tokens.refresh_token.is_none() {
         access
     } else if tokens.refresh_expires_in > 0 {
-        created
-            + Duration::seconds(tokens.refresh_expires_in).min(Duration::days(MAX_SESSION_DAYS))
+        created + Duration::seconds(tokens.refresh_expires_in).min(Duration::days(MAX_SESSION_DAYS))
     } else {
         created + Duration::days(MAX_SESSION_DAYS)
     };
@@ -449,7 +460,8 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Res
             .and_then(|token| state.master_key.decrypt(&token).ok());
     }
     let auth = &state.config.fullrepo.auth;
-    let mut url = url::Url::parse(&state.oidc.public_endpoint("logout")).map_err(ApiError::internal)?;
+    let mut url =
+        url::Url::parse(&state.oidc.public_endpoint("logout")).map_err(ApiError::internal)?;
     {
         let mut query = url.query_pairs_mut();
         query

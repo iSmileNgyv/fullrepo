@@ -179,8 +179,8 @@ pub async fn provision(state: &AppState, identity: &Identity, via: Via) -> Resul
                 && row.email_verified == identity.email_verified
                 && row.display_name == name
                 && (row.is_admin || !seed_admin);
-            let bind = identity.email_verified
-                && (!row.email_verified || row.email != identity.email);
+            let bind =
+                identity.email_verified && (!row.email_verified || row.email != identity.email);
             if unchanged {
                 (row, false)
             } else {

@@ -37,6 +37,7 @@ const DATABASE: &str = "postgres://fullrepo_user@localhost:55432/fullrepo_rs_tes
 
 pub struct Server {
     pub address: SocketAddr,
+    pub idp: super::idp::Idp,
     pub state: AppState,
     schema: String,
     admin: sqlx::PgPool,
@@ -87,12 +88,20 @@ impl Server {
             .unwrap();
         MIGRATOR.run(&pool).await.unwrap();
         let directory = tempfile::tempdir().unwrap();
+        let idp = super::idp::Idp::start().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
         let mut config = Config::default();
         config.fullrepo.storage.local.base_path = directory.path().to_owned();
         config.fullrepo.web.dir = web_dir;
+        let auth = &mut config.fullrepo.auth;
+        auth.issuer = idp.issuer.clone();
+        auth.web_client_secret = "test-secret".into();
+        auth.public_base_url = format!("http://{address}");
+        auth.cookie_secure = false;
+        auth.jwks_refetch_cooldown_seconds = 0;
+        auth.bootstrap_admins = vec!["root@contract.test".into()];
         let state = AppState::new(pool, config).unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
         let mut router = state.router().unwrap();
         if let Some(subscriber) = subscriber {
             router = router.layer(axum::middleware::from_fn(
@@ -111,6 +120,7 @@ impl Server {
         });
         Self {
             address,
+            idp,
             state,
             schema,
             admin,
@@ -125,6 +135,7 @@ impl Server {
 
     pub async fn close(self) {
         self.worker.abort();
+        self.idp.stop();
         self.state.pool.close().await;
         sqlx::query(&format!("DROP SCHEMA {} CASCADE", self.schema))
             .execute(&self.admin)

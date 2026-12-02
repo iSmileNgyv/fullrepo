@@ -1,3 +1,4 @@
+mod access;
 mod api_date;
 mod auth;
 mod authoring;
@@ -21,7 +22,6 @@ mod sync;
 mod tags;
 mod web;
 mod web_auth;
-mod access;
 
 use anyhow::{ensure, Result};
 use axum::{extract::DefaultBodyLimit, middleware, Router};
@@ -57,7 +57,10 @@ impl AppState {
             auth.issuer.starts_with("http://") || auth.issuer.starts_with("https://"),
             "fullrepo.auth.issuer must be an http(s) URL"
         );
-        ensure!(!auth.audience.is_empty(), "fullrepo.auth.audience is required");
+        ensure!(
+            !auth.audience.is_empty(),
+            "fullrepo.auth.audience is required"
+        );
         url::Url::parse(&auth.public_base_url)
             .map_err(|error| anyhow::anyhow!("invalid fullrepo.auth.public-base-url: {error}"))?;
         let gc = &config.fullrepo.gc;
@@ -102,10 +105,12 @@ impl AppState {
                 security::authenticate,
             ))
             .merge(auth::public_routes())
-            .merge(web_auth::routes().route_layer(middleware::from_fn_with_state(
-                self.clone(),
-                security::throttle,
-            )))
+            .merge(
+                web_auth::routes().route_layer(middleware::from_fn_with_state(
+                    self.clone(),
+                    security::throttle,
+                )),
+            )
             .route("/healthz", axum::routing::get(|| async { "ok" }))
             .fallback(web::fallback)
             .method_not_allowed_fallback(|| async {

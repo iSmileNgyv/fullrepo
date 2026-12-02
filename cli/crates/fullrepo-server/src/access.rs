@@ -49,10 +49,16 @@ async fn me_access(
     let mut resource = None;
     match query.resource.as_deref().filter(|value| !value.is_empty()) {
         None => {
-            roles.push(if user.is_admin { "platform_admin" } else { "user" });
+            roles.push(if user.is_admin {
+                "platform_admin"
+            } else {
+                "user"
+            });
             operations.push("repo.create".to_owned());
-            sources.push(json!({"permission":"repo.create","source":"authenticated_user",
-                "role_id":null,"grant_id":null,"resource_role":null,"via":null}));
+            sources.push(
+                json!({"permission":"repo.create","source":"authenticated_user",
+                "role_id":null,"grant_id":null,"resource_role":null,"via":null}),
+            );
             if user.is_admin {
                 operations.push("platform.admin".to_owned());
                 sources.push(json!({"permission":"platform.admin","source":"user_flag",

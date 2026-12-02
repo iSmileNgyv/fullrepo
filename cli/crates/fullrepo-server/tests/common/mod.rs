@@ -2,7 +2,9 @@
 #![allow(dead_code)]
 
 pub mod api_client;
+pub mod idp;
 pub mod server;
+pub use idp::{mint, Spec};
 pub use server::Server;
 
 use base64::Engine;
@@ -15,6 +17,7 @@ use url::Url;
 #[derive(Clone)]
 pub struct Http {
     base: String,
+    pub issuer: String,
     agent: ureq::Agent,
 }
 
@@ -22,6 +25,7 @@ impl Http {
     pub fn new(server: &Server) -> Self {
         Self {
             base: server.base(),
+            issuer: server.idp.issuer.clone(),
             agent: ureq::AgentBuilder::new()
                 .redirects(0)
                 .timeout(std::time::Duration::from_secs(30))
@@ -152,7 +156,7 @@ impl Req {
         self.content_type = Some(content_type.to_string());
         self
     }
-    /// Fresh fake client IP (for the rate-limited auth endpoints).
+    /// Fresh fake client IP (for the rate-limited login endpoints).
     pub fn fresh_ip(self) -> Self {
         let ip = fake_ip();
         self.header("X-Forwarded-For", &ip)
@@ -211,10 +215,9 @@ impl Req {
 #[derive(Clone)]
 pub struct User {
     pub email: String,
-    pub password: String,
     pub uid: String,
+    /// Keycloak-style access token (RS256, audience `fullrepo-api`).
     pub access: String,
-    pub refresh: String,
 }
 
 impl User {
@@ -224,29 +227,25 @@ impl User {
 }
 
 impl Http {
-    pub fn register_with(&self, email: &str, password: &str, display: Option<&str>) -> Resp {
-        let mut body = json!({"email": email, "password": password});
-        if let Some(d) = display {
-            body["displayName"] = json!(d);
-        }
-        self.req("POST", "/api/auth/register")
-            .fresh_ip()
-            .json(&body)
-            .send()
+    /// A fresh Keycloak user: signs a token and makes one request so the server provisions it.
+    pub fn new_user(&self) -> User {
+        let id = uniq();
+        self.user_from(Spec::new(
+            &format!("sub-{id}"),
+            &format!("u-{id}@contract.test"),
+        ))
     }
 
-    pub fn new_user(&self) -> User {
-        let email = format!("u-{}@contract.test", uniq());
-        let password = "Secret-pass-1".to_string();
-        let v = self
-            .register_with(&email, &password, Some("Contract User"))
-            .ok();
+    pub fn user_from(&self, spec: Spec) -> User {
+        let access = mint(&self.issuer, &spec);
+        self.req("GET", "/api/auth/self")
+            .bearer(&access)
+            .send()
+            .expect(200);
         User {
-            email,
-            password,
-            uid: v["userUid"].as_str().unwrap().to_string(),
-            access: v["accessToken"].as_str().unwrap().to_string(),
-            refresh: v["refreshToken"].as_str().unwrap().to_string(),
+            email: spec.email.clone().unwrap(),
+            uid: spec.sub,
+            access,
         }
     }
 }

@@ -211,13 +211,16 @@ pub async fn request(State(state): State<AppState>, request: Request, next: Next
             .await;
         }
         let cors = &state.config.fullrepo.cors;
-        let mut response = if invalid_cors(&request, cors, &crate::web_auth::public_origin(&state)) {
+        let mut response = if invalid_cors(&request, cors, &crate::web_auth::public_origin(&state))
+        {
             ApiError::new(403, "cors_rejected", "Origin not allowed").into_response()
         } else {
             next.run(request).await
         };
         let status = response.status();
-        if status == StatusCode::TOO_MANY_REQUESTS && (path.starts_with("/api/auth/") || path.starts_with("/auth/")) {
+        if status == StatusCode::TOO_MANY_REQUESTS
+            && (path.starts_with("/api/auth/") || path.starts_with("/auth/"))
+        {
             audit(
                 &state,
                 &ip,

@@ -8,29 +8,20 @@ use fullrepo_core::ObjectId;
 use serde_json::{json, Value};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn auth_repo_permissions_and_refresh_rotation() {
+async fn auth_repo_permissions_and_token_revocation() {
     use base64::Engine;
     let server = Server::start().await;
     let base = format!("http://{}", server.address);
+    let issuer = server.idp.issuer.clone();
     let checks = tokio::task::spawn_blocking(move || {
         let req = |method, path, auth, body| request(base.clone(), method, path, auth, body);
         let (status, error) = req("GET", "/api/auth/self", None, None);
         assert_eq!(status, 401);
         assert_eq!(error["error"], "unauthorized");
-        let payload =
-            json!({"email":"jane@example.org","password":"password123","displayName":"Jane"});
-        let (status, register) = req("POST", "/api/auth/register", None, Some(payload.clone()));
-        assert_eq!(status, 200, "{register}");
-        let jwt = format!("Bearer {}", register["accessToken"].as_str().unwrap());
-        let (status, login) = req("POST", "/api/auth/login", None, Some(payload));
-        assert_eq!(status, 200, "{login}");
-        assert_eq!(login["userUid"], register["userUid"]);
-        let refresh = json!({"refreshToken":login["refreshToken"]});
-        assert_eq!(
-            req("POST", "/api/auth/refresh", None, Some(refresh.clone())).0,
-            200
+        let jwt = format!(
+            "Bearer {}",
+            common::idp::bearer(&issuer, "jane@example.org")
         );
-        assert_eq!(req("POST", "/api/auth/refresh", None, Some(refresh)).0, 401);
         let (status, repo) = req(
             "POST",
             "/api/repositories",
@@ -68,16 +59,13 @@ async fn auth_repo_permissions_and_refresh_rotation() {
 async fn push_stores_jsonb_and_browse_reads_merge_parent() {
     let server = Server::start().await;
     let base = format!("http://{}", server.address);
+    let issuer = server.idp.issuer.clone();
     let checks = tokio::task::spawn_blocking(move || {
         let req = |method, path, auth, body| request(base.clone(), method, path, auth, body);
-        let (status, register) = req(
-            "POST",
-            "/api/auth/register",
-            None,
-            Some(json!({"email":"push@example.org","password":"password123"})),
+        let jwt = format!(
+            "Bearer {}",
+            common::idp::bearer(&issuer, "push@example.org")
         );
-        assert_eq!(status, 200, "{register}");
-        let jwt = format!("Bearer {}", register["accessToken"].as_str().unwrap());
         assert_eq!(
             req(
                 "POST",

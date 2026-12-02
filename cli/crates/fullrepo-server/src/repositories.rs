@@ -622,8 +622,10 @@ async fn list_permissions(
     .fetch_all(&state.pool)
     .await?;
     for row in pending {
-        values.push(Permissions::read(&row)?.add_to(json!({"repoKey":key,"userUid":null,
-            "userEmail":row.try_get::<String,_>("email")?,"owner":false,"pending":true})));
+        values.push(
+            Permissions::read(&row)?.add_to(json!({"repoKey":key,"userUid":null,
+            "userEmail":row.try_get::<String,_>("email")?,"owner":false,"pending":true})),
+        );
     }
     Ok(Json(values))
 }
@@ -683,10 +685,10 @@ async fn set_permission(
                  ON CONFLICT (repository_id,email) DO UPDATE SET {assignments}"
             );
             let mut query = sqlx::query(&statement)
-            .bind(repo.id)
-            .bind(&email)
-            .bind(user.user_id)
-            .bind(now());
+                .bind(repo.id)
+                .bind(&email)
+                .bind(user.user_id)
+                .bind(now());
             for flag in permissions.0 {
                 query = query.bind(flag);
             }

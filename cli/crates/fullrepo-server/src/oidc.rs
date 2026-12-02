@@ -77,7 +77,11 @@ impl Claims {
                         .any(|ch| ch.is_whitespace() || ch.is_control())
             })
         {
-            return Err(ApiError::new(401, "email_invalid", "Token email is invalid"));
+            return Err(ApiError::new(
+                401,
+                "email_invalid",
+                "Token email is invalid",
+            ));
         }
         let verified = match &self.email_verified {
             Some(Value::Bool(value)) => *value,
@@ -156,7 +160,10 @@ impl Oidc {
         } else {
             &self.config.internal_issuer
         };
-        format!("{}/protocol/openid-connect/{name}", base.trim_end_matches('/'))
+        format!(
+            "{}/protocol/openid-connect/{name}",
+            base.trim_end_matches('/')
+        )
     }
 
     /// Validates signature (RS256 only), `iss`, `aud`, `exp` and `nbf` and returns the claims.
