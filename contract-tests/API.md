@@ -45,6 +45,7 @@ password login or refresh endpoint.
 
 * Missing or bad credentials anywhere else: 401 `unauthorized`.
 * `GET /api/auth/self` returns `tokenId` = the PAT or task token id for Basic auth (`null` otherwise) and `authMethod` (`bearer`, `session` or `pat`).
+  `actorKind` and `agent` come from the token for Basic auth. SSO bearers and sessions return `human` and `null`.
 * Emails are case-insensitive (stored lower-case).
 * **PATs are created only by SSO-authenticated callers** (bearer or session): `POST /api/auth/tokens` with a PAT -> 403 `sso_required`.
 * **Platform admin**: `fullrepo_users.is_admin`. Seeded from `fullrepo.auth.bootstrap_admins` (emails; only when the IdP reports `email_verified`). Admins have full rights on every repository (`source: PLATFORM_ADMIN`) and list all repositories.
@@ -132,12 +133,15 @@ Literal routes win over catch-alls (e.g. `/branches/merge/analyze`).
 |---|---|---|
 | `GET /config` | - (no credentials) | 200 AuthConfig: what a client needs to start a login |
 | `GET /self` | - | 200 Self |
-| `POST /tokens` | `{tokenName (3..100), expiresInDays? (1..3650; absent = never expires)}` | 200 TokenResponse (`rawToken` only here); SSO callers only (403 `sso_required` for a PAT) |
+| `POST /tokens` | `{tokenName (3..100), expiresInDays? (1..3650; absent = never expires), kind?=human, agent?}` | 200 TokenResponse (`rawToken` only here); SSO callers only (403 `sso_required` for a PAT) |
 | `GET /tokens` | - | 200 [TokenSummary], newest first |
 | `DELETE /tokens/{tokenId}` | - | 204, idempotent; another user's token -> 400. A PAT may revoke itself (`fr logout`) |
 | `GET /tokens/{tokenId}/permissions` | - | 200 [TokenPermission] |
 | `PUT /tokens/{tokenId}/permissions/{repoKey}` | all 10 flags | 200 TokenPermission (upsert) |
 | `DELETE /tokens/{tokenId}/permissions/{repoKey}` | - | 204, idempotent |
+
+Token `kind` is `human` or `ai`. An optional `agent` is allowed only for AI tokens. The server trims
+the label and requires 1–100 characters without control characters. Responses return `agent: null` when absent.
 
 ### 4.1.1 Access report - `GET /api/me/access[?resource=repo:<key>]`
 
@@ -195,12 +199,14 @@ The branch heads and PR status stay unchanged on denial.
 
 | Method & path | Perm | Request | Success |
 |---|---|---|---|
-| `POST /{repoKey}/task-tokens` | push | `{name, ttlMinutes?=120, writablePaths, canMerge?=false}` | 201 TaskTokenCreated |
+| `POST /{repoKey}/task-tokens` | push | `{name, ttlMinutes?=120, writablePaths, canMerge?=false, kind?=ai, agent?}` | 201 TaskTokenCreated |
 | `GET /{repoKey}/task-tokens` | own or manage | - | 200 `{"tokens":[TaskTokenSummary…]}`, newest first |
 | `DELETE /{repoKey}/task-tokens/{id}` | own or manage | - | 204, idempotent while the token is retained |
 | `GET /{repoKey}/tokens` | manage | - | 200 `{"tokens":[RepositoryToken…]}` for the Protected paths picker |
 
 Task tokens can be issued using an SSO session, an SSO bearer token, or Basic auth with an existing token.
+Task tokens default to `kind: ai`. An AI parent can only issue AI task tokens (`kind: human` -> 400
+`invalid_request` on `kind`). The child inherits the AI parent's agent when omitted.
 The creation response is the only place the raw token is returned. Use its `email` and `token` as Basic credentials.
 Names must be nonblank and at most 255 characters. `ttlMinutes` is an integer from 1 through 10080.
 `writablePaths` contains 1–50 Protected paths patterns (section 4.2.1). Each requested pattern must be writable
@@ -217,6 +223,35 @@ garbage collection purges them and their permissions and path rules, seven days 
 
 The picker includes active PATs and active task tokens for this repository owned by its owner or its members.
 An expired or revoked token uses the standard Basic auth failure (`401 unauthorized`).
+
+### 4.2.3 Repository audit
+
+| Method & path | Perm | Query | Success |
+|---|---|---|---|
+| `GET /{repoKey}/audit` | manage | `actor?=ai\|human`, `outcome?=allowed\|blocked\|failed`, `action?`, `tokenId?`, `before?`, `limit?=50` (1..200) | 200 AuditPage |
+| `GET /{repoKey}/audit/summary` | manage | `days?=7` (1..90) | 200 AuditSummary |
+
+Both endpoints return 403 `permission_denied` for task tokens. Events sort by descending id. To continue,
+pass `nextBefore` as `before`. A null cursor indicates the last page. The summary groups AI events by agent
+(including a null group), sorts by event count descending and counts distinct token ids per group.
+
+Successful push, commit creation, branch and tag creation/deletion, merges and token creation/revocation
+are recorded after persistence. PAT mutations are account-level events. AI GET/HEAD requests on repository
+routes record `repo.read` with the path suffix (without the query) and the matched route template.
+Authenticated 403s on repository and PAT management routes record `blocked` with the API error code.
+A `path_forbidden` event includes up to 20 denied paths in `details.paths`. Other AI 4xx/5xx on repository
+routes record `failed`. Audit events store metadata only, including the token prefix when Basic auth is used.
+
+| Action | Target | Details |
+|---|---|---|
+| `repo.read` | repository path suffix | `{route}` |
+| `push` | branch | `{branch, from, to, commits, paths}` (counts for commits and paths) |
+| `commit.create` | branch | `{branch, commit, paths}` (path count) |
+| `branch.create`, `branch.delete` | branch | `{}` |
+| `tag.create`, `tag.delete` | tag | `{}` |
+| `merge` | target branch | `{source, target, commit, pullId?}` |
+| `token.create` | token name | `{tokenId, kind, agent, writablePaths?, canMerge?, expiresAt}` (up to 20 paths) |
+| `token.revoke` | token name | `{tokenId}` |
 
 ### 4.3 Browsing (perm `read`)
 
@@ -379,16 +414,18 @@ SSRF: targets that are or resolve to loopback, private, link-local, CGNAT, multi
 ## 5. Response shapes
 
 ```
-Self                {userId, userUid, email, displayName|null, isAdmin, tokenId|null, authMethod: bearer|session|pat}
+Self                {userId, userUid, email, displayName|null, isAdmin, tokenId|null, authMethod: bearer|session|pat, actorKind: human|ai, agent|null}
 AuthConfig          {issuer, audience, cliClientId, scopes, authorizationEndpoint, tokenEndpoint, deviceAuthorizationEndpoint, loginUrl, logoutUrl}
 AccessReport        {user_id, roles:[str], operations:[str], sources:[{permission, source, role_id|null, grant_id|null, resource_role|null, via|null}], resource|null, version}
-Self                {userId, userUid, email, tokenId|null}
-TokenResponse       {id, tokenName, rawToken, tokenPrefix, expiresAt|null, createdAt, lastUsedAt|null, revoked}
-TokenSummary        {id, tokenName, tokenPrefix, expiresAt|null, createdAt, lastUsedAt|null, revoked}
+TokenResponse       {id, tokenName, rawToken, tokenPrefix, expiresAt|null, createdAt, lastUsedAt|null, revoked, kind: human|ai, agent|null}
+TokenSummary        {id, tokenName, tokenPrefix, expiresAt|null, createdAt, lastUsedAt|null, revoked, kind: human|ai, agent|null}
 TokenPermission     {repoKey, <10 flags>}
-TaskTokenCreated    {id, name, token, email, expiresAt, repoKey, writablePaths:[str], canMerge}
-TaskTokenSummary    {id, name, ownerEmail, prefix, writablePaths:[str], canMerge, createdAt, expiresAt, lastUsedAt|null, revoked, parentTokenId|null}
+TaskTokenCreated    {id, name, token, email, expiresAt, repoKey, writablePaths:[str], canMerge, kind: human|ai, agent|null}
+TaskTokenSummary    {id, name, ownerEmail, prefix, writablePaths:[str], canMerge, createdAt, expiresAt, lastUsedAt|null, revoked, parentTokenId|null, kind: human|ai, agent|null}
 RepositoryToken     {id, name, ownerEmail, prefix, expiresAt|null, revoked}
+AuditPage           {events:[AuditEvent], nextBefore|null}
+AuditEvent          {id, occurredAt, actorKind: human|ai, agent|null, userEmail|null, tokenId|null, tokenName|null, tokenPrefix|null, action, target|null, outcome: allowed|blocked|failed, reason|null, details}
+AuditSummary        {since, total, ai, blocked, agents:[{agent|null, tokens, events, blocked, lastSeenAt}]}
 Permissions         {<10 flags>}
 RepoPermission      {repoKey, userUid, userEmail, owner, <10 flags>}
 EffectivePermission {source: OWNER|USER_REPO|TOKEN_OVERRIDE, tokenId|null, permissions:Permissions}

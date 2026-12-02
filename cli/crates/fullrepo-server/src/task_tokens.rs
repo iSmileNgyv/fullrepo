@@ -1,6 +1,6 @@
 use crate::{
-    api_date,
-    auth::{generate_token, lock_token_owner, now, revoke_tree, User},
+    api_date, audit,
+    auth::{generate_token, lock_token_owner, now, revoke_tree, token_identity, ActorKind, User},
     error::{ApiError, Input, Result},
     path_rules::{validate_rule_path, PathPolicy},
     repositories::{
@@ -45,6 +45,8 @@ fn default_ttl() -> i64 {
 #[serde(rename_all = "camelCase")]
 struct Create {
     name: String,
+    kind: Option<String>,
+    agent: Option<String>,
     #[serde(default = "default_ttl")]
     ttl_minutes: i64,
     writable_paths: Vec<String>,
@@ -90,6 +92,20 @@ async fn create(
 ) -> Result<(StatusCode, Json<Value>)> {
     check_key(&key)?;
     input.validate()?;
+    if user.actor_kind == ActorKind::Ai && input.kind.as_deref() == Some("human") {
+        return Err(ApiError::validation(
+            "kind",
+            "AI tokens may only create AI task tokens",
+        ));
+    }
+    let agent = input.agent.or_else(|| {
+        if user.actor_kind == ActorKind::Ai {
+            user.agent.clone()
+        } else {
+            None
+        }
+    });
+    let (kind, agent) = token_identity(input.kind.as_deref(), ActorKind::Ai, agent)?;
     let repo = repository(&state.pool, &key).await?;
     let (token, prefix, hash) = generate_token().await?;
     let mut tx = state.pool.begin().await?;
@@ -153,11 +169,11 @@ async fn create(
 
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO fullrepo_user_tokens
-             (user_id,token_name,token_hash,token_prefix,created_at,expires_at,is_revoked,repository_id,parent_token_id)
-         VALUES ($1,$2,$3,$4,$5,$6,false,$7,$8) RETURNING id",
+             (user_id,token_name,token_hash,token_prefix,created_at,expires_at,is_revoked,repository_id,parent_token_id,kind,agent)
+         VALUES ($1,$2,$3,$4,$5,$6,false,$7,$8,$9,$10) RETURNING id",
     )
     .bind(user.user_id).bind(&input.name).bind(hash).bind(prefix).bind(created).bind(expires)
-    .bind(repo.id).bind(user.token_id).fetch_one(&mut *tx).await?;
+    .bind(repo.id).bind(user.token_id).bind(kind.as_str()).bind(&agent).fetch_one(&mut *tx).await?;
     save_permission(&mut *tx, repo.id, id, permissions, true).await?;
     // Insert the root read rule first so an explicit "/" grant can take precedence.
     sqlx::query(
@@ -173,13 +189,18 @@ async fn create(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    let can_merge = permissions.allows(Access::Merge);
+    let expires_at = api_date::format(expires);
+    audit::allowed(&state.pool, &user, Some(repo.id), "token.create", &input.name,
+        json!({"tokenId":id,"kind":kind,"agent":agent,"writablePaths":input.writable_paths.iter().take(20).collect::<Vec<_>>(),
+               "canMerge":can_merge,"expiresAt":expires_at})).await;
 
     Ok((
         StatusCode::CREATED,
         Json(json!({
             "id": id, "name": input.name, "token": token, "email": user.email,
-            "expiresAt": api_date::format(expires), "repoKey": repo.key, "writablePaths": input.writable_paths,
-            "canMerge": permissions.allows(Access::Merge)
+            "expiresAt": expires_at, "repoKey": repo.key, "writablePaths": input.writable_paths,
+            "canMerge": can_merge, "kind": kind, "agent": agent
         })),
     ))
 }
@@ -188,6 +209,8 @@ async fn create(
 #[serde(rename_all = "camelCase")]
 struct Summary {
     id: i64,
+    kind: String,
+    agent: Option<String>,
     name: String,
     owner_email: String,
     prefix: String,
@@ -232,7 +255,7 @@ async fn list(
         "SELECT t.id,t.token_name AS name,u.email AS owner_email,t.token_prefix AS prefix,
                 ARRAY(SELECT path FROM fullrepo_path_rules
                       WHERE token_id=t.id AND task_scope AND access='write' ORDER BY id) AS writable_paths,
-                p.can_merge,t.created_at,t.expires_at,t.last_used_at,t.is_revoked AS revoked,t.parent_token_id
+                p.can_merge,t.created_at,t.expires_at,t.last_used_at,t.is_revoked AS revoked,t.parent_token_id,t.kind,t.agent
          FROM fullrepo_user_tokens t
          JOIN fullrepo_users u ON u.id=t.user_id
          JOIN fullrepo_token_permissions p ON p.token_id=t.id AND p.repository_id=t.repository_id
@@ -250,8 +273,8 @@ async fn revoke(
 ) -> Result<StatusCode> {
     let (repo_id, manage) = visibility(&state, &user, &key).await?;
     let mut tx = state.pool.begin().await?;
-    let owner: i64 = sqlx::query_scalar(
-        "SELECT user_id FROM fullrepo_user_tokens WHERE repository_id=$1 AND id=$2",
+    let (owner, name): (i64, String) = sqlx::query_as(
+        "SELECT user_id,token_name FROM fullrepo_user_tokens WHERE repository_id=$1 AND id=$2",
     )
     .bind(repo_id)
     .bind(id)
@@ -266,6 +289,15 @@ async fn revoke(
     lock_token_owner(&mut tx, owner).await?;
     revoke_tree(&mut tx, id).await?;
     tx.commit().await?;
+    audit::allowed(
+        &state.pool,
+        &user,
+        Some(repo_id),
+        "token.revoke",
+        &name,
+        json!({"tokenId":id}),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 

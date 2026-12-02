@@ -1,5 +1,5 @@
 use crate::{
-    api_date,
+    api_date, audit,
     auth::{now, User},
     browse::branch_name,
     commits::{self, Graph, Snapshot},
@@ -234,6 +234,15 @@ async fn create(
     let result = detailed(&mut tx, &repo, &branch).await?;
     crate::webhooks::branch_created(&mut tx, &repo, &user, name, head.as_deref()).await?;
     tx.commit().await?;
+    audit::allowed(
+        &state.pool,
+        &user,
+        Some(repo.id),
+        "branch.create",
+        name,
+        json!({}),
+    )
+    .await;
     Ok((
         StatusCode::CREATED,
         response("Branch created successfully", result, details),
@@ -283,6 +292,15 @@ async fn delete(
     )
     .await?;
     tx.commit().await?;
+    audit::allowed(
+        &state.pool,
+        &user,
+        Some(repo.id),
+        "branch.delete",
+        &name,
+        json!({}),
+    )
+    .await;
     let details = format!(
         "Deleted branch at commit: {}",
         branch.head_commit_id.as_deref().unwrap_or("null")
@@ -403,6 +421,7 @@ async fn merge_branch(
     let mut tx = state.pool.begin().await?;
     lock(&mut tx, repo.id).await?;
     let dry = input.dry_run;
+    let source = input.source_branch.clone();
     let output = perform_merge(&state, &mut tx, &repo, &user, input).await;
     if dry {
         tx.rollback().await?;
@@ -410,6 +429,18 @@ async fn merge_branch(
     }
     let output = output?;
     tx.commit().await?;
+    let branch = &output.0["branch"];
+    if let Some(target) = branch["branchName"].as_str() {
+        audit::allowed(
+            &state.pool,
+            &user,
+            Some(repo.id),
+            "merge",
+            target,
+            json!({"source":source,"target":target,"commit":branch["headCommitId"]}),
+        )
+        .await;
+    }
     Ok(output)
 }
 

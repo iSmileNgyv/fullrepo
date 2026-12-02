@@ -162,25 +162,31 @@ pub async fn authenticate(
     if request.method() != Method::OPTIONS {
         match auth::authenticate(&state, request.headers(), request.method()).await {
             Ok(user) => {
-                if user.task_repository_id.is_some() {
-                    let route = request
-                        .extensions()
-                        .get::<MatchedPath>()
-                        .map(MatchedPath::as_str);
-                    let scoped = route.is_some_and(|path| {
-                        path == "/api/repositories/{key}"
-                            || path.starts_with("/api/repositories/{key}/")
-                    });
-                    let identity = matches!(route, Some("/api/auth/self" | "/api/me/access"))
-                        || (route == Some("/api/auth/tokens") && request.method() == Method::POST);
-                    if !scoped && !identity {
-                        return ApiError::forbidden("Task token is scoped to a repository")
-                            .into_response();
-                    }
-                }
                 request.extensions_mut().insert(user);
             }
             Err(error) => return error.into_response(),
+        }
+    }
+    next.run(request).await
+}
+
+pub async fn task_scope(request: Request, next: Next) -> Response {
+    if request
+        .extensions()
+        .get::<auth::User>()
+        .is_some_and(|user| user.task_repository_id.is_some())
+    {
+        let route = request
+            .extensions()
+            .get::<MatchedPath>()
+            .map(MatchedPath::as_str);
+        let scoped = route.is_some_and(|path| {
+            path == "/api/repositories/{key}" || path.starts_with("/api/repositories/{key}/")
+        });
+        let identity = matches!(route, Some("/api/auth/self" | "/api/me/access"))
+            || (route == Some("/api/auth/tokens") && request.method() == Method::POST);
+        if !scoped && !identity {
+            return ApiError::forbidden("Task token is scoped to a repository").into_response();
         }
     }
     next.run(request).await

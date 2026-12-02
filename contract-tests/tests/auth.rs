@@ -9,6 +9,8 @@ fn token_response_shape() -> T {
         ("tokenName", T::Str),
         ("rawToken", T::Str),
         ("tokenPrefix", T::Str),
+        ("kind", T::Str),
+        ("agent", T::OptStr),
         ("expiresAt", T::OptDt),
         ("createdAt", T::Dt),
         ("lastUsedAt", T::OptDt),
@@ -21,6 +23,8 @@ fn token_summary_shape() -> T {
         ("id", T::Int),
         ("tokenName", T::Str),
         ("tokenPrefix", T::Str),
+        ("kind", T::Str),
+        ("agent", T::OptStr),
         ("expiresAt", T::OptDt),
         ("createdAt", T::Dt),
         ("lastUsedAt", T::OptDt),
@@ -139,6 +143,8 @@ fn self_with_jwt() {
             ("isAdmin", T::Bool),
             ("tokenId", T::OptInt),
             ("authMethod", T::Str),
+            ("actorKind", T::Str),
+            ("agent", T::OptStr),
         ]),
     );
     assert_eq!(v["email"], json!(u.email));

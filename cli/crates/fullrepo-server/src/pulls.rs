@@ -1,5 +1,5 @@
 use crate::{
-    api_date,
+    api_date, audit,
     auth::{now, User},
     branches::{self, Merge},
     browse::branch_name,
@@ -444,8 +444,8 @@ async fn merge_pull(
         &repo,
         &user,
         Merge {
-            source_branch: Some(pull.source_branch),
-            target_branch: Some(pull.target_branch),
+            source_branch: Some(pull.source_branch.clone()),
+            target_branch: Some(pull.target_branch.clone()),
             message: input.message,
             strategy: input.strategy,
             auto_resolve: input.auto_resolve,
@@ -475,5 +475,14 @@ async fn merge_pull(
     crate::webhooks::pull_request(&mut tx, &repo, &user, "pull_request.merged", result.clone())
         .await?;
     tx.commit().await?;
+    audit::allowed(
+        &state.pool,
+        &user,
+        Some(repo.id),
+        "merge",
+        &pull.target_branch,
+        json!({"source":pull.source_branch,"target":pull.target_branch,"commit":head,"pullId":id}),
+    )
+    .await;
     Ok(Json(result))
 }

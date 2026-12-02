@@ -92,13 +92,37 @@ impl From<std::io::Error> for ApiError {
     }
 }
 
+#[derive(Clone)]
+pub struct ErrorMetadata {
+    pub code: &'static str,
+    pub denied_paths: Vec<String>,
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let mut payload = json!({"error": self.code, "message": self.message});
         if let (Some(dest), Some(Value::Object(extra))) = (payload.as_object_mut(), self.extra) {
             dest.extend(extra);
         }
-        (self.status, Json(payload)).into_response()
+        let denied_paths = if self.code == "path_forbidden" {
+            payload
+                .get("paths")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .take(20)
+                .map(str::to_owned)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut response = (self.status, Json(payload)).into_response();
+        response.extensions_mut().insert(ErrorMetadata {
+            code: self.code,
+            denied_paths,
+        });
+        response
     }
 }
 

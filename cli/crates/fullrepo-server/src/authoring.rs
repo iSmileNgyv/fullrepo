@@ -4,6 +4,7 @@
 //! optimistic concurrency (`expectedParentCommit`). File content at a ref is already served by
 //! `GET /api/repositories/{key}/content/{path}?ref=`.
 use crate::{
+    audit,
     auth::User,
     branches::{self, missing},
     browse::{branch_name, ensure_writable, load_commit, path_name, save_blob},
@@ -234,6 +235,15 @@ async fn create(
     )
     .await?;
     tx.commit().await?;
+    audit::allowed(
+        &state.pool,
+        &user,
+        Some(repo.id),
+        "commit.create",
+        &branch,
+        json!({"branch":branch,"commit":commit.id,"paths":changed.len()}),
+    )
+    .await;
     Ok((
         StatusCode::CREATED,
         Json(
