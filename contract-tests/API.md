@@ -254,6 +254,7 @@ routes record `failed`. Audit events store metadata only, including the prefix o
 | `merge` | target branch | `{source, target, commit, pullId?}` |
 | `token.create` | token name | `{tokenId, kind, agent, writablePaths?, canMerge?, expiresAt}` (up to 20 paths) |
 | `token.revoke` | token name | `{tokenId}` |
+| `finding.create`, `finding.confirm`, `finding.status` | file path | see 4.11 |
 
 ### 4.3 Browsing (perm `read`)
 
@@ -432,7 +433,7 @@ POSTs return 413. A call above the shared per-token or per-user quota returns 42
 |---|---|---|
 | `initialize` | `{protocolVersion}` | Supported versions are `2025-11-25`, `2025-06-18`, and `2025-03-26`. An unsupported or absent version falls back to `2025-06-18`. Returns tool capabilities, server info and instructions. |
 | `ping` | - | `{}` |
-| `tools/list` | - | `{tools:[...]}` with JSON Schemas and read-only annotations for the nine tools below |
+| `tools/list` | - | `{tools:[...]}` with JSON Schemas and annotations for the tools below (read-only except the finding write tools) |
 | `tools/call` | `{name,arguments?}` | Tool result with `content` and `isError`, plus `structuredContent` on success |
 
 | Tool | Arguments |
@@ -446,8 +447,16 @@ POSTs return 413. A call above the shared per-token or per-user quota returns 42
 | `list_branches` | `{repo}` |
 | `list_pulls` | `{repo, status? (open, closed, merged), limit? (1..100, default 30), offset? (default 0)}` |
 | `get_pull` | `{repo, id (integer)}` |
+| `report_finding` | `{repo, ref, path, lineStart?, lineEnd?, category, severity, rule?, title, description?, pullId?}` (write, `read`) |
+| `list_findings` | `{repo, status?, severity?, category?, path?, branch?, pullId?, blocking?, before?, limit? (1..200)}` |
+| `get_finding` | `{repo, id (integer)}` |
+| `confirm_finding` | `{repo, id (integer)}` (write, `read`) |
+| `update_finding_status` | `{repo, id (integer), status, reason}` (write, `push`) |
 
 `repo` is the repository key. Tools use the same permissions and task-token scope as the REST endpoints.
+The three finding write tools (`readOnlyHint:false`, `destructiveHint:false`) are the only tools that
+`tools/call` accepts besides the read-only ones; each calls the REST endpoint in 4.11 as the caller, so the
+human-approval rule applies (an AI closing a blocking finding returns `isError:true`, `human_approval_required`).
 Results include one `{type:"text",text}` item. Successful JSON results provide compact JSON text and the
 corresponding structured value. Above 256 KiB, the text ends with a truncation line within that limit and
 the structured value contains `{truncated:true,message,partial}`, with the same capped text in `partial`.
@@ -469,6 +478,60 @@ Each `tools/call` records one `mcp.call` audit event for any actor. The target i
 details contain only `tool` and any applicable `ref`, `path`, or `id`. Internal reads do not add
 `repo.read` events.
 OAuth JWT calls to `/mcp` record `actorKind: ai` and `agent` from `azp` (trimmed to 100 characters, `oauth` if absent or unusable). REST JWT actions retain `actorKind: human` and `agent: null`.
+
+### 4.11 Findings - `/api/repositories/{repoKey}/findings`
+
+Concrete issues reported by humans and AI agents. Findings are never deleted (`DELETE` on any findings path
+is 405 `method_not_allowed`). The reporter identity always comes from the authenticated user.
+
+| Method & path | Perm | Success |
+|---|---|---|
+| `POST /findings` | read | 201 `{finding, created:true}`; 200 `{finding, created:false}` when the fingerprint already exists (the caller is added as reporter) |
+| `GET /findings` | read | 200 `{findings:[Finding], nextBefore}` |
+| `GET /findings/{id}` | read | 200 Finding plus `reporters` and `history` |
+| `POST /findings/{id}/confirm` | read | 200 `{finding, created:false}`; adds the caller as reporter, no status change |
+| `POST /findings/{id}/status` | push | 200 `{finding}` |
+| `GET /findings/stats?days=90` (1..365) | read | 200 `{agents:[{agent, actorKind, reported, confirmed, falsePositive, dismissed, fixed, open, precision}]}` |
+
+Create body `{ref, path, lineStart?, lineEnd?, category, severity, rule?, title, description?, pullId?}`.
+`category` is `security|bug|performance|quality|documentation|other`, `severity` is
+`info|low|medium|high|critical`. `ref` is a branch, tag or commit ID; the finding is tracked on that branch,
+otherwise on the default branch. `path` must be a file at that commit and the lines (1-based, inclusive;
+`lineEnd` defaults to `lineStart`; both omitted = whole file) must lie inside it. `title` 1..200, `rule`
+at most 128, `description` at most 10000 characters. `pullId` must belong to the repository. Invalid input is
+400 `invalid_request` with the field name in the message (an unknown `ref` is also 400).
+
+`fingerprint` is computed by the server: sha256 of `path`, `category`, `rule` (or the lowercased trimmed title)
+and a hash of the reported lines at `ref` (lines trimmed, blank lines dropped), so moved code keeps its
+fingerprint. A closed finding (`dismissed`, `false_positive`, `fixed`) stays closed when re-reported. A reporter
+counts once per `(actorKind, agent, user)`.
+
+Status body `{status, reason}` (`open|confirmed|dismissed|false_positive|fixed|needs_recheck`, reason 1..2000
+characters, status must differ from the current one). Closing a blocking finding (`severity` high/critical and
+status `open`, `confirmed` or `needs_recheck`; reported as `blocking`) as an AI actor is 403
+`human_approval_required`; a human actor (JWT or human PAT) may. Every change appends to the history; the creating
+report writes the first entry (`null` -> `open`, reason `reported`). History and reporters are oldest first.
+
+Finding: `{id, branch, commitId, pullId, path, lineStart, lineEnd, category, severity, rule, title, description,
+fingerprint, status, statusReason, statusChangedAt, blocking, createdAt, createdBy:{email, actorKind, agent,
+tokenName}, reporterCount}`. `history[]` entries: `{fromStatus, toStatus, reason, actor:{email, actorKind, agent},
+createdAt}` (all actor fields null for system changes); `reporters[]`: `{email, actorKind, agent, commitId,
+createdAt}`.
+
+List query: `status`, `severity` (comma lists), `category`, `path` (exact, or a prefix ending in `/`), `branch`,
+`pullId`, `agent`, `blocking` (`true|false`), `before` (id cursor), `limit` (1..200, default 50). Newest first;
+pass `nextBefore` as `before`. Stats group findings created in the window by the creator's `(actorKind, agent)`
+(`agent` null for humans); `open` counts `open` and `needs_recheck`; `precision = (confirmed+fixed) /
+(confirmed+fixed+falsePositive)` or null.
+
+Re-check: after a branch head update (push, `POST /commits`, branch merge, pull request merge), every `open` or
+`confirmed` finding on that branch whose file was deleted, or changed on the reported lines (whole-file findings:
+any change of the file; the old tip to new tip line diff is compared), becomes `needs_recheck` with a system
+history entry (null actor) and reason `code changed in <first 8 characters of the new commit>`. This runs after
+the update commits and never fails it.
+
+Audit actions: `finding.create` (target path, `{findingId, severity, category, created}`), `finding.confirm`
+(`{findingId}`) and `finding.status` (`{findingId, from, to}`). Descriptions are never audited.
 
 ## 5. Response shapes
 

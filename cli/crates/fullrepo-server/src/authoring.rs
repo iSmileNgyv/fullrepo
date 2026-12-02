@@ -244,6 +244,14 @@ async fn create(
         json!({"branch":branch,"commit":commit.id,"paths":changed.len()}),
     )
     .await;
+    crate::findings::recheck(
+        &state,
+        repo.id,
+        &branch,
+        commit.parent.as_deref(),
+        &commit.id,
+    )
+    .await;
     Ok((
         StatusCode::CREATED,
         Json(

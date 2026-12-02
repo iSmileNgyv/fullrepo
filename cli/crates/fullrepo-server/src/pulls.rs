@@ -457,6 +457,7 @@ async fn merge_pull(
         ));
     }
     let dry = input.dry_run;
+    let old_head = crate::commits::head(&mut tx, repo.id, &pull.target_branch).await?;
     let merged = branches::perform_merge(
         &state,
         &mut tx,
@@ -503,5 +504,15 @@ async fn merge_pull(
         json!({"source":pull.source_branch,"target":pull.target_branch,"commit":head,"pullId":id}),
     )
     .await;
+    if let Some(head) = head {
+        crate::findings::recheck(
+            &state,
+            repo.id,
+            &pull.target_branch,
+            old_head.as_deref(),
+            head,
+        )
+        .await;
+    }
     Ok(Json(result))
 }

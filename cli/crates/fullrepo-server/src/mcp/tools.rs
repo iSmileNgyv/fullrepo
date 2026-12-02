@@ -34,6 +34,9 @@ struct Rest {
     path_arg: Option<&'static str>,
     query: &'static [&'static str],
     shape: Shape,
+    // Appended after the path argument; the JSON body of a write is `body` taken from the arguments.
+    suffix: &'static str,
+    body: &'static [&'static str],
 }
 
 pub(super) struct Tool {
@@ -44,11 +47,12 @@ pub(super) struct Tool {
     // REST handlers enforce this permission on each dispatch.
     permission: Option<Access>,
     pub read_only: bool,
+    pub write_enabled: bool,
     destructive: bool,
     rest: Rest,
 }
 
-pub(super) static TOOLS: LazyLock<[Tool; 9]> = LazyLock::new(|| {
+pub(super) static TOOLS: LazyLock<[Tool; 14]> = LazyLock::new(|| {
     let string = json!({"type":"string"});
     let segment = json!({"type":"string","minLength":1});
     let array = json!({"type":"array","items":{"type":"object"}});
@@ -178,6 +182,84 @@ pub(super) static TOOLS: LazyLock<[Tool; 9]> = LazyLock::new(|| {
             (&["repo", "id"], json!({"repo":segment,"id":integer})),
             (&["id", "status"], json!({"id":integer,"status":string})),
         ),
+        write(
+            read(
+                "report_finding",
+                "Report a concrete issue (bug, vulnerability, performance or quality problem) at a file and line range. \
+                 Report only issues you can point to with file and lines; do not report guesses or style nits. \
+                 Re-reporting an existing issue is fine: it is deduplicated and counts as a confirmation by you. \
+                 You cannot close blocking (high/critical) findings; a human decides.",
+                ("/findings", None, &[], Shape::Json),
+                (
+                    &["repo", "ref", "path", "category", "severity", "title"],
+                    json!({"repo":segment,"ref":{"type":"string","minLength":1,"description":"Branch, tag or commit ID you looked at."},
+                        "path":segment,"lineStart":{"type":"integer","minimum":1},"lineEnd":{"type":"integer","minimum":1},
+                        "category":{"type":"string","enum":["security","bug","performance","quality","documentation","other"]},
+                        "severity":{"type":"string","enum":["info","low","medium","high","critical"]},
+                        "rule":string,"title":segment,"description":string,"pullId":integer}),
+                ),
+                (&["finding", "created"], json!({"finding":{"type":"object"},"created":{"type":"boolean"}})),
+            ),
+            Access::Read,
+            "",
+            &["ref", "path", "lineStart", "lineEnd", "category", "severity", "rule", "title", "description", "pullId"],
+        ),
+        read(
+            "list_findings",
+            "List findings of a repository, newest first, filtered by status, severity, category, path, branch, pull request or blocking.",
+            (
+                "/findings",
+                None,
+                &["status", "severity", "category", "path", "branch", "pullId", "blocking", "before", "limit"],
+                Shape::Json,
+            ),
+            (
+                &["repo"],
+                json!({"repo":segment,"status":string,"severity":string,"category":string,"path":string,
+                    "branch":string,"pullId":integer,"blocking":{"type":"boolean"},"before":integer,
+                    "limit":{"type":"integer","minimum":1,"maximum":200}}),
+            ),
+            (&["findings", "nextBefore"], json!({"findings":array,"nextBefore":{"anyOf":[{"type":"integer"},{"type":"null"}]}})),
+        ),
+        read(
+            "get_finding",
+            "Read one finding with its reporters and status history.",
+            ("/findings/", Some("id"), &[], Shape::Json),
+            (&["repo", "id"], json!({"repo":segment,"id":integer})),
+            (&["id", "status"], json!({"id":integer,"status":string})),
+        ),
+        write(
+            read(
+                "confirm_finding",
+                "Confirm an existing finding you independently verified; you are added as a reporter. \
+                 Two independent reporters make a finding more trustworthy. Only confirm what you checked yourself.",
+                ("/findings/", Some("id"), &[], Shape::Json),
+                (&["repo", "id"], json!({"repo":segment,"id":integer})),
+                (&["finding", "created"], json!({"finding":{"type":"object"},"created":{"type":"boolean"}})),
+            ),
+            Access::Read,
+            "/confirm",
+            &[],
+        ),
+        write(
+            read(
+                "update_finding_status",
+                "Change a finding's status (open, confirmed, dismissed, false_positive, fixed, needs_recheck) with a reason. \
+                 Requires push permission. AI actors cannot close (dismiss, false_positive, fixed) a blocking finding \
+                 (severity high/critical and still open); that needs a human.",
+                ("/findings/", Some("id"), &[], Shape::Json),
+                (
+                    &["repo", "id", "status", "reason"],
+                    json!({"repo":segment,"id":integer,
+                        "status":{"type":"string","enum":["open","confirmed","dismissed","false_positive","fixed","needs_recheck"]},
+                        "reason":segment}),
+                ),
+                (&["finding"], json!({"finding":{"type":"object"}})),
+            ),
+            Access::Push,
+            "/status",
+            &["status", "reason"],
+        ),
     ]
 });
 
@@ -210,6 +292,7 @@ fn read(
             Some(Access::Read)
         },
         read_only: true,
+        write_enabled: false,
         destructive: false,
         rest: Rest {
             method: Method::GET,
@@ -217,8 +300,26 @@ fn read(
             path_arg,
             query,
             shape,
+            suffix: "",
+            body: &[],
         },
     }
+}
+
+/// A write tool: POST with a JSON body. Permissions and rules are enforced by the REST handler.
+fn write(
+    mut tool: Tool,
+    permission: Access,
+    suffix: &'static str,
+    body: &'static [&'static str],
+) -> Tool {
+    tool.permission = Some(permission);
+    tool.read_only = false;
+    tool.write_enabled = true;
+    tool.rest.method = Method::POST;
+    tool.rest.suffix = suffix;
+    tool.rest.body = body;
+    tool
 }
 
 impl Tool {
@@ -279,7 +380,7 @@ impl Tool {
         structured_objects: bool,
     ) -> Result<Value, Failure> {
         let limit = state.config.fullrepo.mcp.max_response_bytes;
-        let request = |method, uri, page| dispatch(router, user, method, uri, page);
+        let request = |method, uri, page| dispatch(router, user, method, uri, page, None);
         if matches!(self.rest.shape, Shape::Repositories) {
             let list = if let Some(repo) = user.task_repository_id {
                 let key = crate::repositories::key_for_id(&state.pool, repo)
@@ -330,6 +431,7 @@ impl Tool {
             };
             uri.push_str(&value.as_str().map_or_else(|| value.to_string(), segment));
         }
+        uri.push_str(self.rest.suffix);
         let query = form_urlencoded::Serializer::new(String::new())
             .extend_pairs(self.rest.query.iter().filter_map(|&key| {
                 let value = argument(key);
@@ -351,7 +453,15 @@ impl Tool {
             limit: argument("limit").as_i64().unwrap(),
             offset: argument("offset").as_i64().unwrap(),
         });
-        let response = request(self.rest.method.clone(), uri, page).await?;
+        let body = (self.rest.method == Method::POST).then(|| {
+            let fields = self
+                .rest
+                .body
+                .iter()
+                .filter_map(|&key| Some((key.to_owned(), args.get(key)?.clone())));
+            Value::Object(fields.collect())
+        });
+        let response = dispatch(router, user, self.rest.method.clone(), uri, page, body).await?;
         if matches!(self.rest.shape, Shape::File) {
             return Ok(file_result(response, args["path"].as_str().unwrap(), limit));
         }
@@ -429,12 +539,17 @@ async fn dispatch(
     method: Method,
     path: String,
     page: Option<PullPage>,
+    body: Option<Value>,
 ) -> Result<ReadResponse, Failure> {
-    let mut request = Request::builder()
-        .method(method)
-        .uri(path)
-        .body(Body::empty())
-        .map_err(Failure::internal)?;
+    let mut builder = Request::builder().method(method).uri(path);
+    let body = match body {
+        Some(body) => {
+            builder = builder.header("content-type", "application/json");
+            Body::from(body.to_string())
+        }
+        None => Body::empty(),
+    };
+    let mut request = builder.body(body).map_err(Failure::internal)?;
     request.extensions_mut().insert(InternalUser(user.clone()));
     if let Some(page) = page {
         request.extensions_mut().insert(page);
@@ -676,6 +791,31 @@ mod tests {
                 "get_pull",
                 json!({"repo":"r","id":1}),
                 json!({"id":1,"status":"open"}),
+            ),
+            (
+                "report_finding",
+                json!({"repo":"r","ref":"main","path":"a","category":"bug","severity":"low","title":"t"}),
+                json!({"finding":{},"created":true}),
+            ),
+            (
+                "list_findings",
+                json!({"repo":"r"}),
+                json!({"findings":[],"nextBefore":null}),
+            ),
+            (
+                "get_finding",
+                json!({"repo":"r","id":1}),
+                json!({"id":1,"status":"open"}),
+            ),
+            (
+                "confirm_finding",
+                json!({"repo":"r","id":1}),
+                json!({"finding":{},"created":false}),
+            ),
+            (
+                "update_finding_status",
+                json!({"repo":"r","id":1,"status":"fixed","reason":"x"}),
+                json!({"finding":{}}),
             ),
         ];
         assert_eq!(cases.len(), TOOLS.len());

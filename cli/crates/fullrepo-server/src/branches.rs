@@ -422,6 +422,11 @@ async fn merge_branch(
     lock(&mut tx, repo.id).await?;
     let dry = input.dry_run;
     let source = input.source_branch.clone();
+    let target_name = input
+        .target_branch
+        .clone()
+        .unwrap_or_else(|| repo.default_branch.clone());
+    let old_head = commits::head(&mut tx, repo.id, &target_name).await?;
     let output = perform_merge(&state, &mut tx, &repo, &user, input).await;
     if dry {
         tx.rollback().await?;
@@ -440,6 +445,9 @@ async fn merge_branch(
             json!({"source":source,"target":target,"commit":branch["headCommitId"]}),
         )
         .await;
+        if let Some(new) = branch["headCommitId"].as_str() {
+            crate::findings::recheck(&state, repo.id, target, old_head.as_deref(), new).await;
+        }
     }
     Ok(output)
 }
