@@ -74,6 +74,14 @@ impl AppState {
         if mcp.audience.is_empty() {
             mcp.audience = format!("{}/mcp", auth.public_base_url.trim_end_matches('/'));
         }
+        ensure!(
+            !mcp.required_scope.is_empty()
+                && mcp
+                    .required_scope
+                    .bytes()
+                    .all(|byte| matches!(byte, b'!' | b'#'..=b'[' | b']'..=b'~')),
+            "fullrepo.mcp.required-scope must be a single OAuth scope token"
+        );
         let mcp_timeout = config::duration(&mcp.call_timeout)?;
         ensure!(
             !mcp_timeout.is_zero()

@@ -37,6 +37,7 @@ pub struct Spec {
     pub email_verified: bool,
     pub name: Option<String>,
     pub aud: Vec<String>,
+    pub scope: Option<String>,
     pub issuer: Option<String>,
     pub exp_in: i64,
     pub nbf_in: Option<i64>,
@@ -55,6 +56,7 @@ impl Spec {
             email_verified: true,
             name: Some("Test User".into()),
             aud: vec![AUDIENCE.into()],
+            scope: None,
             issuer: None,
             exp_in: 3600,
             nbf_in: None,
@@ -81,6 +83,9 @@ pub fn mint(issuer: &str, spec: &Spec) -> String {
     });
     if let Some(email) = &spec.email {
         claims["email"] = json!(email);
+    }
+    if let Some(scope) = &spec.scope {
+        claims["scope"] = json!(scope);
     }
     if let Some(name) = &spec.name {
         claims["name"] = json!(name);

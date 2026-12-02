@@ -2,7 +2,7 @@ use crate::{
     auth,
     config::Cors,
     error::ApiError,
-    mcp::{self, InternalUser},
+    mcp::{self, Challenge, InternalUser},
     AppState,
 };
 use axum::{
@@ -173,29 +173,34 @@ pub async fn authenticate(
         request.extensions_mut().insert(user);
     } else if request.method() != Method::OPTIONS {
         let config = &state.config.fullrepo;
-        let audiences = [config.auth.audience.as_str(), config.mcp.audience.as_str()];
-        let count = if request.uri().path() == "/mcp" { 2 } else { 1 };
-        match auth::authenticate(
-            &state,
-            request.headers(),
-            request.method(),
-            &audiences[..count],
-        )
-        .await
+        let is_mcp = request.uri().path() == "/mcp";
+        let (audience, scope) = if is_mcp {
+            (
+                config.mcp.audience.as_str(),
+                Some(config.mcp.required_scope.as_str()),
+            )
+        } else {
+            (config.auth.audience.as_str(), None)
+        };
+        match auth::authenticate(&state, request.headers(), request.method(), audience, scope).await
         {
             Ok(user) => {
                 request.extensions_mut().insert(user);
             }
             Err(error) => {
+                let insufficient_scope = error.code() == "insufficient_scope";
                 let mut response = error.into_response();
-                if request.uri().path() == "/mcp" && response.status() == StatusCode::UNAUTHORIZED {
-                    response.headers_mut().insert(
-                        header::WWW_AUTHENTICATE,
-                        mcp::challenge(
-                            &state,
-                            request.headers().contains_key(header::AUTHORIZATION),
-                        ),
-                    );
+                if is_mcp && (insufficient_scope || response.status() == StatusCode::UNAUTHORIZED) {
+                    let challenge = if insufficient_scope {
+                        Challenge::InsufficientScope
+                    } else if request.headers().contains_key(header::AUTHORIZATION) {
+                        Challenge::InvalidToken
+                    } else {
+                        Challenge::MissingToken
+                    };
+                    response
+                        .headers_mut()
+                        .insert(header::WWW_AUTHENTICATE, mcp::challenge(&state, challenge));
                 }
                 return response;
             }

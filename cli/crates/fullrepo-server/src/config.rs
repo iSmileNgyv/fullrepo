@@ -60,6 +60,7 @@ pub struct Fullrepo {
 #[serde(default, rename_all = "kebab-case")]
 pub struct Mcp {
     pub audience: String,
+    pub required_scope: String,
     pub scopes_supported: Vec<String>,
     pub calls_per_minute: u32,
     pub call_timeout: String,
@@ -71,7 +72,8 @@ impl Default for Mcp {
     fn default() -> Self {
         Self {
             audience: String::new(),
-            scopes_supported: vec!["fullrepo-mcp".into()],
+            required_scope: "mcp:tools".into(),
+            scopes_supported: vec!["mcp:tools".into()],
             calls_per_minute: 120,
             call_timeout: "30s".into(),
             max_request_bytes: 1024 * 1024,
@@ -331,6 +333,7 @@ impl Config {
             "FULLREPO_RATE_LIMITS_LOGIN" => config.fullrepo.rate_limits.login,
             "FULLREPO_RATE_LIMITS_CONCURRENT_UPLOADS" => config.fullrepo.rate_limits.concurrent_uploads,
             "FULLREPO_MCP_AUDIENCE" => config.fullrepo.mcp.audience,
+            "FULLREPO_MCP_REQUIRED_SCOPE" => config.fullrepo.mcp.required_scope,
             "FULLREPO_MCP_CALLS_PER_MINUTE" => config.fullrepo.mcp.calls_per_minute,
             "FULLREPO_MCP_CALL_TIMEOUT" => config.fullrepo.mcp.call_timeout,
             "FULLREPO_MCP_MAX_REQUEST_BYTES" => config.fullrepo.mcp.max_request_bytes,

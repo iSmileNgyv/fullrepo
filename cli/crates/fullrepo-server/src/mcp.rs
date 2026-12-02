@@ -12,9 +12,27 @@ use axum::{
 use serde_json::{json, Value};
 use tools::{capped_text, TOOLS};
 
-const PRIMARY_VERSION: &str = "2025-06-18";
-const LEGACY_VERSION: &str = "2025-03-26";
-const VERSIONS: &[&str] = &[PRIMARY_VERSION, LEGACY_VERSION, "2025-11-25"];
+pub(crate) struct ProtocolVersion {
+    name: &'static str,
+    repository_objects: bool,
+}
+
+const VERSIONS: &[ProtocolVersion] = &[
+    ProtocolVersion {
+        name: "2025-06-18",
+        repository_objects: true,
+    },
+    ProtocolVersion {
+        name: "2025-03-26",
+        repository_objects: false,
+    },
+    ProtocolVersion {
+        name: "2025-11-25",
+        repository_objects: true,
+    },
+];
+const PRIMARY_VERSION: &ProtocolVersion = &VERSIONS[0];
+const HEADER_FALLBACK: &ProtocolVersion = &VERSIONS[1];
 const METADATA: &str = "/.well-known/oauth-protected-resource";
 
 #[derive(Clone)]
@@ -56,17 +74,24 @@ async fn metadata(State(state): State<AppState>) -> Json<Value> {
         "resource_name":"FullRepo"}))
 }
 
-pub(crate) fn challenge(state: &AppState, rejected: bool) -> HeaderValue {
-    let error = if rejected {
-        ", error=\"invalid_token\""
-    } else {
-        ""
-    };
+pub(crate) enum Challenge {
+    MissingToken,
+    InvalidToken,
+    InsufficientScope,
+}
+
+pub(crate) fn challenge(state: &AppState, challenge: Challenge) -> HeaderValue {
     let base = public_base(state).replace('"', "%22").replace('\\', "%5C");
-    HeaderValue::from_str(&format!(
-        "Bearer resource_metadata=\"{base}{METADATA}/mcp\"{error}"
-    ))
-    .unwrap_or_else(|_| HeaderValue::from_static("Bearer"))
+    let metadata = format!("resource_metadata=\"{base}{METADATA}/mcp\"");
+    let value = match challenge {
+        Challenge::MissingToken => format!("Bearer {metadata}"),
+        Challenge::InvalidToken => format!("Bearer {metadata}, error=\"invalid_token\""),
+        Challenge::InsufficientScope => format!(
+            "Bearer error=\"insufficient_scope\", scope=\"{}\", {metadata}",
+            state.config.fullrepo.mcp.required_scope
+        ),
+    };
+    HeaderValue::from_str(&value).unwrap_or_else(|_| HeaderValue::from_static("Bearer"))
 }
 
 fn accepts_json(headers: &HeaderMap) -> bool {
@@ -121,14 +146,19 @@ fn rpc_error(id: &Value, status: StatusCode, code: i32, message: &str) -> Respon
         .into_response()
 }
 
-pub(crate) fn protocol(headers: &HeaderMap) -> Option<&str> {
+fn version(name: &str) -> Option<&'static ProtocolVersion> {
+    VERSIONS.iter().find(|version| version.name == name)
+}
+
+pub(crate) fn protocol(headers: &HeaderMap) -> Option<&'static ProtocolVersion> {
     let mut versions = headers.get_all("mcp-protocol-version").iter();
     match versions.next() {
-        None => Some(LEGACY_VERSION),
+        None => Some(HEADER_FALLBACK),
         Some(value) => value
             .to_str()
             .ok()
-            .filter(|version| VERSIONS.contains(version) && versions.next().is_none()),
+            .filter(|_| versions.next().is_none())
+            .and_then(version),
     }
 }
 
@@ -191,14 +221,14 @@ async fn handle(
     if id.is_none() && method != "tools/call" {
         return StatusCode::ACCEPTED.into_response();
     }
-    let structured_objects = protocol != LEGACY_VERSION;
+    let structured_objects = protocol.repository_objects;
     let result = match method {
         "initialize" => {
             let version = params["protocolVersion"]
                 .as_str()
-                .filter(|v| VERSIONS.contains(v))
+                .and_then(version)
                 .unwrap_or(PRIMARY_VERSION);
-            json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":false}},
+            json!({"protocolVersion":version.name,"capabilities":{"tools":{"listChanged":false}},
                 "serverInfo":{"name":"fullrepo","version":env!("CARGO_PKG_VERSION")},
                 "instructions":"FullRepo tools are read-only and scoped to the caller's repository access."})
         }

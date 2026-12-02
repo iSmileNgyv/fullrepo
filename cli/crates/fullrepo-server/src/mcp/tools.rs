@@ -485,20 +485,23 @@ pub(super) fn capped_text(text: &str, limit: usize) -> String {
         let end = text.floor_char_boundary(prefix);
         return format!("{}{NOTE}", &text[..end]);
     }
-    String::new()
+    text[..text.floor_char_boundary(limit)].to_owned()
+}
+
+fn truncated_result(partial: &str, mut value: Value, limit: usize) -> Value {
+    value["truncated"] = json!(true);
+    value["message"] = json!(format!(
+        "Result exceeded {limit} bytes; narrow the request (e.g. path, limit, patch=false)"
+    ));
+    value["partial"] = json!(partial);
+    success(partial, value)
 }
 
 fn json_result(value: Value, limit: usize) -> Value {
     let text = value.to_string();
     if text.len() > limit {
         let partial = capped_text(&text, limit);
-        let message = format!(
-            "Result exceeded {limit} bytes; narrow the request (e.g. path, limit, patch=false)"
-        );
-        return success(
-            &partial,
-            json!({"truncated":true,"message":message,"partial":partial}),
-        );
+        return truncated_result(&partial, json!({}), limit);
     }
     success(&text, value)
 }
@@ -510,13 +513,19 @@ fn file_result(response: ReadResponse, path: &str, limit: usize) -> Value {
         .filter(|text| !text.contains('\0'));
     let content = text.map(|text| &text[..text.floor_char_boundary(limit.min(size))]);
     let meta = json!({"path":path,"ref":response.reference,"commit":response.commit,"size":size,
-        "truncated":content.is_some() && size > limit,"binary":content.is_none(),"content":content});
-    match content {
-        Some(text) => success(text, meta),
-        None => success(
-            &capped_text(&format!("Binary file, {size} bytes"), limit),
-            meta,
-        ),
+        "truncated":false,"binary":content.is_none(),"content":content});
+    if let Some(content) = content {
+        return if size > limit {
+            truncated_result(content, meta, limit)
+        } else {
+            success(content, meta)
+        };
+    }
+    let label = format!("Binary file, {size} bytes");
+    if label.len() > limit {
+        truncated_result(&capped_text(&label, limit), meta, limit)
+    } else {
+        success(&label, meta)
     }
 }
 
@@ -546,7 +555,8 @@ mod tests {
             text["structuredContent"],
             json!({
                 "path":"file.txt","ref":"main","commit":"abc","size":3,
-                "truncated":true,"binary":false,"content":"1"
+                "truncated":true,"binary":false,"content":"1","partial":"1",
+                "message":"Result exceeded 2 bytes; narrow the request (e.g. path, limit, patch=false)"
             })
         );
         let binary = file_result(response(b"a\0"), "file.bin", 256);
@@ -558,6 +568,11 @@ mod tests {
                 "truncated":false,"binary":true,"content":null
             })
         );
+        let bounded_binary = file_result(response(b"a\0"), "file.bin", 2);
+        assert_eq!(bounded_binary["content"][0]["text"], "Bi");
+        assert_eq!(bounded_binary["structuredContent"]["partial"], "Bi");
+        assert_eq!(bounded_binary["structuredContent"]["truncated"], true);
+        assert!(bounded_binary["structuredContent"]["content"].is_null());
 
         let value = json!({"value":"42".repeat(100)});
         let result = json_result(value.clone(), 40);
@@ -570,6 +585,146 @@ mod tests {
                 "message":"Result exceeded 40 bytes; narrow the request (e.g. path, limit, patch=false)"
             })
         );
+    }
+
+    // Check the JSON Schema keywords used by the tool output schemas.
+    fn matches_schema(value: &Value, schema: &Value) -> bool {
+        let type_matches = match schema["type"].as_str() {
+            Some("object") => value.is_object(),
+            Some("array") => value.is_array(),
+            Some("string") => value.is_string(),
+            Some("integer") => value.is_i64() || value.is_u64(),
+            Some("boolean") => value.is_boolean(),
+            Some("null") => value.is_null(),
+            None => true,
+            Some(other) => panic!("Unhandled schema type {other}"),
+        };
+        type_matches
+            && schema.get("const").is_none_or(|expected| value == expected)
+            && schema["required"].as_array().is_none_or(|keys| {
+                keys.iter()
+                    .all(|key| value.get(key.as_str().unwrap()).is_some())
+            })
+            && schema["properties"].as_object().is_none_or(|properties| {
+                properties.iter().all(|(name, schema)| {
+                    value
+                        .get(name)
+                        .is_none_or(|field| matches_schema(field, schema))
+                })
+            })
+            && schema.get("items").is_none_or(|schema| {
+                value
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|item| matches_schema(item, schema))
+            })
+            && schema["anyOf"]
+                .as_array()
+                .is_none_or(|branches| branches.iter().any(|branch| matches_schema(value, branch)))
+    }
+
+    #[tokio::test]
+    async fn every_tool_matches_its_output_schema_with_and_without_truncation() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://unused@127.0.0.1/unused")
+            .unwrap();
+        let user = User {
+            user_id: 1,
+            user_uid: "unit-test".into(),
+            email: "unit@example.test".into(),
+            display_name: None,
+            is_admin: false,
+            token_id: None,
+            token_name: None,
+            token_prefix: None,
+            actor_kind: crate::auth::ActorKind::Human,
+            agent: None,
+            task_repository_id: None,
+            auth_method: crate::auth::Via::Bearer,
+        };
+        let cases = [
+            ("list_repositories", json!({}), json!([])),
+            ("get_tree", json!({"repo":"r"}), json!({"entries":[]})),
+            (
+                "read_file",
+                json!({"repo":"r","path":"file.txt"}),
+                json!(null),
+            ),
+            (
+                "list_commits",
+                json!({"repo":"r"}),
+                json!({"commits":[],"hasMore":false}),
+            ),
+            (
+                "get_commit",
+                json!({"repo":"r","ref":"main"}),
+                json!({"id":"abc"}),
+            ),
+            (
+                "compare",
+                json!({"repo":"r","base":"main","head":"topic"}),
+                json!({"headCommitId":"abc","files":[],"stats":{}}),
+            ),
+            ("list_branches", json!({"repo":"r"}), json!({"branches":[]})),
+            (
+                "list_pulls",
+                json!({"repo":"r"}),
+                json!({"pullRequests":[],"totalCount":0,"nextOffset":null}),
+            ),
+            (
+                "get_pull",
+                json!({"repo":"r","id":1}),
+                json!({"id":1,"status":"open"}),
+            ),
+        ];
+        assert_eq!(cases.len(), TOOLS.len());
+        for tool in TOOLS.iter() {
+            let (_, args, body) = cases
+                .iter()
+                .find(|(name, _, _)| *name == tool.name)
+                .unwrap();
+            let body = if tool.name == "read_file" {
+                "1é".to_owned()
+            } else {
+                body.to_string()
+            };
+            let router = Router::new().fallback(move || {
+                let body = body.clone();
+                async move { body }
+            });
+            let schema = &tool.wire(true)["outputSchema"];
+            for (limit, branch) in [(2, 1), (1024, 0)] {
+                let mut config = crate::config::Config::default();
+                config.fullrepo.mcp.max_response_bytes = limit;
+                let state = AppState::new(pool.clone(), config).unwrap();
+                let result = tool
+                    .run(&state, &router, &user, args, true)
+                    .await
+                    .unwrap_or_else(|error| panic!("{}: {}", tool.name, error.message));
+                let structured = &result["structuredContent"];
+                assert!(
+                    matches_schema(structured, schema),
+                    "{}: {structured}",
+                    tool.name
+                );
+                assert!(
+                    matches_schema(structured, &schema["anyOf"][branch]),
+                    "{}: {structured}",
+                    tool.name
+                );
+                let text = result["content"][0]["text"].as_str().unwrap();
+                assert!(text.len() <= limit);
+                if branch == 1 {
+                    assert_eq!(structured["partial"], text);
+                    if tool.name == "read_file" {
+                        assert_eq!(text, "1");
+                    }
+                } else {
+                    assert!(structured.get("partial").is_none());
+                }
+            }
+        }
     }
 
     #[tokio::test]

@@ -69,8 +69,8 @@ Results (`tools/call`):
 
 - `docs/MCP.md` (Azerbaijani prose, commands/config in English): what the endpoint is, how to create an
   AI token, and setup for Claude Code (`claude mcp add --transport http fullrepo <url>/mcp --header
-  "Authorization: Bearer <token>"`), Claude Desktop / claude.ai and ChatGPT (custom connectors need
-  OAuth — not supported yet; note it as the next step), plus a curl smoke test.
+  "Authorization: Bearer <token>"`), OAuth setup for Claude Desktop / claude.ai and ChatGPT
+  using the Keycloak checklist below, and a curl smoke test.
 - Web: new top-level page **"Connect AI"** (route `/connect`, link in the app header/user menu):
   shows the MCP URL (`<origin>/mcp`), a form to create an AI personal token
   (`POST /api/auth/tokens` with `kind: "ai"`, `agent`, `tokenName`, `expiresInDays`), shows the raw
@@ -85,20 +85,30 @@ Results (`tools/call`):
   `GET /.well-known/oauth-protected-resource/mcp` return the same
   [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728.html) document. It advertises
   `resource: "<public-base-url>/mcp"`, `authorization_servers: ["<auth.issuer>"]`,
-  `bearer_methods_supported: ["header"]`, `scopes_supported: ["fullrepo-mcp"]` by default
+  `bearer_methods_supported: ["header"]`, `scopes_supported: ["mcp:tools"]` by default
   and `resource_name: "FullRepo"`.
 - An MCP 401 sends
   `WWW-Authenticate: Bearer resource_metadata="<public-base-url>/.well-known/oauth-protected-resource/mcp"`.
   A rejected Authorization credential adds `, error="invalid_token"`.
-- JWT access tokens on `/mcp` must have the API audience or the configured MCP audience. The MCP
-  audience defaults to `<public-base-url>/mcp`. REST JWT authentication still requires the API
-  audience. Both use the configured issuer and ordinary FullRepo user provisioning. PATs and
-  task tokens sent with Bearer run the same active-user, expiry, revocation, lineage and
-  last-used checks as Basic. Internal dispatch passes the authenticated user in process.
-- The primary MCP protocol version is **2025-06-18**, with **2025-03-26** and **2025-11-25**
-  also supported. `initialize` echoes a supported version and otherwise selects the primary
-  version. Requests to `/mcp` accept any supported `MCP-Protocol-Version` header. An unsupported
-  or malformed header returns HTTP 400. A missing header uses 2025-03-26 compatibility.
+- JWT access tokens on `/mcp` must carry the configured MCP audience in `aud` and the required
+  scope as a space-separated token in `scope`. The defaults are `<public-base-url>/mcp` and
+  `mcp:tools`. JWTs with the API audience alone receive 401 on `/mcp`. REST JWT authentication
+  continues to require the API audience without a scope check. Both endpoints use the configured
+  issuer and ordinary FullRepo user provisioning. PATs and task tokens sent with Bearer run
+  the same active-user, expiry, revocation, lineage and last-used checks as Basic. Internal
+  dispatch passes the authenticated user in process.
+- An otherwise valid MCP JWT missing the required scope receives HTTP 403 `insufficient_scope`
+  with `WWW-Authenticate: Bearer error="insufficient_scope", scope="mcp:tools", resource_metadata="<public-base-url>/.well-known/oauth-protected-resource/mcp"`.
+- The server uses one version table. `initialize` echoes any supported version and uses the
+  primary version for an absent or unsupported value. Requests accept any supported
+  `MCP-Protocol-Version` header. An unsupported or malformed header returns HTTP 400.
+
+| Version | Fallback | `list_repositories` structured content |
+|---|---|---|
+| `2025-06-18` | Primary for `initialize` | `{repositories:[...]}`, with output schema |
+| `2025-03-26` | Missing request header | Array, with output schema omitted |
+| `2025-11-25` | | `{repositories:[...]}`, with output schema |
+
 - POST replies use JSON. An omitted `Accept` or a media range allowing `application/json`
   works, including the MCP client's combined JSON and SSE header. A header excluding JSON
   returns HTTP 406. The transport remains stateless and GET/DELETE with supported or omitted versions return 405.
@@ -119,9 +129,7 @@ authentication, with `Access::Read` when a task token lists its own repository v
 `list_pulls` and `get_pull` require `Access::Read` (`canRead`). REST handlers enforce
 authorization on every dispatch. The registry blocks calls to non-read-only tools.
 
-JSON results include structured content and output schemas. For 2025-06-18 and 2025-11-25,
-`list_repositories` returns the object `{repositories:[...]}`. The 2025-03-26 compatibility
-response preserves the B2 array and omits that tool's object output schema.
+JSON results include structured content and output schemas according to the version table.
 [Structured content specification](https://modelcontextprotocol.io/specification/2025-06-18/server/tools#structured-content)
 
 - `list_commits` accepts `limit` (1–100, default 30) and `fromCommit`. `nextCursor` is the last
@@ -133,18 +141,19 @@ response preserves the B2 array and omits that tool's object output schema.
 - `get_tree` returns at most 1,000 entries and indicates whether entries were truncated.
 - `get_commit.ref` accepts a branch, tag or commit ID. A commit ID or tag retains precedence
   over a branch with the same name. The optional diff uses the resolved commit ID.
-- The result limit bounds the UTF-8 text payload. Oversized JSON text ends with a truncation
-  notice when it fits. Its structured data includes `truncated: true`, a `message` with the limit
-  and ways to narrow the request, and `partial` with the same capped text. `read_file` returns
-  the same UTF-8 text or prefix in both views, with `content: null` in structured data for
-  invalid UTF-8 or NUL data.
+- The result limit bounds the UTF-8 text payload at a character boundary. Oversized JSON text ends
+  with a truncation notice when it fits. Every tool's output schema has a truncation branch with
+  `truncated: true`, a `message` with the limit and ways to narrow the request, and `partial`
+  with the same capped text. `read_file` also keeps its file metadata and returns a UTF-8 prefix
+  in `content` for truncated files. Invalid UTF-8 or NUL data gives `content: null`.
 
 All settings are under `fullrepo.mcp` in the config file, with environment overrides:
 
 | Setting | Environment variable | Default |
 |---|---|---|
 | `audience` | `FULLREPO_MCP_AUDIENCE` | `<public-base-url>/mcp` |
-| `scopes-supported` | `FULLREPO_MCP_SCOPES_SUPPORTED` (comma-separated) | `["fullrepo-mcp"]` |
+| `required-scope` | `FULLREPO_MCP_REQUIRED_SCOPE` | `mcp:tools` |
+| `scopes-supported` | `FULLREPO_MCP_SCOPES_SUPPORTED` (comma-separated) | `["mcp:tools"]` |
 | `calls-per-minute` | `FULLREPO_MCP_CALLS_PER_MINUTE` | `120` |
 | `call-timeout` | `FULLREPO_MCP_CALL_TIMEOUT` | `30s` |
 | `max-request-bytes` | `FULLREPO_MCP_MAX_REQUEST_BYTES` | `1048576` |
@@ -162,18 +171,17 @@ taken from tool payloads for audit.
 
 ### Keycloak checklist
 
-**Pending.** Keycloak configuration and end-to-end OAuth with claude.ai and ChatGPT were
-outside this implementation and have not been tested. According to the owner's 2026-12-02
-discovery snapshot, the issuer is `https://auth.iso.com.az/realms/iso`, PKCE advertises
-`plain` and `S256`, the realm publishes a dynamic registration endpoint at
-`/realms/iso/clients-registrations/openid-connect`, the RFC 8414 metadata endpoint returned 200,
-and the realm has no MCP-specific scope. [OIDC discovery](https://auth.iso.com.az/realms/iso/.well-known/openid-configuration)
-[RFC 8414 discovery](https://auth.iso.com.az/.well-known/oauth-authorization-server/realms/iso)
+Deployment and end-to-end checks are pending for Keycloak 26.8.2, realm `iso`
+(`https://auth.iso.com.az/realms/iso`).
 
-- Configure a DCR policy or pre-register public clients for claude.ai and ChatGPT. Require PKCE
-  S256 and register each client's exact redirect URIs.
-- Create and assign a client scope such as `fullrepo-mcp`. Add an audience mapper that puts the
-  MCP audience into the access token. Keycloak does not natively honor the RFC 8707 resource
-  indicator as an audience request for this setup.
-- Verify that both clients discover the protected resource, authorize with PKCE, receive the
-  intended audience and call `/mcp` with the resulting access token.
+- Create the optional client scope `mcp:tools` and enable its inclusion in the token's `scope`
+  claim. Add an **Audience** mapper with custom audience `https://fullrepo.iso.com.az/mcp`
+  and include it in the access token.
+- Pre-register OAuth clients for claude.ai and ChatGPT and assign the optional scope to both.
+  Register `https://claude.ai/api/mcp/auth_callback` for claude.ai and the exact redirect URI
+  supplied by ChatGPT for its client. Require authorization code with PKCE S256 for both.
+  Keep anonymous dynamic client registration disabled.
+- Leave Keycloak's experimental RFC 8707 `resource-indicators` feature disabled. The optional
+  scope and mapper supply the access token's scope and audience.
+- Verify that each client discovers the protected resource, requests `mcp:tools`, completes
+  PKCE, and calls `/mcp` with an access token carrying the MCP audience and scope.

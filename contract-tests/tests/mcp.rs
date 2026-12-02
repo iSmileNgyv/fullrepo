@@ -3,6 +3,21 @@ mod common;
 use common::*;
 use serde_json::{json, Value};
 
+fn mcp_jwt(user: &User) -> Auth {
+    Auth::Bearer(mint_with(&user.uid, &user.email, |claims| {
+        claims["aud"] = json!([mcp_audience()]);
+        claims["scope"] = json!(format!("openid {} email", mcp_scope()));
+    }))
+}
+
+fn mcp_audience() -> String {
+    std::env::var("FULLREPO_MCP_AUDIENCE").unwrap_or_else(|_| format!("{}/mcp", base_url()))
+}
+
+fn mcp_scope() -> String {
+    std::env::var("FULLREPO_MCP_REQUIRED_SCOPE").unwrap_or_else(|_| "mcp:tools".into())
+}
+
 fn rpc(auth: &Auth, method: &str, params: Value) -> Value {
     let response =
         req("POST", "/mcp").auth(auth).json(&json!({"jsonrpc":"2.0","id":"mcp-test","method":method,"params":params})).send().expect(200);
@@ -52,7 +67,7 @@ fn transport_and_authentication() {
         assert!(!result["serverInfo"]["version"].as_str().unwrap().is_empty());
         assert!(result["instructions"].as_str().unwrap().contains("read-only"));
     }
-    for auth in [&basic(&user, &pat), &user.jwt()] {
+    for auth in [&basic(&user, &pat), &mcp_jwt(&user)] {
         assert_eq!(rpc(auth, "ping", json!({}))["result"], json!({}));
     }
 
@@ -179,7 +194,7 @@ fn tools_read_a_repository_and_audit_each_call() {
 
     tool_error(call(&auth, "read_file", json!({"repo":repo.key,"path":"missing.txt"})), "file_not_found");
     let other = new_user();
-    tool_error(call(&other.jwt(), "list_branches", json!({"repo":repo.key})), "permission_denied");
+    tool_error(call(&mcp_jwt(&other), "list_branches", json!({"repo":repo.key})), "permission_denied");
 
     let log = repo.get("/audit").send().ok();
     let rows = log["events"].as_array().unwrap();
@@ -238,7 +253,8 @@ fn file_size_binary_detection_and_patch_cap() {
         result["structuredContent"],
         json!({
             "path":"large.txt", "ref":"main", "commit":head.id, "size":large.len(), "truncated":true,
-            "binary":false, "content":&large[..limit - 1]
+            "binary":false, "content":&large[..limit - 1], "partial":&large[..limit - 1],
+            "message":format!("Result exceeded {limit} bytes; narrow the request (e.g. path, limit, patch=false)")
         })
     );
     for (path, size) in [("null.bin", 11), ("invalid.bin", 1)] {
@@ -292,32 +308,67 @@ fn assert_challenge(response: &Resp, invalid_token: bool) {
 
 #[test]
 fn oauth_discovery_and_audience_are_scoped_to_mcp() {
-    let resource = format!("{}/mcp", base_url());
+    let scopes: Vec<String> = std::env::var("FULLREPO_MCP_SCOPES_SUPPORTED")
+        .map(|value| value.split(',').map(str::trim).filter(|scope| !scope.is_empty()).map(str::to_owned).collect())
+        .unwrap_or_else(|_| vec!["mcp:tools".into()]);
     let metadata = json!({
-        "resource":resource,"authorization_servers":[issuer()],"bearer_methods_supported":["header"],
-        "scopes_supported":["fullrepo-mcp"],"resource_name":"FullRepo"
+        "resource":format!("{}/mcp", base_url()),"authorization_servers":[issuer()],"bearer_methods_supported":["header"],
+        "scopes_supported":scopes,"resource_name":"FullRepo"
     });
     for path in ["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"] {
         assert_eq!(req("GET", path).send().ok(), metadata);
     }
     let user = new_user();
-    let audience = std::env::var("FULLREPO_MCP_AUDIENCE").unwrap_or(resource);
-    let mcp_token = mint_with(&user.uid, &user.email, |claims| claims["aud"] = json!([audience]));
+    let audience = mcp_audience();
+    let scope = mcp_scope();
+    let post = |token: &str| req("POST", "/mcp").bearer(token).json(&json!({"jsonrpc":"2.0","id":1,"method":"ping"})).send();
+    let mcp_token = mint_with(&user.uid, &user.email, |claims| {
+        claims["aud"] = json!(audience);
+        claims["scope"] = json!(scope);
+    });
     let repo = new_repo_for(&user, json!({}));
     let list = data(call(&Auth::Bearer(mcp_token.clone()), "list_branches", json!({"repo":repo.key})));
     assert_eq!(list["totalCount"], 0);
     expect_error(req("GET", "/api/auth/self").bearer(&mcp_token).send(), 401, "unauthorized");
     expect_error(repo.get("/info").bearer(&mcp_token).send(), 401, "unauthorized");
+
+    let api_with_scope = mint_with(&user.uid, &user.email, |claims| claims["scope"] = json!(scope));
+    let original = repo.get("/info").send().ok();
+    assert_eq!(original["key"], repo.key);
+    assert_eq!(repo.get("/info").bearer(&api_with_scope).send().ok(), original);
+    for no_scope in [Value::Null, json!(format!("openid {scope}:extra"))] {
+        let token = mint_with(&user.uid, &user.email, |claims| {
+            claims["aud"] = json!(audience);
+            if !no_scope.is_null() {
+                claims["scope"] = no_scope;
+            }
+        });
+        let response = post(&token);
+        let challenge = format!(
+            "Bearer error=\"insufficient_scope\", scope=\"{scope}\", resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\"",
+            base_url()
+        );
+        assert_eq!(response.header("www-authenticate"), Some(challenge.as_str()));
+        expect_error(response, 403, "insufficient_scope");
+    }
+
     for token in [
+        user.access,
+        api_with_scope,
         "not-a-token".to_owned(),
         mint_with(&user.uid, &user.email, |claims| claims["aud"] = json!(["other-service"])),
-        mint_with(&user.uid, &user.email, |claims| claims["exp"] = json!(now_secs() - 3600)),
         mint_with(&user.uid, &user.email, |claims| {
             claims["aud"] = json!([audience]);
+            claims["scope"] = json!(scope);
+            claims["exp"] = json!(now_secs() - 3600);
+        }),
+        mint_with(&user.uid, &user.email, |claims| {
+            claims["aud"] = json!([audience]);
+            claims["scope"] = json!(scope);
             claims["typ"] = json!("ID");
         }),
     ] {
-        let response = req("POST", "/mcp").bearer(&token).json(&json!({"jsonrpc":"2.0","id":1,"method":"ping"})).send();
+        let response = post(&token);
         assert_challenge(&response, true);
         expect_error(response, 401, "unauthorized");
     }
@@ -327,7 +378,8 @@ fn oauth_discovery_and_audience_are_scoped_to_mcp() {
 fn protocol_header_accept_and_request_size_are_enforced() {
     let user = new_user();
     let tools = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
-    let post = || req("POST", "/mcp").auth(&user.jwt());
+    let auth = mcp_jwt(&user);
+    let post = || req("POST", "/mcp").auth(&auth);
     for version in ["2025-03-26", "2025-06-18", "2025-11-25"] {
         let response =
             post().header("MCP-Protocol-Version", version).header("Accept", "application/json, text/event-stream").json(&tools).send().ok();
@@ -346,7 +398,7 @@ fn protocol_header_accept_and_request_size_are_enforced() {
     let unknown = post().header("MCP-Protocol-Version", "2099-01-01").json(&tools).send().expect(400).json();
     assert_eq!(unknown["error"]["code"], -32600);
     expect_error(post().header("Accept", "application/json;q=0, */*;q=1").json(&tools).send(), 406, "not_acceptable");
-    let cursor = rpc(&user.jwt(), "tools/list", json!({"cursor":"unknown"}));
+    let cursor = rpc(&auth, "tools/list", json!({"cursor":"unknown"}));
     assert_eq!(cursor["error"]["code"], -32602);
     let max = std::env::var("FULLREPO_MCP_MAX_REQUEST_BYTES").ok().map(|value| value.parse::<usize>().unwrap()).unwrap_or(1024 * 1024);
     expect_error(post().raw(vec![b' '; max + 1], "application/json").send(), 413, "payload_too_large");
@@ -381,8 +433,9 @@ fn rate_limit_has_a_json_rpc_error_and_a_blocked_audit_row() {
     let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
         "params":{"name":"list_branches","arguments":{"repo":repo.key}}});
     let mut limited = None;
+    let auth = mcp_jwt(&repo.owner);
     for _ in 0..(2 * calls + 1) {
-        let response = req("POST", "/mcp").auth(&repo.owner.jwt()).json(&body).send();
+        let response = req("POST", "/mcp").auth(&auth).json(&body).send();
         if response.status == 429 {
             limited = Some(response.json());
             break;
