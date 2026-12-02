@@ -6,7 +6,7 @@
 > "Cari vəziyyət" bölməsini yenilə.
 >
 > Mənbə: Notion "Product Ideas — AI-native FullRepo" (8 konsept mockup) + müzakirə,
-> həmçinin docs müəllifinin tənqidi (2026-12-02). Status: **A–E tamamlandı (2026-12-03); növbəti F.**
+> həmçinin docs müəllifinin tənqidi (2026-12-02). Status: **A–F tamamlandı (2026-12-03); növbəti G.**
 
 ---
 
@@ -146,11 +146,11 @@ auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
 - [x] E4. MCP: `get_rules` (AI qaydaları əvvəlcədən bilsin)
 
 ### F — AI Task Workspace (task-lar xarici sistemdədir, burada yalnız repo tərəfi)
-- [ ] F1. Task Token-ə xarici task istinadı (`taskRef`, məs. `MT-227`) + token yaradılanda avtomatik branch (`ai/<taskRef>`)
-- [ ] F2. Task token yalnız öz branch-ına push edə bilər (serverdə)
-- [ ] F3. Bitmə: AI hesabatı yazır (docs/report), token ləğv olunur; ümumi webhook hadisəsi (`task.finished`) — kim abunədirsə alır
-- [ ] F4. Web UI: `taskRef` üzrə səhifə — token, branch, dəyişən fayllar, bloklananlar (audit), findings
-- [ ] F5. MCP: `get_task_scope` (öz token-inin path/branch/müddətini görsün), `finish_task`
+- [x] F1. Task Token-ə xarici task istinadı (`taskRef`, məs. `MT-227`) + token yaradılanda avtomatik branch (`ai/<taskRef>`)
+- [x] F2. Task token yalnız öz branch-ına push edə bilər (serverdə)
+- [x] F3. Bitmə: AI hesabatı yazır (docs/report), token ləğv olunur; ümumi webhook hadisəsi (`task.finished`) — kim abunədirsə alır
+- [x] F4. Web UI: `taskRef` üzrə səhifə — token, branch, dəyişən fayllar, bloklananlar (audit), findings
+- [x] F5. MCP: `get_task_scope` (öz token-inin path/branch/müddətini görsün), `finish_task`
 
 ### G — Reports
 - [ ] G1. Server statistikası: commit, PR, yeni findings, köhnə docs (dövr üzrə, kateqoriyaya görə)
@@ -231,7 +231,15 @@ auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
   `rule_violation`. PR approvals (müəllif və AI təsdiq edə bilməz, yeni push köhnə təsdiqi etibarsız edir),
   `/checks`. MCP: `get_rules`, `get_pull_checks`. Web: Settings → Rules, PR-da Checks + Approve.
   Testlər: workspace 377 (3 flaky yenidən keçdi), contract 206/206.
-- Növbəti addım: **F1** (AI Task Workspace).
+- 2026-12-03: **F bitdi.** Müqavilə: `docs/AI-NATIVE-F-CONTRACT.md`. Migrasiya `0010_task_workspace`
+  (token-də `task_ref`, `task_branch`, `finished_at`, `finish_status`). `taskRef` → `ai/<taskRef>`
+  branch-ı (yaradılır və ya yenidən istifadə olunur); belə token yalnız öz branch-ını dəyişə bilər
+  (403 `task_branch_only`). Finish → Reports-da hesabat səhifəsi (yeni versiya), token ləğvi,
+  `task.finished` webhook. `/tasks`, `/tasks/{taskRef}` (token-lər, dəyişən fayllar, bloklananlar,
+  findings, PR-lar, hesabatlar). MCP: `get_task_scope`, `finish_task`, `get_task` (24 tool).
+  Web: Tasks tab + detal, Task Token formasında taskRef/from və Finish.
+  Testlər: workspace keçir (2 köhnə binary testi yenidən keçdi), contract 207/207.
+- Növbəti addım: **G1** (Reports statistikası).
 
 ## 9. İş qaydası
 
