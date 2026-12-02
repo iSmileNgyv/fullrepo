@@ -82,6 +82,8 @@ fn transport_and_authentication() {
         json!({"name":"read_file","arguments":{"path":"README.md"}}),
         json!({"name":"list_commits","arguments":{"repo":"example","limit":101}}),
         json!({"name":"get_pull","arguments":{"repo":"example","id":"1"}}),
+        json!({"name":"get_commit","arguments":{"repo":"example"}}),
+        json!({"name":"get_commit","arguments":{"repo":"example","ref":"main","id":"main"}}),
         json!({"name":"list_pulls","arguments":{"repo":"example","status":"OPEN"}}),
     ] {
         assert_eq!(rpc(&token, "tools/call", params)["error"]["code"], -32602);
@@ -141,7 +143,8 @@ fn tools_read_a_repository_and_audit_each_call() {
     assert_eq!(
         file["structuredContent"],
         json!({
-            "path":path, "ref":"feature/mcp", "commit":head.id, "size":22, "truncated":false
+            "path":path, "ref":"feature/mcp", "commit":head.id, "size":22, "truncated":false,
+            "binary":false, "content":"private MCP file body\n"
         })
     );
 
@@ -156,8 +159,9 @@ fn tools_read_a_repository_and_audit_each_call() {
     assert_eq!(history["commits"][0]["id"], head.id);
     assert_eq!(history["hasMore"], true);
     assert_eq!(history["nextCursor"], base.id);
-    let commit = data(call(&auth, "get_commit", json!({"repo":repo.key,"id":head.id,"patch":true})));
+    let commit = data(call(&auth, "get_commit", json!({"repo":repo.key,"ref":"feature/mcp","patch":true})));
     assert_eq!(commit["id"], head.id);
+    assert_eq!(commit["diff"]["headCommitId"], head.id);
     assert!(commit.get("fileEntries").is_none());
     assert!(commit["diff"]["files"][0]["patch"].as_str().unwrap().contains("+private MCP file body"));
     let commit = data(call(&repo.auth(), "get_commit", json!({"repo":repo.key,"id":head.id})));
@@ -194,8 +198,24 @@ fn tools_read_a_repository_and_audit_each_call() {
     assert_eq!(calls[7]["actorKind"], "ai");
     assert_eq!(calls[7]["tokenId"], token["id"]);
     assert_eq!(calls[7]["agent"], "MCP contract");
+    assert_eq!(calls[7]["details"], json!({"tool":"get_commit","ref":"feature/mcp"}));
     assert_eq!(calls[9]["details"], json!({"tool":"read_file","ref":"feature/mcp","path":path}));
     assert!(!log.to_string().contains("private MCP file body"));
+}
+
+#[test]
+fn get_commit_resolves_tag_and_commit_id_refs() {
+    let repo = new_repo();
+    let base = push1(&repo, "main", None, "base", &[("file.txt", b"before\n")]);
+    let tip = push1(&repo, "main", Some(&base.id), "tip", &[("file.txt", b"after\n")]);
+    repo.post("/tags/releases/v1", &json!({"commitId":base.id})).send().expect(201);
+    for (reference, expected) in [("releases/v1", &base.id), (tip.id.as_str(), &tip.id)] {
+        let commit = data(call(&repo.auth(), "get_commit", json!({"repo":repo.key,"ref":reference,"patch":true})));
+        assert_eq!(commit["id"], *expected);
+        assert_eq!(commit["diff"]["headCommitId"], *expected);
+    }
+    let rest = repo.get("/commits/main").send().ok();
+    assert_eq!(rest["id"], tip.id);
 }
 
 #[test]
@@ -217,7 +237,8 @@ fn file_size_binary_detection_and_patch_cap() {
     assert_eq!(
         result["structuredContent"],
         json!({
-            "path":"large.txt", "ref":"main", "commit":head.id, "size":large.len(), "truncated":true
+            "path":"large.txt", "ref":"main", "commit":head.id, "size":large.len(), "truncated":true,
+            "binary":false, "content":&large[..limit - 1]
         })
     );
     for (path, size) in [("null.bin", 11), ("invalid.bin", 1)] {
@@ -226,12 +247,20 @@ fn file_size_binary_detection_and_patch_cap() {
         assert_eq!(text(&result), format!("Binary file, {size} bytes"));
         assert_eq!(result["structuredContent"]["size"], size);
         assert_eq!(result["structuredContent"]["truncated"], false);
+        assert_eq!(result["structuredContent"]["binary"], true);
+        assert_eq!(result["structuredContent"]["content"], Value::Null);
     }
     let patch = call(&repo.auth(), "compare", json!({"repo":repo.key,"base":base.id,"head":head.id}));
     assert_eq!(patch["isError"], false);
     assert!(text(&patch).len() <= limit);
     assert!(text(&patch).ends_with("\n[Output truncated]"));
-    assert_eq!(patch["structuredContent"], json!({"truncated":true}));
+    assert_eq!(
+        patch["structuredContent"],
+        json!({
+            "truncated":true,"partial":text(&patch),
+            "message":format!("Result exceeded {limit} bytes; narrow the request (e.g. path, limit, patch=false)")
+        })
+    );
 }
 
 #[test]

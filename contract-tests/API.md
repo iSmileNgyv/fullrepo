@@ -438,7 +438,7 @@ POSTs return 413. A call above the shared per-token or per-user quota returns 42
 | `get_tree` | `{repo, ref?, path?}` |
 | `read_file` | `{repo, path, ref?}` |
 | `list_commits` | `{repo, branch?, limit? (1..100, default 30), fromCommit?}` |
-| `get_commit` | `{repo, id, patch? (default false)}`; omits `fileEntries`, includes `diff` when `patch` is true |
+| `get_commit` | `{repo, ref, patch? (default false)}`; `ref` is a branch, tag or commit ID (`id` is a legacy alias). Omits `fileEntries` and uses the resolved commit ID for `diff` when `patch` is true. |
 | `compare` | `{repo, base, head, patch? (default true)}` |
 | `list_branches` | `{repo}` |
 | `list_pulls` | `{repo, status? (open, closed, merged), limit? (1..100, default 30), offset? (default 0)}` |
@@ -447,8 +447,10 @@ POSTs return 413. A call above the shared per-token or per-user quota returns 42
 `repo` is the repository key. Tools use the same permissions and task-token scope as the REST endpoints.
 Results include one `{type:"text",text}` item. Successful JSON results provide compact JSON text and the
 corresponding structured value. Above 256 KiB, the text ends with a truncation line within that limit and
-the structured value is `{truncated:true}`. `read_file` returns a UTF-8 prefix up to 256 KiB and metadata
-`{path,ref,commit,size,truncated}`. Files containing NUL or invalid UTF-8 return `Binary file, N bytes`.
+the structured value contains `{truncated:true,message,partial}`, with the same capped text in `partial`.
+`read_file` returns UTF-8 text or a prefix up to 256 KiB in both views. The structured fields are
+`{path,ref,commit,size,truncated,binary,content}`. Files containing NUL or invalid UTF-8 return
+`Binary file, N bytes` as text plus `binary:true` and `content:null` in the structured result.
 
 API errors return `isError:true` and text `<error code>: <message>`. JSON-RPC errors are `-32700` for
 invalid JSON, `-32600` for an invalid request (including batches), `-32601` for an unknown method, and

@@ -55,6 +55,20 @@ pub(super) static TOOLS: LazyLock<[Tool; 9]> = LazyLock::new(|| {
     let nullable_string = json!({"anyOf":[{"type":"string"},{"type":"null"}]});
     let integer = json!({"type":"integer"});
     let page_size = json!({"type":"integer","minimum":1,"maximum":100,"default":30});
+    let mut get_commit = read(
+        "get_commit",
+        "Inspect the commit at a branch, tag, or commit ID and optionally include its diff.",
+        ("/commits/", Some("ref"), &[], Shape::Commit),
+        (
+            &["repo"],
+            json!({"repo":segment,
+                "ref":{"type":"string","minLength":1,"description":"Branch name, tag name, or commit ID."},
+                "id":{"type":"string","minLength":1,"description":"Legacy alias for ref."},
+                "patch":{"type":"boolean","default":false}}),
+        ),
+        (&["id"], json!({"id":string,"diff":{"type":"object"}})),
+    );
+    get_commit.input_schema["oneOf"] = json!([{"required":["ref"]},{"required":["id"]}]);
     [
         read(
             "list_repositories",
@@ -85,10 +99,18 @@ pub(super) static TOOLS: LazyLock<[Tool; 9]> = LazyLock::new(|| {
                 json!({"repo":segment,"path":segment,"ref":string}),
             ),
             (
-                &["path", "ref", "commit", "size", "truncated"],
+                &[
+                    "path",
+                    "ref",
+                    "commit",
+                    "size",
+                    "truncated",
+                    "binary",
+                    "content",
+                ],
                 json!({
                     "path":string,"ref":nullable_string,"commit":nullable_string,"size":integer,
-                    "truncated":{"type":"boolean"}
+                    "truncated":{"type":"boolean"},"binary":{"type":"boolean"},"content":nullable_string
                 }),
             ),
         ),
@@ -112,16 +134,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 9]> = LazyLock::new(|| {
                 }),
             ),
         ),
-        read(
-            "get_commit",
-            "Inspect a commit or tag, optionally including its diff.",
-            ("/commits/", Some("id"), &[], Shape::Commit),
-            (
-                &["repo", "id"],
-                json!({"repo":segment,"id":segment,"patch":{"type":"boolean","default":false}}),
-            ),
-            (&["id"], json!({"id":string,"diff":{"type":"object"}})),
-        ),
+        get_commit,
         read(
             "compare",
             "Compare two refs and inspect their changes.",
@@ -186,7 +199,9 @@ fn read(
         input_schema: json!({"type":"object","properties":properties,"required":required,"additionalProperties":false}),
         output_schema: json!({"type":"object","properties":output_properties,"anyOf":[
             {"required":output_required},
-            {"required":["truncated"],"properties":{"truncated":{"const":true}}},
+            {"required":["truncated","message","partial"],"properties":{
+                "truncated":{"const":true},"message":{"type":"string"},"partial":{"type":"string"}
+            }},
             {"required":["error"],"properties":{"error":{"type":"string"}}}
         ]}),
         permission: if matches!(shape, Shape::Repositories) {
@@ -225,11 +240,17 @@ impl Tool {
             return false;
         };
         let schema = &self.input_schema;
-        schema["required"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|key| args.contains_key(key.as_str().unwrap()))
+        let has_required = |schema: &Value| {
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|key| args.contains_key(key.as_str().unwrap()))
+        };
+        has_required(schema)
+            && schema["oneOf"].as_array().is_none_or(|choices| {
+                choices.iter().filter(|choice| has_required(choice)).count() == 1
+            })
             && args.iter().all(|(key, value)| {
                 let field = &schema["properties"][key];
                 match field["type"].as_str() {
@@ -302,7 +323,11 @@ impl Tool {
         );
         let mut uri = format!("{repo}{}", self.rest.path);
         if let Some(key) = self.rest.path_arg {
-            let value = &args[key];
+            let value = if matches!(self.rest.shape, Shape::Commit) {
+                args.get(key).unwrap_or(&args["id"])
+            } else {
+                &args[key]
+            };
             uri.push_str(&value.as_str().map_or_else(|| value.to_string(), segment));
         }
         let query = form_urlencoded::Serializer::new(String::new())
@@ -466,7 +491,14 @@ pub(super) fn capped_text(text: &str, limit: usize) -> String {
 fn json_result(value: Value, limit: usize) -> Value {
     let text = value.to_string();
     if text.len() > limit {
-        return success(&capped_text(&text, limit), json!({"truncated":true}));
+        let partial = capped_text(&text, limit);
+        let message = format!(
+            "Result exceeded {limit} bytes; narrow the request (e.g. path, limit, patch=false)"
+        );
+        return success(
+            &partial,
+            json!({"truncated":true,"message":message,"partial":partial}),
+        );
     }
     success(&text, value)
 }
@@ -476,13 +508,11 @@ fn file_result(response: ReadResponse, path: &str, limit: usize) -> Value {
     let text = std::str::from_utf8(&response.body)
         .ok()
         .filter(|text| !text.contains('\0'));
-    let truncated = text.is_some() && size > limit;
-    let meta = json!({"path":path,"ref":response.reference,"commit":response.commit,"size":size,"truncated":truncated});
-    if meta.to_string().len() > limit {
-        return success("", json!({"truncated":true}));
-    }
-    match text {
-        Some(text) => success(&text[..text.floor_char_boundary(limit.min(size))], meta),
+    let content = text.map(|text| &text[..text.floor_char_boundary(limit.min(size))]);
+    let meta = json!({"path":path,"ref":response.reference,"commit":response.commit,"size":size,
+        "truncated":content.is_some() && size > limit,"binary":content.is_none(),"content":content});
+    match content {
+        Some(text) => success(text, meta),
         None => success(
             &capped_text(&format!("Binary file, {size} bytes"), limit),
             meta,
@@ -501,6 +531,45 @@ mod tests {
         assert!(capped.len() <= 50);
         assert!(capped.ends_with("\n[Output truncated]"));
         assert!(text.starts_with(capped.lines().next().unwrap()));
+    }
+
+    #[test]
+    fn structured_results_keep_the_bounded_payload() {
+        let response = |body: &'static [u8]| ReadResponse {
+            body: Bytes::from_static(body),
+            reference: Some("main".into()),
+            commit: Some("abc".into()),
+        };
+        let text = file_result(response("1é".as_bytes()), "file.txt", 2);
+        assert_eq!(text["content"][0]["text"], "1");
+        assert_eq!(
+            text["structuredContent"],
+            json!({
+                "path":"file.txt","ref":"main","commit":"abc","size":3,
+                "truncated":true,"binary":false,"content":"1"
+            })
+        );
+        let binary = file_result(response(b"a\0"), "file.bin", 256);
+        assert_eq!(binary["content"][0]["text"], "Binary file, 2 bytes");
+        assert_eq!(
+            binary["structuredContent"],
+            json!({
+                "path":"file.bin","ref":"main","commit":"abc","size":2,
+                "truncated":false,"binary":true,"content":null
+            })
+        );
+
+        let value = json!({"value":"42".repeat(100)});
+        let result = json_result(value.clone(), 40);
+        let partial = capped_text(&value.to_string(), 40);
+        assert_eq!(result["content"][0]["text"], partial);
+        assert_eq!(
+            result["structuredContent"],
+            json!({
+                "truncated":true,"partial":partial,
+                "message":"Result exceeded 40 bytes; narrow the request (e.g. path, limit, patch=false)"
+            })
+        );
     }
 
     #[tokio::test]

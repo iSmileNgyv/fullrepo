@@ -175,13 +175,13 @@ async fn commit(
     Path((key, id)): Path<(String, String)>,
 ) -> Result<Json<Value>> {
     let repo = authorized(&state.pool, &user, &key, Access::Read).await?;
-    let commit = load_commit_or_tag(&state.pool, repo.id, &id).await?;
+    let commit = load_commit_ref(&state.pool, repo.id, &id).await?;
     Ok(Json(
         crate::authors::annotate(&state.pool, wire_snapshot(commit, &key, true)).await?,
     ))
 }
 
-pub async fn load_commit_or_tag(pool: &PgPool, repo: i64, reference: &str) -> Result<Snapshot> {
+pub async fn load_commit_ref(pool: &PgPool, repo: i64, reference: &str) -> Result<Snapshot> {
     let validation = commit_id(reference);
     if validation.is_ok() {
         if let Some(commit) = load_commit(pool, repo, reference).await? {
@@ -189,7 +189,11 @@ pub async fn load_commit_or_tag(pool: &PgPool, repo: i64, reference: &str) -> Re
         }
     }
     if remote_branch_error(reference).is_none() {
-        if let Some(id) = crate::tags::resolve(pool, repo, reference).await? {
+        let target = match crate::tags::resolve(pool, repo, reference).await? {
+            Some(id) => Some(id),
+            None => branch_tip(pool, repo, reference).await?.flatten(),
+        };
+        if let Some(id) = target {
             return load_commit(pool, repo, &id)
                 .await?
                 .ok_or_else(|| commit_not_found(&id));

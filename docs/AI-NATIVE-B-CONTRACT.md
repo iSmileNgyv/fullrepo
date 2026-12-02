@@ -36,7 +36,7 @@ what to use the tool for. `repo` is the repository key.
 | `get_tree` | `{repo, ref?, path?}` | `GET …/tree` |
 | `read_file` | `{repo, path, ref?}` | `GET …/content/{*path}` |
 | `list_commits` | `{repo, branch?, limit? (1–100, default 30), fromCommit?}` | `GET …/commits` |
-| `get_commit` | `{repo, id, patch? (default false)}` | `GET …/commits/{ref}` (without `fileEntries`) + `GET …/commits/{id}/diff` |
+| `get_commit` | `{repo, ref, patch? (default false)}` (`id` is an alias for `ref`) | `GET …/commits/{ref}` (without `fileEntries`) + `GET …/commits/{id}/diff` |
 | `compare` | `{repo, base, head, patch? (default true)}` | `GET …/compare` |
 | `list_branches` | `{repo}` | `GET …/branches` |
 | `list_pulls` | `{repo, status? (open\|closed\|merged)}` | `GET …/pull-requests` |
@@ -44,9 +44,9 @@ what to use the tool for. `repo` is the repository key.
 
 Results (`tools/call`):
 - Success: `{"content":[{"type":"text","text":…}], "structuredContent": <json>, "isError": false}`;
-  `text` is the compact JSON (for `read_file`: the file text itself, `structuredContent` = `{path, ref, commit, size, truncated}`).
+  `text` is the compact JSON (for `read_file`: the file text itself, `structuredContent` = `{path, ref, commit, size, truncated, binary, content}`).
 - `read_file`: UTF-8 text up to 256 KiB; longer → first 256 KiB + `truncated: true`. Binary (not
-  valid UTF-8 or contains NUL) → no bytes, text `"Binary file, N bytes"`.
+  valid UTF-8 or contains NUL) → `binary: true` and `content: null`, with text `"Binary file, N bytes"`.
 - Any text result is capped at 256 KiB (patches included) with a final line saying it was truncated.
 - API error (403, 404, 400 …) → `isError: true`, text = `"<error code>: <message>"`. Not a JSON-RPC error.
 - Unknown tool or input that does not match the schema → JSON-RPC error `-32602`.
@@ -131,10 +131,13 @@ response preserves the B2 array and omits that tool's object output schema.
   page's `totalCount` and `nextOffset`, which is null on the final page. The ordinary REST
   list keeps its existing response and behaviour.
 - `get_tree` returns at most 1,000 entries and indicates whether entries were truncated.
-- The result limit bounds the UTF-8 tool text and compact structured data, excluding the fixed
-  JSON-RPC envelope and truncation/error markers. Oversized JSON text ends with a truncation
-  notice when it fits and structured data becomes `{truncated:true}`. `read_file` still returns
-  a valid UTF-8 prefix and truncation metadata, or the byte count for invalid UTF-8 or NUL data.
+- `get_commit.ref` accepts a branch, tag or commit ID. A commit ID or tag retains precedence
+  over a branch with the same name. The optional diff uses the resolved commit ID.
+- The result limit bounds the UTF-8 text payload. Oversized JSON text ends with a truncation
+  notice when it fits. Its structured data includes `truncated: true`, a `message` with the limit
+  and ways to narrow the request, and `partial` with the same capped text. `read_file` returns
+  the same UTF-8 text or prefix in both views, with `content: null` in structured data for
+  invalid UTF-8 or NUL data.
 
 All settings are under `fullrepo.mcp` in the config file, with environment overrides:
 

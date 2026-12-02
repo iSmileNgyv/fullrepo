@@ -1,6 +1,6 @@
 use crate::{
     auth::User,
-    browse::{load_commit, load_commit_or_tag},
+    browse::{load_commit, load_commit_ref},
     commits::Snapshot,
     error::{ApiError, Params, Result},
     files, merge,
@@ -86,7 +86,7 @@ async fn commit_diff(
 ) -> Result<Json<Value>> {
     check_key(&key)?;
     let repo = authorized(&state.pool, &user, &key, Access::Read).await?;
-    let head = load_commit_or_tag(&state.pool, repo.id, &id).await?;
+    let head = load_commit_ref(&state.pool, repo.id, &id).await?;
     if let Some(parent) = &head.parent {
         return compare(&state, &repo, parent, &head.id, &query).await;
     }
