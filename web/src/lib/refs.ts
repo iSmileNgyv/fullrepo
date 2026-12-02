@@ -1,0 +1,50 @@
+import type { Refs } from './api'
+
+export interface RefAndPath {
+  ref: string
+  path: string
+}
+
+/**
+ * URLs look like `/repo/tree/<ref>/<path>`. Branch names may contain slashes, so
+ * the ref is the longest known branch/tag that prefixes the remainder; if none
+ * matches, the first segment is used (commit ids, unknown refs).
+ */
+export function splitRef(rest: string, refs: Refs | undefined): RefAndPath {
+  const clean = rest.replace(/^\/+|\/+$/g, '')
+  if (!clean) return { ref: '', path: '' }
+  const names = [...Object.keys(refs?.branches ?? {}), ...Object.keys(refs?.tags ?? {})]
+  let best = ''
+  for (const name of names) {
+    if ((clean === name || clean.startsWith(name + '/')) && name.length > best.length) {
+      best = name
+    }
+  }
+  if (!best) best = clean.split('/')[0]
+  return { ref: best, path: clean.slice(best.length).replace(/^\/+/, '') }
+}
+
+export function enc(path: string): string {
+  return path.split('/').map(encodeURIComponent).join('/')
+}
+
+export const repoPath = (repo: string) => `/${encodeURIComponent(repo)}`
+
+export function treeUrl(repo: string, ref: string, path = ''): string {
+  return `${repoPath(repo)}/tree/${enc(ref)}${path ? '/' + enc(path) : ''}`
+}
+export function blobUrl(repo: string, ref: string, path: string): string {
+  return `${repoPath(repo)}/blob/${enc(ref)}/${enc(path)}`
+}
+export function blameUrl(repo: string, ref: string, path: string): string {
+  return `${repoPath(repo)}/blame/${enc(ref)}/${enc(path)}`
+}
+export function commitsUrl(repo: string, ref: string, path = ''): string {
+  return `${repoPath(repo)}/commits/${enc(ref)}${path ? '/' + enc(path) : ''}`
+}
+export function commitUrl(repo: string, id: string): string {
+  return `${repoPath(repo)}/commit/${encodeURIComponent(id)}`
+}
+export function compareUrl(repo: string, base: string, head: string): string {
+  return `${repoPath(repo)}/compare/${enc(base)}...${enc(head)}`
+}

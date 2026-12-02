@@ -1,0 +1,109 @@
+import { Link, Outlet, useLocation, useOutletContext, useParams } from 'react-router-dom'
+import {
+  Code2,
+  GitBranch,
+  GitCommitHorizontal,
+  GitPullRequest,
+  Lock,
+  Globe,
+  Settings,
+  Tag,
+} from 'lucide-react'
+import type { EffectivePermission, Refs, RepositoryInfo } from '../lib/api'
+import { usePermissions, useRefs, useRepo } from '../lib/queries'
+import { commitsUrl, repoPath } from '../lib/refs'
+import { Badge, ErrorBox, Spinner } from './ui'
+
+export interface RepoCtx {
+  key: string
+  info: RepositoryInfo
+  refs: Refs | undefined
+  refsLoading: boolean
+  perms: EffectivePermission | undefined
+}
+
+export const useRepoCtx = () => useOutletContext<RepoCtx>()
+
+export function RepoLayout() {
+  const { repo = '' } = useParams()
+  const { pathname } = useLocation()
+  const info = useRepo(repo)
+  const refs = useRefs(repo)
+  const perms = usePermissions(repo)
+
+  if (info.isPending) return <Spinner />
+  if (info.isError) return <ErrorBox error={info.error} />
+
+  const base = repoPath(repo)
+  const rest = pathname.slice(base.length)
+  const section = rest.split('/')[1] ?? ''
+  const canManage = perms.data?.permissions.canManageRepo === true
+  const tabs = [
+    { to: base, label: 'Code', icon: Code2, on: ['', 'tree', 'blob', 'blame'].includes(section) },
+    { to: `${base}/pulls`, label: 'Pull requests', icon: GitPullRequest, on: section === 'pulls' },
+    {
+      to: commitsUrl(repo, info.data.defaultBranch),
+      label: 'Commits',
+      icon: GitCommitHorizontal,
+      on: ['commits', 'commit', 'compare'].includes(section),
+    },
+    { to: `${base}/branches`, label: 'Branches', icon: GitBranch, on: ['branches', 'tags'].includes(section) },
+    { to: `${base}/releases`, label: 'Releases', icon: Tag, on: section === 'releases' },
+    ...(canManage
+      ? [{ to: `${base}/settings`, label: 'Settings', icon: Settings, on: section === 'settings' }]
+      : []),
+  ]
+
+  const ctx: RepoCtx = {
+    key: repo,
+    info: info.data,
+    refs: refs.data,
+    refsLoading: refs.isPending,
+    perms: perms.data,
+  }
+
+  return (
+    <div>
+      <div className="border-b border-line bg-subtle">
+        <div className="mx-auto max-w-[1280px] px-4 pt-4">
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <Link
+              to={base}
+              className="text-xl font-semibold text-fg hover:no-underline"
+              title={info.data.ownerUid}
+            >
+              {info.data.name}
+            </Link>
+            <Badge>
+              {info.data.privateRepo ? (
+                <Lock className="mr-1 h-3 w-3" aria-hidden />
+              ) : (
+                <Globe className="mr-1 h-3 w-3" aria-hidden />
+              )}
+              {info.data.privateRepo ? 'Private' : 'Public'}
+            </Badge>
+          </div>
+          {info.data.description && <p className="mb-3 text-muted">{info.data.description}</p>}
+          <nav className="-mb-px flex gap-1 overflow-x-auto" aria-label="Repository">
+            {tabs.map(({ to, label, icon: Icon, on }) => (
+              <Link
+                key={label}
+                to={to}
+                aria-current={on ? 'page' : undefined}
+                className={`flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-sm hover:bg-inset hover:no-underline ${
+                  on ? 'border-accent font-semibold text-fg' : 'border-transparent text-muted'
+                }`}
+              >
+                <Icon className="h-4 w-4" aria-hidden />
+                {label}
+              </Link>
+            ))}
+          </nav>
+        </div>
+      </div>
+      <main className="mx-auto max-w-[1280px] px-4 py-4">
+        <Outlet context={ctx} />
+      </main>
+    </div>
+  )
+}
