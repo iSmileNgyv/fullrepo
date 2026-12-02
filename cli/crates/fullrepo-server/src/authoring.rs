@@ -252,6 +252,7 @@ async fn create(
         &commit.id,
     )
     .await;
+    crate::docs::recheck(&state, &repo, &branch, commit.parent.as_deref(), &commit.id).await;
     Ok((
         StatusCode::CREATED,
         Json(

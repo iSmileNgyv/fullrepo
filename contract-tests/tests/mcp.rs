@@ -82,21 +82,32 @@ fn transport_and_authentication() {
             "confirm_finding",
             "get_commit",
             "get_finding",
+            "get_project_context",
             "get_pull",
             "get_tree",
             "list_branches",
             "list_commits",
+            "list_docs",
             "list_findings",
             "list_pulls",
             "list_repositories",
+            "mark_doc_outdated",
+            "read_doc",
             "read_file",
             "report_finding",
             "update_finding_status",
+            "write_doc",
         ]
     );
     for tool in tools {
         assert!(tool["description"].is_string());
-        let writes = ["report_finding", "confirm_finding", "update_finding_status"].contains(&tool["name"].as_str().unwrap());
+        let name = tool["name"].as_str().unwrap();
+        let writes = ["report_finding", "confirm_finding", "update_finding_status", "write_doc", "mark_doc_outdated"].contains(&name);
+        match name {
+            "write_doc" | "mark_doc_outdated" => assert_eq!(tool["_meta"]["fullrepo/requiredPermission"], "canPush"),
+            "get_project_context" | "list_docs" | "read_doc" => assert_eq!(tool["_meta"]["fullrepo/requiredPermission"], "canRead"),
+            _ => {}
+        }
         let expected = if writes {
             json!({"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false})
         } else {

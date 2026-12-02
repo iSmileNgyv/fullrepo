@@ -433,7 +433,7 @@ POSTs return 413. A call above the shared per-token or per-user quota returns 42
 |---|---|---|
 | `initialize` | `{protocolVersion}` | Supported versions are `2025-11-25`, `2025-06-18`, and `2025-03-26`. An unsupported or absent version falls back to `2025-06-18`. Returns tool capabilities, server info and instructions. |
 | `ping` | - | `{}` |
-| `tools/list` | - | `{tools:[...]}` with JSON Schemas and annotations for the tools below (read-only except the finding write tools) |
+| `tools/list` | - | `{tools:[...]}` with JSON Schemas and annotations for the tools below (read-only except the finding and docs write tools) |
 | `tools/call` | `{name,arguments?}` | Tool result with `content` and `isError`, plus `structuredContent` on success |
 
 | Tool | Arguments |
@@ -452,11 +452,18 @@ POSTs return 413. A call above the shared per-token or per-user quota returns 42
 | `get_finding` | `{repo, id (integer)}` |
 | `confirm_finding` | `{repo, id (integer)}` (write, `read`) |
 | `update_finding_status` | `{repo, id (integer), status, reason}` (write, `push`) |
+| `get_project_context` | `{repo}` |
+| `list_docs` | `{repo, section?}` |
+| `read_doc` | `{repo, id (integer), version?}` |
+| `write_doc` | `{repo, id?, section?, contextKind?, parentId?, title, content, baseVersion?, message?}` (write, `push`; updates require `baseVersion`) |
+| `mark_doc_outdated` | `{repo, id (integer), reason}` (write, `push`) |
 
 `repo` is the repository key. Tools use the same permissions and task-token scope as the REST endpoints.
-The three finding write tools (`readOnlyHint:false`, `destructiveHint:false`) are the only tools that
-`tools/call` accepts besides the read-only ones; each calls the REST endpoint in 4.11 as the caller, so the
-human-approval rule applies (an AI closing a blocking finding returns `isError:true`, `human_approval_required`).
+The finding and docs write tools have `readOnlyHint:false` and `destructiveHint:false`.
+An AI closing a blocking finding receives `isError:true` and `human_approval_required`.
+Call `get_project_context` when starting work on a repository. For `write_doc` updates, obtain the
+`baseVersion` from `read_doc`. A conflicting edit returns `doc_version_conflict` and `currentVersion`
+in `structuredContent`. Re-read the document and merge your changes before retrying.
 Results include one `{type:"text",text}` item. Successful JSON results provide compact JSON text and the
 corresponding structured value. Above 256 KiB, the text ends with a truncation line within that limit and
 the structured value contains `{truncated:true,message,partial}`, with the same capped text in `partial`.
@@ -532,6 +539,46 @@ the update commits and never fails it.
 
 Audit actions: `finding.create` (target path, `{findingId, severity, category, created}`), `finding.confirm`
 (`{findingId}`) and `finding.status` (`{findingId, from, to}`). Descriptions are never audited.
+
+### 4.12 Native Docs and Project Context - `/api/repositories/{repoKey}`
+
+| Method and path | Permission | Request and response |
+|---|---|---|
+| `GET /docs?section=&includeArchived=false` | read | 200 `{pages:[PageSummary]}` ordered by section, parent, position, and title |
+| `POST /docs` | push | `{section?,contextKind?,parentId?,title,slug?,content,message?,position?}` → 201 Page. Context pages may omit `title`. |
+| `GET /docs/{id}?version=` | read | 200 Page. With `version`, returns that revision's title, content, version and author with the page's current metadata and paths. |
+| `GET /docs/{id}/versions` | read | 200 `{versions:[{version,title,message,author,createdAt}]}` newest first |
+| `PUT /docs/{id}` | push | `{title?,content,baseVersion,message?,parentId?,position?}` → 200 Page. Pass `parentId:null` to move a page to the root. |
+| `PUT /docs/{id}/paths` | push | `{paths:[...]}` replaces the page's bindings → 200 Page |
+| `POST /docs/{id}/outdated` | push | `{outdated,reason}` sets or clears the flag → 200 Page |
+| `POST /docs/{id}/archive` | push | `{reason}` archives the page → 200 Page |
+| `GET /docs/{id}/events` | read | 200 `{events:[{id,kind,reason,actor,createdAt}]}` oldest first |
+| `GET /context` | read | 200 `{sections:[{kind,title,pageId,content,version,outdated,updatedAt}]}` |
+| `DELETE` on a Docs or Context endpoint | — | 405 `method_not_allowed` |
+
+Page fields are `{id,section,contextKind,parentId,slug,title,position,version,content,outdated,
+outdatedReason,outdatedAt,archived,paths,createdAt,updatedAt,updatedBy}`. PageSummary omits `content`
+and `paths`. Actor objects contain `{email,actorKind,agent}`, with null fields for system events.
+Versions are 1-based. A stale save returns 409 with `{error:"doc_version_conflict",message,currentVersion}`.
+Archiving hides a page from the default list and Project Context. Its page and history remain readable.
+
+Sections are `docs` (the default), `context`, and `reports`. Only docs pages can have a parent,
+which must be an active docs page in the same repository. Cycles return 400. Sibling slugs must
+be unique (409 `doc_slug_conflict`), contain 1–100 lowercase ASCII letters, digits or hyphens,
+and default to a slug generated from the title. Titles are limited to 200 characters, content to
+200,000 and version messages to 500. Invalid input returns 400 `invalid_request` and identifies
+the field in the message.
+
+Project Context always returns `overview`, `architecture`, `business_rules`, `coding_standards`,
+`access_rules` and `known_issues`, in that order. A missing page has null `pageId`, `content`,
+`version`, and `updatedAt`, and `outdated:false`. Context pages require `contextKind`, default
+their title to the kind in words, and allow one active page per kind (409 `context_exists`).
+
+Each page can bind up to 50 repository paths using path-rule syntax. A trailing slash denotes a
+folder prefix and other patterns match files exactly. A default-branch head update makes matching
+active pages outdated and appends a system event. Marking a page outdated or current takes a reason
+of 1–2,000 characters. Saving a version clears the flag and records a `current` event. Audit records
+`doc.create`, `doc.update`, `doc.paths`, `doc.outdated` and `doc.archive` without Markdown or version messages.
 
 ## 5. Response shapes
 

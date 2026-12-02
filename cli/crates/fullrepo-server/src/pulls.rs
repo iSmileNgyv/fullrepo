@@ -513,6 +513,14 @@ async fn merge_pull(
             head,
         )
         .await;
+        crate::docs::recheck(
+            &state,
+            &repo,
+            &pull.target_branch,
+            old_head.as_deref(),
+            head,
+        )
+        .await;
     }
     Ok(Json(result))
 }

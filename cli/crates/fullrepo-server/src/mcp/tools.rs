@@ -26,6 +26,7 @@ enum Shape {
     History,
     Commit,
     Pulls,
+    WriteDoc,
 }
 
 struct Rest {
@@ -52,7 +53,7 @@ pub(super) struct Tool {
     rest: Rest,
 }
 
-pub(super) static TOOLS: LazyLock<[Tool; 14]> = LazyLock::new(|| {
+pub(super) static TOOLS: LazyLock<[Tool; 19]> = LazyLock::new(|| {
     let string = json!({"type":"string"});
     let segment = json!({"type":"string","minLength":1});
     let array = json!({"type":"array","items":{"type":"object"}});
@@ -73,6 +74,26 @@ pub(super) static TOOLS: LazyLock<[Tool; 14]> = LazyLock::new(|| {
         (&["id"], json!({"id":string,"diff":{"type":"object"}})),
     );
     get_commit.input_schema["oneOf"] = json!([{"required":["ref"]},{"required":["id"]}]);
+    let doc_section = json!({"type":"string","enum":["docs","context","reports"]});
+    let doc_version = json!({"type":"integer","minimum":1,"maximum":i32::MAX});
+    let mut write_doc = write(
+        read(
+            "write_doc",
+            "Create or update a Markdown doc. Keep docs short and factual. To update, pass the baseVersion from read_doc. A 409 means someone else changed the doc: re-read it and merge your changes.",
+            ("/docs", None, &[], Shape::WriteDoc),
+            (
+                &["repo", "title", "content"],
+                json!({"repo":segment,"id":integer,"section":doc_section,
+                    "contextKind":{"type":"string","enum":["overview","architecture","business_rules","coding_standards","access_rules","known_issues"]},
+                    "parentId":integer,"title":segment,"content":string,"baseVersion":doc_version,"message":string}),
+            ),
+            (&["id", "version", "content"], json!({"id":integer,"version":integer,"content":string})),
+        ),
+        Access::Push,
+        "",
+        &["section", "contextKind", "parentId", "title", "content", "baseVersion", "message"],
+    );
+    write_doc.input_schema["dependentRequired"] = json!({"id":["baseVersion"]});
     [
         read(
             "list_repositories",
@@ -260,6 +281,40 @@ pub(super) static TOOLS: LazyLock<[Tool; 14]> = LazyLock::new(|| {
             "/status",
             &["status", "reason"],
         ),
+        read(
+            "get_project_context",
+            "Call this first when starting work on a repository. Read the overview, architecture, business rules, coding standards, access rules, and known issues.",
+            ("/context", None, &[], Shape::Json),
+            (&["repo"], json!({"repo":segment})),
+            (&["sections"], json!({"sections":array})),
+        ),
+        read(
+            "list_docs",
+            "List active native docs, optionally filtered by section.",
+            ("/docs", None, &["section"], Shape::Json),
+            (&["repo"], json!({"repo":segment,"section":doc_section})),
+            (&["pages"], json!({"pages":array})),
+        ),
+        read(
+            "read_doc",
+            "Read a Markdown doc, including its version and path bindings. Optionally select a historical version.",
+            ("/docs/", Some("id"), &["version"], Shape::Json),
+            (&["repo", "id"], json!({"repo":segment,"id":integer,"version":doc_version})),
+            (&["id", "version", "content"], json!({"id":integer,"version":integer,"content":string})),
+        ),
+        write_doc,
+        write(
+            read(
+                "mark_doc_outdated",
+                "Flag a doc as outdated and explain why. Flag outdated docs instead of guessing what is current.",
+                ("/docs/", Some("id"), &[], Shape::Json),
+                (&["repo", "id", "reason"], json!({"repo":segment,"id":integer,"reason":segment})),
+                (&["id", "outdated"], json!({"id":integer,"outdated":{"type":"boolean"}})),
+            ),
+            Access::Push,
+            "/outdated",
+            &["reason"],
+        ),
     ]
 });
 
@@ -352,6 +407,16 @@ impl Tool {
             && schema["oneOf"].as_array().is_none_or(|choices| {
                 choices.iter().filter(|choice| has_required(choice)).count() == 1
             })
+            && schema["dependentRequired"].as_object().is_none_or(|rules| {
+                rules.iter().all(|(key, required)| {
+                    !args.contains_key(key)
+                        || required
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .all(|name| args.contains_key(name.as_str().unwrap()))
+                })
+            })
             && args.iter().all(|(key, value)| {
                 let field = &schema["properties"][key];
                 match field["type"].as_str() {
@@ -431,6 +496,13 @@ impl Tool {
             };
             uri.push_str(&value.as_str().map_or_else(|| value.to_string(), segment));
         }
+        let method = match (self.rest.shape, args["id"].as_i64()) {
+            (Shape::WriteDoc, Some(id)) => {
+                let _ = write!(uri, "/{id}");
+                Method::PUT
+            }
+            _ => self.rest.method.clone(),
+        };
         uri.push_str(self.rest.suffix);
         let query = form_urlencoded::Serializer::new(String::new())
             .extend_pairs(self.rest.query.iter().filter_map(|&key| {
@@ -453,15 +525,19 @@ impl Tool {
             limit: argument("limit").as_i64().unwrap(),
             offset: argument("offset").as_i64().unwrap(),
         });
-        let body = (self.rest.method == Method::POST).then(|| {
+        let body = matches!(method, Method::POST | Method::PUT).then(|| {
             let fields = self
                 .rest
                 .body
                 .iter()
                 .filter_map(|&key| Some((key.to_owned(), args.get(key)?.clone())));
-            Value::Object(fields.collect())
+            let mut body = Value::Object(fields.collect());
+            if self.name == "mark_doc_outdated" {
+                body["outdated"] = json!(true);
+            }
+            body
         });
-        let response = dispatch(router, user, self.rest.method.clone(), uri, page, body).await?;
+        let response = dispatch(router, user, method, uri, page, body).await?;
         if matches!(self.rest.shape, Shape::File) {
             return Ok(file_result(response, args["path"].as_str().unwrap(), limit));
         }
@@ -567,6 +643,7 @@ async fn dispatch(
                 .extensions
                 .get::<ErrorMetadata>()
                 .map_or("http_error", |error| error.code),
+            current_version: error["currentVersion"].as_i64(),
             message: error["message"]
                 .as_str()
                 .unwrap_or_else(|| parts.status.canonical_reason().unwrap_or("Request failed"))
@@ -816,6 +893,27 @@ mod tests {
                 "update_finding_status",
                 json!({"repo":"r","id":1,"status":"fixed","reason":"x"}),
                 json!({"finding":{}}),
+            ),
+            (
+                "get_project_context",
+                json!({"repo":"r"}),
+                json!({"sections":[]}),
+            ),
+            ("list_docs", json!({"repo":"r"}), json!({"pages":[]})),
+            (
+                "read_doc",
+                json!({"repo":"r","id":1}),
+                json!({"id":1,"version":1,"content":"md"}),
+            ),
+            (
+                "write_doc",
+                json!({"repo":"r","title":"Doc","content":"md"}),
+                json!({"id":1,"version":1,"content":"md"}),
+            ),
+            (
+                "mark_doc_outdated",
+                json!({"repo":"r","id":1,"reason":"x"}),
+                json!({"id":1,"outdated":true}),
             ),
         ];
         assert_eq!(cases.len(), TOOLS.len());

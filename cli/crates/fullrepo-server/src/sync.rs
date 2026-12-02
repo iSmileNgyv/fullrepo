@@ -583,6 +583,7 @@ async fn push(
     )
     .await;
     crate::findings::recheck(&state, repo.id, branch, current.as_deref(), &new_head).await;
+    crate::docs::recheck(&state, &repo, branch, current.as_deref(), &new_head).await;
     Ok(Json(
         json!({"branch":branch,"oldHead":current,"newHead":new_head}),
     ))

@@ -230,7 +230,7 @@ async fn handle(
                 .unwrap_or(PRIMARY_VERSION);
             json!({"protocolVersion":version.name,"capabilities":{"tools":{"listChanged":false}},
                 "serverInfo":{"name":"fullrepo","version":env!("CARGO_PKG_VERSION")},
-                "instructions":"FullRepo tools are read-only, except the findings tools that report and update findings, and are scoped to the caller's repository access."})
+                "instructions":"FullRepo tools are scoped to the caller's repository access. Tools are read-only except for the findings and docs write tools, which use REST permissions. Call get_project_context first when starting work on a repository."})
         }
         "ping" => json!({}),
         "tools/list" => {
@@ -273,8 +273,12 @@ async fn handle(
                     let limit = state.config.fullrepo.mcp.max_response_bytes;
                     let message = format!("{}: {}", failure.code, failure.message);
                     let text = capped_text(&message, limit);
-                    json!({"content":[{"type":"text","text":text}],
-                        "structuredContent":{"error":failure.code,"truncated":message.len()>limit},"isError":true})
+                    let mut result = json!({"content":[{"type":"text","text":text}],
+                        "structuredContent":{"error":failure.code,"truncated":message.len()>limit},"isError":true});
+                    if let Some(version) = failure.current_version {
+                        result["structuredContent"]["currentVersion"] = json!(version);
+                    }
+                    result
                 }
             }
         }
@@ -377,6 +381,7 @@ struct Failure {
     status: StatusCode,
     code: &'static str,
     message: String,
+    current_version: Option<i64>,
 }
 
 impl Failure {
@@ -385,6 +390,7 @@ impl Failure {
             status,
             code,
             message: message.into(),
+            current_version: None,
         }
     }
 

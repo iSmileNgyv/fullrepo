@@ -447,6 +447,7 @@ async fn merge_branch(
         .await;
         if let Some(new) = branch["headCommitId"].as_str() {
             crate::findings::recheck(&state, repo.id, target, old_head.as_deref(), new).await;
+            crate::docs::recheck(&state, &repo, target, old_head.as_deref(), new).await;
         }
     }
     Ok(output)
