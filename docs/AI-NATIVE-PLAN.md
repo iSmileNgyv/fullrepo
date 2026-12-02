@@ -6,7 +6,7 @@
 > "Cari vəziyyət" bölməsini yenilə.
 >
 > Mənbə: Notion "Product Ideas — AI-native FullRepo" (8 konsept mockup) + müzakirə,
-> həmçinin docs müəllifinin tənqidi (2026-12-02). Status: **A, B, C tamamlandı (2026-12-02); növbəti D.**
+> həmçinin docs müəllifinin tənqidi (2026-12-02). Status: **A, B, C, D tamamlandı (2026-12-02); növbəti E.**
 
 ---
 
@@ -132,12 +132,12 @@ auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
 - [x] C6. Agent dəqiqliyi statistikası
 
 ### D — Native Documentation + Project Context
-- [ ] D1. Sxem: səhifə iyerarxiyası, Markdown, versiya tarixçəsi
-- [ ] D2. Səhifəyə path bağlamaq (`src/payments/**`); path dəyişəndə səhifə "köhnə ola bilər" olur
-- [ ] D3. AI-nin "docs köhnəlib" işarəsi (`documentation` kateqoriyalı finding)
-- [ ] D4. Context bölməsi: Overview, Architecture, Business rules, Coding standards, Access rules, Known issues
-- [ ] D5. Web UI: Docs tab + Context səhifəsi
-- [ ] D6. MCP: `get_project_context`, `list_docs`, `read_doc`, `write_doc`, `mark_doc_outdated`
+- [x] D1. Sxem: səhifə iyerarxiyası, Markdown, versiya tarixçəsi
+- [x] D2. Səhifəyə path bağlamaq (`src/payments/**`); path dəyişəndə səhifə "köhnə ola bilər" olur
+- [x] D3. AI-nin "docs köhnəlib" işarəsi — finding yox, docs-un öz hadisə cədvəlində (`fullrepo_doc_events`), çünki docs repo faylı deyil
+- [x] D4. Context bölməsi: Overview, Architecture, Business rules, Coding standards, Access rules, Known issues
+- [x] D5. Web UI: Docs tab + Context səhifəsi
+- [x] D6. MCP: `get_project_context`, `list_docs`, `read_doc`, `write_doc`, `mark_doc_outdated`
 
 ### E — Repository Rules
 - [ ] E1. Path Rules-u ümumi qaydalar sisteminə genişləndirmək (UI-dan idarə)
@@ -216,7 +216,14 @@ auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
   finding #1, `ai`/`fullrepo-mcp-chatgpt`, web-də göründü.
   Qalıb: PR paneli (PR UI yoxdur); "AI bloklayan finding-i bağlaya bilməz" prod-da canlı yoxlanmayıb
   (testlərdə var).
-- Növbəti addım: **D1** (Native Docs sxemi).
+- 2026-12-02: **PR web UI** (siyahı, yaratma, detal: diff, merge analizi, merge/close/reopen, findings
+  paneli + bloklayan finding xəbərdarlığı; merge hələ bloklanmır — E3).
+- 2026-12-02: **D bitdi.** Müqavilə: `docs/AI-NATIVE-D-CONTRACT.md`. Migrasiya `0008_docs`, `src/docs.rs`
+  (versiyalar, `baseVersion` → 409, path bağlama → default branch dəyişəndə outdated, context 6 bölmə,
+  arxiv, silmə yoxdur), 5 MCP tool (`get_project_context`, `list_docs`, `read_doc`, `write_doc`,
+  `mark_doc_outdated`), web Docs tab + Context səhifəsi. Testlər: workspace 354/354, contract 203/203.
+  Prod-a deploy olundu (backup `*-pre-docs.sql.gz`, migrasiya 8). ChatGPT ilə canlı test hələ edilməyib.
+- Növbəti addım: **E1** (Repository Rules).
 
 ## 9. İş qaydası
 
