@@ -285,6 +285,11 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
   history), PR-da "Automated reviews". `docs/AUTOMATION.md`, `docs/MCP.md` yeniləndi.
   Testlər: workspace 424/424, contract 226/226, clippy təmiz, web build/lint təmiz. Brauzerdə yoxlanmayıb.
   Məlum məhdudiyyət: PR/push trigger-i commit-dən sonra yazılır; server tam o anda çöksə həmin trigger itə bilər.
+- 2026-12-03: **H bağlandı.** Snapshot cache weighted LRU oldu: giriş sayı (16) + təxmini bayt (128 MiB) + aktiv sorğuların
+  saxladığı snapshot-lar + paralel build semaforu (4); limitdən böyük snapshot cache-ə düşmür; metrics
+  `GET /api/admin/search/snapshot-cache` (yalnız platform admin). Regression yoxdur; ən pis ssenaridə (50k fayl × 32 commit,
+  16 istifadəçi) cache 128 MiB-da qaldı, RSS pik 326 MiB. Testlər: workspace 436/436, contract 226/226, clippy təmiz.
+  Konfiqurasiya: `deploy/README.md` → Smart Search.
 - Növbəti addım: H+I+K prod deploy (migrasiyalar 0012, 0014; backup əvvəl).
 
 ## 9. İş qaydası

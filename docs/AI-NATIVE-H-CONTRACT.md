@@ -321,3 +321,26 @@ commit snapshot cache in `src/search.rs` changes: from "16 entries, no byte limi
   identical to an uncached run, `live_bytes` returns to the cached total when requests end, semaphore bound respected);
   the existing search DB tests stay green; the ignored benchmark gets the cache metrics in its report, and a performance
   regression run at 10k and 50k files must stay in the same range as the "after" numbers above.
+
+### Snapshot cache — measured (2026-12-03)
+
+Implemented as specified; estimate = path + hash bytes + 240 bytes per file (conservative: with 32 cached 50k-file
+snapshots the estimate was 494 MiB while the whole process peaked at 393 MiB RSS). Same setup as the verification
+benchmark (separate target dir, disk-backed PostgreSQL restarted before each run). Errors: 0 in every run.
+
+Regression (warm, 10 users): 10k files p95 17–27 ms, 671 req/s (before this change 15–27 ms, 650 req/s);
+50k files p95 20–37 ms, 521 req/s (before 30–54 ms, 418 req/s). No regression.
+
+Worst case — 50k files, 32 distinct commits, 16 users querying random commits (working set ≈ 32 × 15.5 MiB estimated):
+
+| cache limits | RSS peak / avg | cached (est.) | hits / misses | evictions | p95 | req/s |
+|---|---|---|---|---|---|---|
+| disabled | 312 / 228 MiB | 0 | 0 / 480 | 0 | 1.6–1.8 s | 13.3 |
+| default 16 / 128 MiB | 326 / 266 MiB | 123.6 MiB, 8 entries | 156 / 324 | 316 | ~1.5 s | 15.6 |
+| 64 / 1 GiB | 393 / 314 MiB | 494 MiB, 32 entries | 448 / 32 | 0 | 0.5–1.2 s | 114.7 |
+
+With default limits the cache stayed within 128 MiB (bytes limit binding at 8 of 16 entries) and live bytes never
+exceeded the cached bytes; builds_waiting peaked at 1–2 (semaphore 4). When the working set exceeds the limit, latency
+falls back to the uncached level instead of RAM growing. Most of the remaining RSS without cache comes from transient
+per-request snapshot builds, bounded by `max-concurrent-builds`. Operators with large multi-commit workloads can raise
+`FULLREPO_SEARCH_SNAPSHOT_CACHE_MAX_BYTES` (see deploy/README.md).

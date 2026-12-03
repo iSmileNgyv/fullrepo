@@ -43,6 +43,18 @@ database. The first admins come from `bootstrap-admins` (matched against the **v
 | `FULLREPO_AUTH_COOKIE_SECURE` (`cookie-secure`) | `true` (default). Set `false` only for plain-http local development. |
 | `FULLREPO_AUTH_BOOTSTRAP_ADMINS` (`bootstrap-admins`) | Comma-separated emails that become platform admins on their first verified login. |
 
+### Smart Search (optional tuning)
+
+| Variable | Default / meaning |
+|---|---|
+| `FULLREPO_SEARCH_ENABLED` | `true`. Background indexer for code search. |
+| `FULLREPO_SEARCH_SNAPSHOT_CACHE_MAX_ENTRIES` | `16`. Commit snapshots kept in memory (LRU). `0` disables the cache. |
+| `FULLREPO_SEARCH_SNAPSHOT_CACHE_MAX_BYTES` | `134217728` (128 MiB). Estimated bytes for cached + in-use snapshots; larger snapshots are served but not cached. `0` disables the cache. |
+| `FULLREPO_SEARCH_SNAPSHOT_CACHE_MAX_CONCURRENT_BUILDS` | `4`. Parallel snapshot builds; more wait. |
+
+The byte limit covers the snapshot cache and snapshots held by active requests, not the whole process. Platform admins
+can read the cache metrics at `GET /api/admin/search/snapshot-cache`.
+
 Config-file keys accept kebab-case (`web-client-id`) and snake_case (`web_client_id`). Terminate TLS in front of the server
 and forward `X-Forwarded-For`; the browser cookie is `HttpOnly; SameSite=Lax; Secure`.
 
