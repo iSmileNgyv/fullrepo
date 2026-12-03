@@ -685,6 +685,7 @@ def to_md(res):
 
 
 def main():
+    global DB
     ap = argparse.ArgumentParser()
     ap.add_argument("--work", required=True); ap.add_argument("--out", required=True)
     ap.add_argument("--server-bin", default=str(ROOT / "cli/target/release/fullrepo-server"))
@@ -694,7 +695,6 @@ def main():
     ap.add_argument("--env-file"); ap.add_argument("--history-project"); ap.add_argument("--history-repo"); ap.add_argument("--history-commits", type=int, default=30)
     ap.add_argument("projects", nargs="+", help="NAME=PATH")
     a = ap.parse_args()
-    global DB
     DB = a.db
     free = shutil.disk_usage("/").free / 2**30
     if free < 10: raise SystemExit(f"only {free:.1f} GiB free")
