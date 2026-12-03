@@ -587,14 +587,18 @@ fn search_tools_use_rest_permissions_and_read_a_line_range() {
     let owner = Auth::Bearer(repo.pat.raw.clone());
     let find = json!({"repo":repo.key,"q":"search.rs","type":"path","limit":1});
     let result = data(call(&owner, "search", find.clone()));
-    assert_eq!(result["path"], json!({"total":1,"items":[{"path":path}]}));
+    assert_eq!(result["path"], json!({"total":1,"offset":0,"limit":1,"hasMore":false,
+        "items":[{"path":path,"commit":head.id}]}));
     assert_eq!(result["commit"], head.id);
     let outline = json!({"repo":repo.key,"path":path});
     let result = data(call(&owner, "get_file_outline", outline.clone()));
     assert_eq!(result["path"], path);
     assert_eq!(result["commit"], head.id);
     assert!(result["indexed"].is_boolean());
-    let file = data(call(&owner, "read_file", json!({"repo":repo.key,"path":path,"startLine":2,"endLine":2})));
+    let file = call(&owner, "read_file", json!({"repo":repo.key,"path":path,"startLine":2,"endLine":2}));
+    assert_eq!(file["isError"], false);
+    assert_eq!(text(&file), "fn find_fixture() {}\n");
+    let file = file["structuredContent"].clone();
     assert_eq!(file["content"], "fn find_fixture() {}\n");
     assert_eq!(file["startLine"], 2);
     assert_eq!(file["endLine"], 2);

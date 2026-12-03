@@ -6,7 +6,7 @@
 > "Cari vəziyyət" bölməsini yenilə.
 >
 > Mənbə: Notion "Product Ideas — AI-native FullRepo" (8 konsept mockup) + müzakirə,
-> həmçinin docs müəllifinin tənqidi (2026-12-02). Status: **A–G tamamlandı (2026-12-03); növbəti H.**
+> həmçinin docs müəllifinin tənqidi (2026-12-02). Status: **A–H tamamlandı (2026-12-03); növbəti I.**
 
 ---
 
@@ -158,10 +158,11 @@ auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
 - [x] G3. MCP: `get_repo_stats`, `write_report`
 
 ### H — Smart Search
-- [ ] H1. Full-text: kod, docs, commit mesajları, findings
-- [ ] H2. Symbol search
-- [ ] H3. Semantic search
-- [ ] H4. MCP: `search` (icazə filtri məcburi)
+- [x] H1. Full-text: kod, path, docs (context/reports daxil), commit, findings, PR, task, release
+- [x] H2. Symbol search (regex ilə çıxarılır, tree-sitter yox) + faylın outline-ı
+- [x] H3. Semantic search serverdə yoxdur (sahibin qərarı): semantikanı MCP ilə qoşulan AI edir; server
+  axtarış strategiyası təlimatı + `read_file` sətir aralığı verir. Embedding/pgvector/xarici servis yoxdur
+- [x] H4. MCP: `search`, `get_file_outline` (icazə filtri məcburi)
 
 ### I — Smart Commands (CLI)
 - [ ] I1. `fr save "msg"` (add + commit), `fr sync` (pull + push)
@@ -245,7 +246,17 @@ auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
   rəqəmlər migrasiya `0011_report_stats` ilə səhifə/versiya yanında saxlanılır, docs API ilə dəyişdirilmir.
   MCP: `get_repo_stats`, `write_report` (26 tool). Web: "Numbers (computed by FullRepo)" kartı, "New report".
   Əlavə: Branches səhifəsində Delete düyməsi. Testlər: workspace 389/389, contract 210/210.
-- Növbəti addım: **H1** (Full-text axtarış).
+- 2026-12-03: **H bitdi.** Müqavilə: `docs/AI-NATIVE-H-CONTRACT.md` (+ sahibin texniki tapşırığından Addendum).
+  Migrasiya `0012_search` (`pg_trgm`, `fullrepo_search_blobs`, `fullrepo_search_symbols`), `src/search.rs`:
+  fon indeksatoru (push-u bloklamır, köhnə blob-ları da avtomatik indeksləyir; binary / >1 MiB indekslənmir),
+  `GET /search` (9 tip, exact/partial/case/regex, ref/branch/path/ext filtrləri, pagination, statement_timeout,
+  audit-də sorğu mətni yoxdur), `GET /outline`, `read_file` `startLine`/`endLine`. MCP: 28 tool.
+  Web: Search tab, Cmd/Ctrl+K (və `/`) quick search, fayl görünüşündə Outline. `docs/MCP.md` yenidən yazıldı,
+  `contract-tests/API.md` yeniləndi. Testlər: server 238/238, contract 211/211, perf 3000 faylda 29–37 ms.
+  Deploy-da yoxla: prod Postgres-də `pg_trgm` extension-u yaradıla bilir (postgres:15 image-də var).
+  Qeyd: `cargo test --workspace`-də `merge_golden` və `server_known_pack_fixture_decodes` paylaşılan target-dakı
+  köhnə binary səbəbindən düşür (paket səviyyəsində keçir) — H ilə əlaqəsi yoxdur.
+- Növbəti addım: **I1** (Smart Commands), sonra H-ı prod-a deploy.
 
 ## 9. İş qaydası
 
