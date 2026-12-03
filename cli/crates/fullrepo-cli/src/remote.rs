@@ -84,7 +84,7 @@ pub struct RevertArgs {
 // helpers
 // ---------------------------------------------------------------------------------------
 
-fn progress_printer() -> impl Fn(Progress) + Sync {
+pub(crate) fn progress_printer() -> impl Fn(Progress) + Sync {
     let tty = std::io::stderr().is_terminal();
     move |p: Progress| {
         let mut e = std::io::stderr().lock();
@@ -118,7 +118,7 @@ fn progress_printer() -> impl Fn(Progress) + Sync {
     }
 }
 
-fn load_remote(repo: &Repository) -> anyhow::Result<RemoteConfig> {
+pub(crate) fn load_remote(repo: &Repository) -> anyhow::Result<RemoteConfig> {
     match RemoteConfig::load(repo.vcs_dir()) {
         Ok(c) => Ok(c),
         Err(fullrepo_remote::remote_config::RemoteConfigError::NotFound) => bail!(
@@ -129,7 +129,7 @@ fn load_remote(repo: &Repository) -> anyhow::Result<RemoteConfig> {
 }
 
 /// Credentials for `server` → authenticated client.
-fn client(server: &str, repo_key: &str) -> anyhow::Result<RemoteClient> {
+pub(crate) fn client(server: &str, repo_key: &str) -> anyhow::Result<RemoteClient> {
     let store = CredentialStore::system()?;
     let cred = store
         .lookup(server)?
@@ -143,14 +143,46 @@ fn client(server: &str, repo_key: &str) -> anyhow::Result<RemoteClient> {
     )?)
 }
 
-fn client_for(repo: &Repository) -> anyhow::Result<(RemoteConfig, RemoteClient)> {
+/// Credentials of this repository's remote: the active task token (`.fullrepo/task.json`)
+/// if there is one for this server and repository, else the user's stored/env credentials.
+pub(crate) fn credential_for(
+    repo: &Repository,
+    cfg: &RemoteConfig,
+) -> anyhow::Result<fullrepo_remote::Credential> {
+    if let Some(cred) = fullrepo_remote::task_file::active_task_credential(repo.vcs_dir(), cfg)? {
+        return Ok(cred);
+    }
+    let store = CredentialStore::system()?;
+    store.lookup(&cfg.base_url)?.with_context(|| {
+        format!(
+            "no credentials found for {0}; run 'fr login {0}'",
+            cfg.base_url
+        )
+    })
+}
+
+pub(crate) fn client_with(
+    cfg: &RemoteConfig,
+    cred: &fullrepo_remote::Credential,
+) -> anyhow::Result<RemoteClient> {
+    let auth = BasicAuth::from_credential(cred)?;
+    Ok(RemoteClient::new(
+        &cfg.base_url,
+        &cfg.repo_key,
+        Some(auth),
+        ClientConfig::default(),
+    )?)
+}
+
+pub(crate) fn client_for(repo: &Repository) -> anyhow::Result<(RemoteConfig, RemoteClient)> {
     let cfg = load_remote(repo)?;
-    let c = client(&cfg.base_url, &cfg.repo_key)?;
+    let cred = credential_for(repo, &cfg)?;
+    let c = client_with(&cfg, &cred)?;
     Ok((cfg, c))
 }
 
 /// Turn a remote error into the user-facing error.
-fn explain(e: RemoteError) -> anyhow::Error {
+pub(crate) fn explain(e: RemoteError) -> anyhow::Error {
     match e {
         RemoteError::NonFastForward { .. } => anyhow::anyhow!(
             "{e}\nhint: the remote branch contains commits you do not have; fetch/pull first ('fullrepo pull'), then push again"
@@ -159,7 +191,7 @@ fn explain(e: RemoteError) -> anyhow::Error {
     }
 }
 
-fn refresh_access(repo: &Repository, client: &RemoteClient) {
+pub(crate) fn refresh_access(repo: &Repository, client: &RemoteClient) {
     let result = client
         .effective_access()
         .map_err(anyhow::Error::from)
@@ -175,7 +207,7 @@ fn refresh_access(repo: &Repository, client: &RemoteClient) {
     }
 }
 
-fn print_fetch(out: &mut impl Write, r: &FetchReport) -> anyhow::Result<()> {
+pub(crate) fn print_fetch(out: &mut impl Write, r: &FetchReport) -> anyhow::Result<()> {
     for u in &r.updated {
         match &u.old {
             Some(o) => writeln!(

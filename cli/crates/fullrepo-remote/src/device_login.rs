@@ -78,7 +78,11 @@ fn api_error(status: u16, body: &Value) -> RemoteError {
     let message = body["message"].as_str().unwrap_or_default().to_owned();
     match status {
         401 => RemoteError::Unauthorized { message },
-        403 => RemoteError::Forbidden { message },
+        403 => RemoteError::Forbidden {
+            message,
+            code: None,
+            detail: Vec::new(),
+        },
         404 => RemoteError::NotFound { message },
         _ => RemoteError::Server {
             status,

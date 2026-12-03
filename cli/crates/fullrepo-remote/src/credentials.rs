@@ -56,6 +56,8 @@ impl fmt::Display for Secret {
 /// Where a credential came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CredentialSource {
+    /// Task token from `.fullrepo/task.json` (`fr task start`).
+    Task,
     Env,
     Keyring,
     File,

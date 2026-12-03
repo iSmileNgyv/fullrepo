@@ -370,6 +370,28 @@ Deleting a remote branch is out of scope for the sync protocol.
   `expectedHead` (both parents), confirmed via `commits/missing`. Blobs = all blob ids of
   those commits → `objects/missing` → upload missing via `objects/upload` (chunks ≤ 64 MiB
   uncompressed) → `POST /push`. On success update `refs/remotes/origin/<branch>`.
+- **sync** (`fr sync [--json]`, Phase I1) = pull + push of the current branch with the same flows:
+  fetch → merge `origin/<branch>` → push if the remote tip is not HEAD. A merge conflict stops before
+  the push (lists paths, exit 1). Detached HEAD / no remote → refuse. Push rejections (403
+  `rule_violation`, `task_branch_only`, `path_forbidden`) print the code, rule names/paths and the
+  server message plus a hint. `--json`: `{"pulled","pushed","branch","head"}`; all other text goes to stderr.
+- **whoami** (`fr whoami [--json]`): local part (server, repository, credential source: `task` / `env` /
+  `stored`; never the secret) then `GET /api/auth/self` + handshake permissions; offline or 401 → local
+  part, error and hint on stderr, exit 1.
+- **doctor** (`fr doctor [--json]`): checks `repository`, `integrity` (fsck), `locks`, `remote`,
+  `credentials`, `server` (`/api/auth/config`), `clock` (server `Date` skew > 5 min = warn), `auth`
+  (`/api/auth/self`), `access` (handshake), `upstream` (local refs only) and `task`, each `ok|warn|fail`
+  with a hint; exit 1 if any fails. No remote configured is a `warn`, the network checks are then skipped.
+- **task** (`fr task start|status|finish`, Phase I3): `start` needs a clean tree, calls
+  `POST /task-tokens` with the user's credentials, stores the token in `.fullrepo/task.json`
+  (mode 0600, with taskRef, tokenId, branch, expiresAt, previousBranch, server, repository, email;
+  never in `remote.json`), fetches and checks out `ai/<taskRef>`. While `task.json` exists (and matches
+  the remote), `credential_for` returns the task token for every remote command (fetch, pull, push,
+  sync, tag, whoami, doctor). `finish -m` syncs unpushed task-branch commits, `POST
+  /task-tokens/{id}/finish` with the task token, deletes `task.json`, switches back to
+  `previousBranch` and prints the report link `<server>/<repo>/docs/<pageId>`; `finish --forget` only
+  deletes the local file (expired/revoked token). `status` shows `task.json` plus
+  `GET /tasks/{taskRef}` counts.
 - **clone `<url> <repoKey> [dir]`**: init, write remote.json, fetch, checkout default
   branch. If `dir` exists and is non-empty → refuse. On failure remove the partially created
   directory (only if clone created it).

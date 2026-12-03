@@ -12,6 +12,7 @@ pub mod id;
 pub mod pack;
 pub mod protocol;
 pub mod remote_config;
+pub mod task_file;
 
 pub use client::{BasicAuth, ClientConfig, RemoteClient};
 pub use commit::{validate_commit, RemoteCommit};
