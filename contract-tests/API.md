@@ -280,6 +280,7 @@ routes record `failed`. Audit events store metadata only, including the prefix o
 | Action | Target | Details |
 |---|---|---|
 | `repo.read` | repository path suffix | `{route}` |
+| `search` | `/search` | `{type,ref}` (query text is omitted) |
 | `mcp.call` | tool name | `{tool,ref?,path?,id?}` |
 | `push` | branch | `{branch, from, to, commits, paths}` (counts for commits and paths) |
 | `commit.create` | branch | `{branch, commit, paths}` (path count) |
@@ -298,7 +299,9 @@ routes record `failed`. Audit events store metadata only, including the prefix o
 | `GET /{repoKey}/commits?branch=&limit=100&fromCommit=` | 200 CommitHistory, newest first along `parent`; `fromCommit` inclusive |
 | `GET /{repoKey}/commits/{ref}` | 200 CommitSnapshot (with `fileEntries`) |
 | `GET /{repoKey}/blobs/{hash}` | 200 raw bytes, `application/octet-stream` |
-| `GET /{repoKey}/content/{*path}?ref=` | 200 raw bytes, headers `X-Fullrepo-Commit` and `X-Fullrepo-Blob` |
+| `GET /{repoKey}/content/{*path}?ref=&startLine=&endLine=` | 200 file bytes, headers `X-Fullrepo-Commit` and `X-Fullrepo-Blob`; optional text line range |
+| `GET /{repoKey}/search?q=` | 200 repository search (parameters and response below) |
+| `GET /{repoKey}/outline?path=&ref=` | 200 file symbol outline (response below) |
 | `GET /{repoKey}/history/{*path}?ref=&limit=100` | 200 FileHistory: commits along `parent` that changed the file |
 | `GET /{repoKey}/blame/{*path}?ref=` | 200 Blame: every line attributed to the commit that last changed it |
 | `GET /{repoKey}/compare?base=&head=&patch=false&ignoreWhitespace=false` | 200 Diff |
@@ -308,6 +311,60 @@ Diff: `changeType` is `ADDED | MODIFIED | DELETED`, files sorted by path. A file
 NUL byte in its first 8000 bytes; binary files have null line counts and patch. Text files always have
 `linesAdded/linesDeleted/totalChanges`; `patch` (lines prefixed ` `, `+`, `-`) only with `patch=true`.
 Line counts ignore a trailing newline. Unknown refs -> 404 `ref_not_found`; a branch without commits -> 409.
+
+On `/content/{*path}`, `startLine` and `endLine` are inclusive, 1-based UTF-8 text line numbers.
+Omit either bound to use the start or end of the file. An end beyond EOF is clamped. Invalid numbers,
+an inverted range, a start beyond EOF, or a range on a binary file return 400 `invalid_request` with
+`field`. A ranged response also sets `X-Fullrepo-Start-Line`, `X-Fullrepo-End-Line`,
+and `X-Fullrepo-Total-Lines`. The raw `/blobs/{hash}` endpoint ignores line-range parameters.
+
+#### Repository search
+
+| Parameter | Meaning |
+|---|---|
+| `q` | Required. 1–200 characters after trimming. |
+| `type` | `code`, `path`, `symbol`, `docs`, `commits`, `findings`, `pulls`, `tasks`, `releases`, or `all` (default). |
+| `ref` | Branch, tag, or commit for code, path, and symbol search. Defaults to the repository's default branch. |
+| `mode` | `text` (default, literal substring) or `regex` (only with `type=code`). |
+| `case` | `true` for case-sensitive matching. Defaults to `false`. |
+| `exact` | `true` for whole-word text matches or equality with a file basename or symbol name. Defaults to `false`. Regex mode uses the supplied expression. |
+| `path` | Path prefix for code, path, symbol, and findings. |
+| `ext` | Comma-separated extensions for code, path, and symbol, e.g. `rs,ts`. |
+| `kind` | Symbol kind, one of `function`, `method`, `class`, `struct`, `interface`, `trait`, `enum`, `type`, `const`, `module`. |
+| `section` | Restrict docs to `docs`, `context`, or `reports`. The default searches all three. |
+| `branch` | Restrict commits and findings to the named branch, or pulls to that source or target branch. |
+| `limit` | 1–100 per section. Defaults to 20 for a single type or 5 for `all`. |
+| `offset` | Nonnegative, defaults to 0. Supply only with a single type. |
+| `context` | 0–5 lines before and after a code match, default 2. |
+
+The response includes `{query, type, ref, commit, index: {pending}}` and the requested type sections.
+`all` includes all nine sections. `commit` is the resolved snapshot commit ID, or null for an empty
+repository. `index.pending` counts unindexed snapshot blobs. Every section contains
+`{total, offset, limit, hasMore, items}`. Code also includes `truncated`. When true, its total is a
+lower bound and pages cover at most 1,000 matching files. Follow up an `all` request with a single type
+to paginate that section.
+
+| Section | Item fields |
+|---|---|
+| `code` | `path, commit, matchCount, matches: [{line, text, before, after}]`. Up to five matched lines per file. |
+| `path` | `path, commit`. |
+| `symbol` | `name, kind, path, line, commit`. |
+| `docs` | `id, section, slug, title, snippet, outdated`. Matches non-archived pages by title or current content. |
+| `commits` | `id, branch, message, createdAt`. Matches commit messages. |
+| `findings` | `id, title, severity, status, path, lineStart, commitId`. Matches title, description, or path across statuses. |
+| `pulls` | `id, title, status, sourceBranch, targetBranch, createdAt`. Matches title, description, or the numeric PR `id` as `N` or `#N`. |
+| `tasks` | `taskRef, branch, tokens, finished, finishStatus, lastActivityAt`. Matches distinct task references. Search `docs` with `section=reports` for task reports. |
+| `releases` | `version, versionType, message, commitId, createdAt`. Matches version or full message. Returns the first message line. |
+
+Bad parameters return 400 `invalid_request` with `field`. Invalid patterns return 400 `invalid_regex`.
+A database statement timeout returns 400 `search_timeout`. Search and outline require repository
+read access. Task tokens are scoped to their own repository.
+
+#### File outline
+
+`path` is required and `ref` defaults to the repository's default branch. The response is
+`{path, ref, commit, indexed, symbols: [{name, kind, line}]}` with symbols ordered by 1-based line.
+`indexed: false` means the file is still pending indexing. A missing file returns 404 `file_not_found`.
 
 ### 4.4 Sync protocol - `/api/repositories/{repoKey}/sync`
 

@@ -44,6 +44,10 @@ struct Row {
     finish_status: Option<String>,
 }
 
+pub(crate) const SUMMARY_COLUMNS: &str = "task_ref,max(task_branch) AS branch,count(*) AS tokens,
+    greatest(max(created_at),max(last_used_at),max(finished_at)) AS last_activity_at,
+    (array_agg(finish_status ORDER BY finished_at DESC) FILTER (WHERE finish_status IS NOT NULL))[1] AS finish_status";
+
 /// Cursor: microseconds since the epoch of the last activity, `_`, and the task reference.
 fn cursor(before: &str) -> Result<(NaiveDateTime, String)> {
     let invalid = || ApiError::validation("before", "Use the nextBefore value of a previous page");
@@ -72,15 +76,13 @@ async fn list(
     }
     let before = page.before.as_deref().map(cursor).transpose()?;
     let mut rows: Vec<Row> = sqlx::query_as(
-        "SELECT task_ref,max(task_branch) AS branch,count(*) AS tokens,
-                count(*) FILTER (WHERE NOT is_revoked AND (expires_at IS NULL OR expires_at > $2)) AS active_tokens,
-                greatest(max(created_at),max(last_used_at),max(finished_at)) AS last_activity_at,
-                (array_agg(finish_status ORDER BY finished_at DESC) FILTER (WHERE finish_status IS NOT NULL))[1] AS finish_status
+        &format!("SELECT {SUMMARY_COLUMNS},
+                count(*) FILTER (WHERE NOT is_revoked AND (expires_at IS NULL OR expires_at > $2)) AS active_tokens
          FROM fullrepo_user_tokens WHERE repository_id=$1 AND task_ref IS NOT NULL
          GROUP BY task_ref
          HAVING $3::timestamp IS NULL
              OR (greatest(max(created_at),max(last_used_at),max(finished_at)),task_ref) < ($3,$4)
-         ORDER BY last_activity_at DESC,task_ref DESC LIMIT $5",
+         ORDER BY last_activity_at DESC,task_ref DESC LIMIT $5"),
     )
     .bind(repo.id)
     .bind(crate::auth::now())

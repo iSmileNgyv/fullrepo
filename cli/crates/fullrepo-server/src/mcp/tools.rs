@@ -163,13 +163,17 @@ pub(super) static TOOLS: LazyLock<[Tool; 28]> = LazyLock::new(|| {
         ),
         read(
             "search",
-            "Find code, paths, symbols, docs, commits, and findings the caller can read. Code, path, and symbol results are for one ref.              index.pending > 0 means indexing is still running and results may be incomplete. Try symbol and path first, then code.              Try synonyms in several short queries.",
-            ("/search", None, &["q", "type", "ref", "mode", "case", "path", "ext", "kind", "limit", "offset", "context"], Shape::Json),
+            "Find code, paths, symbols, docs, commits, findings, pull requests, tasks, and releases the caller can read. Code, path, and symbol results are for one ref. Branch filters commits, findings, and pull requests. Docs covers docs, context, and reports. Use exact for whole words or equal file and symbol names. Each type returns a page. Use a single type to request later pages. index.pending > 0 means indexing is still running and results may be incomplete. Try symbol and path first, then code, and use synonyms in several short queries.",
+            ("/search", None, &["q", "type", "ref", "mode", "case", "exact", "path", "ext", "kind", "section", "branch", "limit", "offset", "context"], Shape::Json),
             (
                 &["repo", "q"],
                 json!({"repo":segment,"q":{"type":"string","minLength":1,"maxLength":200},
-                    "type":{"type":"string","enum":["code","path","symbol","docs","commits","findings","all"]},
-                    "ref":string,"mode":{"type":"string","enum":["text","regex"]},"case":{"type":"boolean"},
+                    "type":{"type":"string","enum":crate::search::TYPES.into_iter().chain(["all"]).collect::<Vec<_>>()},
+                    "ref":{"type":"string","description":"Branch, tag, or commit for code, path, and symbol."},
+                    "mode":{"type":"string","enum":["text","regex"],"description":"Regex is available with type=code."},"case":{"type":"boolean"},
+                    "exact":{"type":"boolean","description":"Match whole words in text mode and equal file or symbol names."},
+                    "section":{"type":"string","enum":crate::search::DOC_SECTIONS,"description":"Filter docs by section."},
+                    "branch":{"type":"string","description":"Filter commits, findings, and either branch of a pull request."},
                     "path":{"type":"string","description":"Path prefix."},
                     "ext":{"type":"string","description":"Comma-separated file extensions."},
                     "kind":{"type":"string","enum":["function","method","class","struct","interface","trait","enum","type","const","module"]},
@@ -180,7 +184,8 @@ pub(super) static TOOLS: LazyLock<[Tool; 28]> = LazyLock::new(|| {
             (
                 &["query", "type", "ref", "commit", "index"],
                 json!({"query":string,"type":string,"ref":string,"commit":nullable_string,"index":object,
-                    "code":object,"path":object,"symbol":object,"docs":object,"commits":object,"findings":object}),
+                    "code":object,"path":object,"symbol":object,"docs":object,"commits":object,"findings":object,
+                    "pulls":object,"tasks":object,"releases":object}),
             ),
         ),
         read(
@@ -1065,8 +1070,9 @@ mod tests {
             ),
             (
                 "search",
-                json!({"repo":"r","q":"demo"}),
-                json!({"query":"demo","type":"all","ref":"main","commit":null,"index":{"pending":0}}),
+                json!({"repo":"r","q":"demo","type":"pulls","exact":true,"branch":"feature/x","section":"reports"}),
+                json!({"query":"demo","type":"pulls","ref":"main","commit":null,"index":{"pending":0},
+                    "pulls":{"total":0,"offset":0,"limit":20,"hasMore":false,"items":[]}}),
             ),
             (
                 "get_file_outline",
@@ -1189,10 +1195,30 @@ mod tests {
             } else {
                 body.to_string()
             };
-            let router = Router::new().fallback(move || {
-                let body = body.clone();
-                async move { body }
-            });
+            let router = Router::new().fallback(
+                move |axum::extract::RawQuery(query): axum::extract::RawQuery| {
+                    let body = body.clone();
+                    async move {
+                        if tool.name == "search" {
+                            let query = query.unwrap();
+                            let fields: std::collections::HashMap<_, _> =
+                                form_urlencoded::parse(query.as_bytes()).collect();
+                            for (key, value) in [
+                                ("type", "pulls"),
+                                ("exact", "true"),
+                                ("branch", "feature/x"),
+                                ("section", "reports"),
+                            ] {
+                                assert_eq!(
+                                    fields.get(key).map(|value| value.as_ref()),
+                                    Some(value)
+                                );
+                            }
+                        }
+                        body
+                    }
+                },
+            );
             let schema = &tool.wire(true)["outputSchema"];
             for (limit, branch) in [(2, 1), (1024, 0)] {
                 let mut config = crate::config::Config::default();

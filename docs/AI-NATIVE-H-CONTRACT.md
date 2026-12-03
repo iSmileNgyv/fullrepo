@@ -224,4 +224,7 @@ as the AI-driven approach, no model). No extra services (no Elasticsearch, Redis
    (web side).
 
 ### Measured
-(filled in after the perf test runs)
+
+Timing and query plans are pending a PostgreSQL run. From `cli/`, run
+`cargo test -p fullrepo-server --test search search_uses_trigram_indexes_with_three_thousand_files -- --ignored --nocapture`.
+The test prints the three request timings and the relevant `EXPLAIN (ANALYZE, BUFFERS)` output.
