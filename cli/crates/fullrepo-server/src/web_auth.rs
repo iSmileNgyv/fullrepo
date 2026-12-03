@@ -365,6 +365,7 @@ pub async fn authenticate_session(
         display_name: row.display_name.clone(),
         is_admin: row.is_admin,
         token_id: None,
+        credential_fingerprint: None,
         token_name: None,
         token_prefix: None,
         actor_kind: ActorKind::Human,

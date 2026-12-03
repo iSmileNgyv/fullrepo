@@ -52,6 +52,7 @@ pub struct Fullrepo {
     pub cors: Cors,
     pub rate_limits: RateLimits,
     pub gc: Gc,
+    pub automations: Automations,
     pub search: Search,
     pub web: Web,
     pub webhooks: Webhooks,
@@ -272,6 +273,28 @@ impl Default for Webhooks {
     }
 }
 
+#[derive(Clone, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Automations {
+    pub enabled: bool,
+    pub tick_seconds: u64,
+    pub lease_minutes: u32,
+    pub max_attempts: i32,
+    pub queue_ttl_hours: u32,
+}
+
+impl Default for Automations {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            tick_seconds: 30,
+            lease_minutes: 30,
+            max_attempts: 3,
+            queue_ttl_hours: 24,
+        }
+    }
+}
+
 pub fn duration(raw: &str) -> Result<Duration> {
     let unit_at = raw
         .find(|ch: char| !ch.is_ascii_digit())
@@ -348,6 +371,11 @@ impl Config {
             "FULLREPO_GC_ENABLED" => config.fullrepo.gc.enabled,
             "FULLREPO_GC_GRACE_PERIOD" => config.fullrepo.gc.grace_period,
             "FULLREPO_GC_INTERVAL" => config.fullrepo.gc.interval,
+            "FULLREPO_AUTOMATIONS_ENABLED" => config.fullrepo.automations.enabled,
+            "FULLREPO_AUTOMATIONS_TICK_SECONDS" => config.fullrepo.automations.tick_seconds,
+            "FULLREPO_AUTOMATIONS_LEASE_MINUTES" => config.fullrepo.automations.lease_minutes,
+            "FULLREPO_AUTOMATIONS_MAX_ATTEMPTS" => config.fullrepo.automations.max_attempts,
+            "FULLREPO_AUTOMATIONS_QUEUE_TTL_HOURS" => config.fullrepo.automations.queue_ttl_hours,
             "FULLREPO_SEARCH_ENABLED" => config.fullrepo.search.enabled,
             "FULLREPO_SEARCH_MAX_FILE_BYTES" => config.fullrepo.search.max_file_bytes,
             "FULLREPO_SEARCH_INTERVAL_MS" => config.fullrepo.search.interval_ms,

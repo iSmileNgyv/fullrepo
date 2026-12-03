@@ -321,11 +321,18 @@ fn unknown_kind(kind: &str) -> ApiError {
 
 /// Rejects patterns the matcher cannot interpret; the message is shown to the caller.
 pub fn validate_glob(pattern: &str) -> std::result::Result<(), String> {
+    validate_glob_with_limit(pattern, MAX_PATTERN_LEN)
+}
+
+pub(crate) fn validate_glob_with_limit(
+    pattern: &str,
+    limit: usize,
+) -> std::result::Result<(), String> {
     if pattern.is_empty() {
         return Err("Pattern must not be empty".into());
     }
-    if pattern.chars().count() > MAX_PATTERN_LEN {
-        return Err("Pattern must not exceed 512 characters".into());
+    if pattern.chars().count() > limit {
+        return Err(format!("Pattern must not exceed {limit} characters"));
     }
     if pattern.chars().any(char::is_control) {
         return Err("Pattern must not contain control characters".into());
@@ -361,6 +368,13 @@ pub fn glob_match(pattern: &str, path: &str) -> bool {
     let pattern: Vec<_> = pattern.split('/').collect();
     let path: Vec<_> = path.split('/').collect();
     segments_match(&pattern, &path)
+}
+
+/// Branch filters match the whole branch name, including any namespace segments.
+pub(crate) fn branch_glob_match(pattern: &str, branch: &str) -> bool {
+    let pattern: Vec<_> = pattern.split('/').collect();
+    let branch: Vec<_> = branch.split('/').collect();
+    segments_match(&pattern, &branch)
 }
 
 fn segments_match(pattern: &[&str], path: &[&str]) -> bool {

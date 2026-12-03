@@ -593,6 +593,7 @@ async fn push(
     )
     .await?;
     tx.commit().await?;
+    crate::automations::pushed(&state, &repo, branch, current.as_deref(), &new_head);
     audit::allowed(
         &state.pool,
         &user,

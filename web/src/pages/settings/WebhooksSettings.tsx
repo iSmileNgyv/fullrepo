@@ -12,6 +12,7 @@ const EVENT_GROUPS: { title: string; events: WebhookEvent[] }[] = [
   { title: 'Commits', events: ['push'] },
   { title: 'Files', events: ['file.added', 'file.modified', 'file.deleted', 'file.moved'] },
   { title: 'Branches and tags', events: ['branch.created', 'branch.deleted', 'tag.created', 'release.created'] },
+  { title: 'Automations', events: ['automation.run.pending', 'automation.run.finished'] },
   { title: 'Pull requests', events: ['pull_request.opened', 'pull_request.merged', 'pull_request.closed'] },
 ]
 
