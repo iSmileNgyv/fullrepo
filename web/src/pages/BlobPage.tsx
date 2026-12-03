@@ -11,6 +11,8 @@ import { Breadcrumb, LatestCommit, useRefPath, useSwitchRef } from '../component
 import { FindingSeverityBadge, FindingStatusBadge } from '../components/findingParts'
 import { useRepoCtx } from '../components/RepoLayout'
 import { RefSelector } from '../components/RefSelector'
+import { DependenciesPanel, SymbolRefsPanel } from '../components/graphParts'
+import type { SymbolTarget } from '../components/graphParts'
 import { Box, btn, Empty, ErrorBox, Spinner } from '../components/ui'
 
 function jumpToLine(line: number) {
@@ -18,7 +20,7 @@ function jumpToLine(line: number) {
   document.getElementById(`L${line}`)?.scrollIntoView({ block: 'center' })
 }
 
-function OutlinePanel({ repo, path, refName }: { repo: string; path: string; refName: string }) {
+function OutlinePanel({ repo, path, refName, onSymbol }: { repo: string; path: string; refName: string; onSymbol: (t: SymbolTarget) => void }) {
   const outline = useQuery({
     queryKey: ['outline', repo, refName, path],
     queryFn: () => api.outline(repo, path, refName),
@@ -49,23 +51,63 @@ function OutlinePanel({ repo, path, refName }: { repo: string; path: string; ref
   return (
     <ul className="max-h-[70vh] overflow-y-auto py-1 text-sm">
       {outline.data.symbols.map((s) => (
-        <li key={`${s.line}:${s.name}`}>
+        <li key={`${s.line}:${s.name}`} className="flex items-baseline hover:bg-subtle">
           <a
             href={`#L${s.line}`}
             onClick={(e) => {
               e.preventDefault()
               jumpToLine(s.line)
             }}
-            className="flex items-baseline gap-2 px-3 py-0.5 text-fg hover:bg-subtle hover:no-underline"
+            className="flex min-w-0 flex-1 items-baseline gap-2 px-3 py-0.5 text-fg hover:no-underline"
             title={`${s.kind} ${s.name}, line ${s.line}`}
           >
             <span className="w-14 shrink-0 text-[10px] uppercase text-muted">{s.kind}</span>
             <span className="min-w-0 flex-1 truncate font-mono text-xs">{s.name}</span>
             <span className="text-xs text-muted">{s.line}</span>
           </a>
+          <button
+            type="button"
+            className="shrink-0 px-2 text-[11px] text-accent hover:underline"
+            onClick={() => onSymbol({ path, name: s.name })}
+            title={`Show references to ${s.name}`}
+          >
+            refs
+          </button>
         </li>
       ))}
     </ul>
+  )
+}
+
+function SidePanel({ repo, path, refName }: { repo: string; path: string; refName: string }) {
+  const [tab, setTab] = useState<'outline' | 'deps'>('outline')
+  const [guesses, setGuesses] = useState(false)
+  const [target, setTarget] = useState<SymbolTarget | null>(null)
+  return (
+    <>
+      <div className="flex border-b border-line text-xs" role="tablist">
+        {(['outline', 'deps'] as const).map((t) => (
+          <button
+            key={t}
+            type="button"
+            role="tab"
+            aria-selected={tab === t}
+            onClick={() => setTab(t)}
+            className={`flex-1 border-b-2 px-3 py-1.5 hover:bg-inset ${tab === t ? 'border-accent font-semibold' : 'border-transparent text-muted'}`}
+          >
+            {t === 'outline' ? 'Outline' : 'Dependencies'}
+          </button>
+        ))}
+      </div>
+      {tab === 'outline' ? (
+        <OutlinePanel repo={repo} path={path} refName={refName} onSymbol={setTarget} />
+      ) : (
+        <DependenciesPanel repo={repo} path={path} refName={refName} showGuesses={guesses} onShowGuesses={setGuesses} onSymbol={setTarget} />
+      )}
+      {target && (
+        <SymbolRefsPanel repo={repo} refName={refName} target={target} showGuesses={guesses} onClose={() => setTarget(null)} />
+      )}
+    </>
   )
 }
 
@@ -189,9 +231,9 @@ export default function BlobPage() {
           </Link>
         </div>
         {showOutline && bytes && !isBinary(bytes) ? (
-          <div className="grid md:grid-cols-[240px_minmax(0,1fr)]">
-            <aside className="border-b border-line md:border-b-0 md:border-r" aria-label="Outline">
-              <OutlinePanel repo={key} path={path} refName={ref} />
+          <div className="grid md:grid-cols-[300px_minmax(0,1fr)]">
+            <aside className="border-b border-line md:border-b-0 md:border-r" aria-label="Outline and dependencies">
+              <SidePanel key={path} repo={key} path={path} refName={ref} />
             </aside>
             <div className="min-w-0">{body}</div>
           </div>

@@ -9,6 +9,7 @@ import {
   GitCommitHorizontal,
   GitPullRequest,
   Lock,
+  Network,
   Search,
   Globe,
   Settings,
@@ -57,6 +58,9 @@ export function RepoLayout() {
       : []),
     ...(perms.data?.permissions.canRead
       ? [{ to: searchUrl(repo, ''), label: 'Search', icon: Search, on: section === 'search' }]
+      : []),
+    ...(perms.data?.permissions.canRead
+      ? [{ to: `${base}/map`, label: 'Map', icon: Network, on: section === 'map' }]
       : []),
     ...(perms.data?.permissions.canRead
       ? [{ to: `${base}/docs`, label: 'Docs', icon: BookOpen, on: section === 'docs' }]

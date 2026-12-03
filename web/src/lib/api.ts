@@ -1019,6 +1019,122 @@ export interface FileOutline {
   symbols: { name: string; kind: string; line: number }[]
 }
 
+// ---------------------------------------------------------------- dependency graph
+
+export type GraphConfidence = 'exact' | 'resolved' | 'candidate'
+
+export interface GraphCoverage {
+  files: number
+  analyzed: number
+  pending: number
+  skipped?: number
+  unsupported: number
+  truncated: number
+  languages: string[]
+  graph: 'ready' | 'partial'
+}
+
+/** Returned instead of data while the graph of a commit is not built yet. */
+export interface GraphBuilding {
+  status: 'building' | 'pending_index'
+  commit: string
+  ref?: string
+}
+
+export interface GraphStatus {
+  commit: string
+  ref?: string
+  status: 'ready' | 'partial' | 'building' | 'pending_index'
+  coverage: GraphCoverage | null
+}
+
+interface GraphEnvelope {
+  commit: string
+  ref: string
+  status: 'ready' | 'partial'
+  coverage: GraphCoverage
+  truncated: Record<string, { total: number; shown: number }>
+}
+
+export interface GraphSymbol {
+  path: string
+  name: string
+  kind: string
+  line: number
+  endLine: number
+  exported?: boolean
+}
+
+export interface GraphImport {
+  spec: string
+  line: number
+  status: 'exact' | 'namespace' | 'external' | 'unresolved'
+  paths?: string[]
+  namespace?: string
+}
+
+export interface GraphEdge {
+  path: string
+  symbol?: string
+  fromSymbol?: string
+  toSymbol?: string
+  line: number
+  kind: string
+  confidence: GraphConfidence
+}
+
+export type GraphFile = GraphEnvelope & {
+  path: string
+  lang: string | null
+  analyzed: boolean
+  reason?: string
+  factsTruncated?: boolean
+  symbols: GraphSymbol[]
+  imports: GraphImport[]
+  uses: GraphEdge[]
+  usedBy: GraphEdge[]
+  ambiguous: { name: string; line: number; definitions: number }[]
+  dynamic: { line: number; reason: string }[]
+}
+
+export type GraphSymbolRefs = GraphEnvelope & {
+  definition: GraphSymbol
+  references: GraphEdge[]
+  ambiguous: { count: number }
+}
+
+export interface GraphDir {
+  path: string
+  files: number
+  unanalyzed: number
+  languages: Record<string, number>
+  symbols: number
+  exported: string[]
+  entryPoints: string[]
+}
+
+export type GraphMap = GraphEnvelope & {
+  dirs: GraphDir[]
+  dirDeps: { from: string; to: string; edges: number }[]
+}
+
+export interface GraphImpactHit {
+  path: string
+  symbol?: string
+  distance: number
+  confidence: GraphConfidence
+  via: string[]
+}
+
+export type GraphImpact = GraphEnvelope & {
+  changed: { path: string; status: 'added' | 'modified' | 'deleted'; symbols: GraphSymbol[]; removedSymbols: string[] }[]
+  impacted: GraphImpactHit[]
+  candidates?: GraphImpactHit[]
+  dynamic: { path: string; line: number; reason: string }[]
+  notAnalyzed: string[]
+  depth: number
+}
+
 function qs(params: Record<string, string | number | boolean | undefined | null>): string {
   const p = new URLSearchParams()
   for (const [k, v] of Object.entries(params)) {
@@ -1155,6 +1271,22 @@ export const api = {
         limit: p.limit,
         offset: p.offset,
       })}`,
+    ),
+  graphStatus: (key: string, ref: string) =>
+    json<GraphStatus>(`${repoBase(key)}/graph/status${qs({ ref })}`),
+  graphMap: (key: string, ref: string, path: string, depth: number) =>
+    json<GraphMap | GraphBuilding>(`${repoBase(key)}/graph/map${qs({ ref, path, depth })}`),
+  graphFile: (key: string, ref: string, path: string, candidates: boolean) =>
+    json<GraphFile | GraphBuilding>(
+      `${repoBase(key)}/graph/file${qs({ ref, path, include: candidates ? 'candidates' : undefined })}`,
+    ),
+  graphSymbol: (key: string, ref: string, path: string, name: string, candidates: boolean) =>
+    json<GraphSymbolRefs | GraphBuilding>(
+      `${repoBase(key)}/graph/symbol${qs({ ref, path, name, include: candidates ? 'candidates' : undefined })}`,
+    ),
+  graphImpact: (key: string, base: string, head: string, candidates: boolean) =>
+    json<GraphImpact | GraphBuilding>(
+      `${repoBase(key)}/graph/impact${qs({ base, head, include: candidates ? 'candidates' : undefined })}`,
     ),
   outline: (key: string, path: string, ref: string) =>
     json<FileOutline>(`${repoBase(key)}/outline${qs({ path, ref })}`),
