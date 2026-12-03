@@ -572,7 +572,7 @@ fn report_tools_dispatch_through_rest_permissions() {
 
     let reader = new_user();
     grant(&repo, &reader, perms_with(false, &[("canRead", true)]));
-    let reader = Auth::Bearer(new_pat(&reader, "reader").raw);
+    let reader = mcp_jwt(&reader);
     data(call(&reader, "get_repo_stats", json!({"repo":repo.key})));
     tool_error(call(&reader, "write_report", input), "permission_denied");
 }

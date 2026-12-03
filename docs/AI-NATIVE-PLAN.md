@@ -6,7 +6,7 @@
 > "Cari vəziyyət" bölməsini yenilə.
 >
 > Mənbə: Notion "Product Ideas — AI-native FullRepo" (8 konsept mockup) + müzakirə,
-> həmçinin docs müəllifinin tənqidi (2026-12-02). Status: **A–F tamamlandı (2026-12-03); növbəti G.**
+> həmçinin docs müəllifinin tənqidi (2026-12-02). Status: **A–G tamamlandı (2026-12-03); növbəti H.**
 
 ---
 
@@ -153,9 +153,9 @@ auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
 - [x] F5. MCP: `get_task_scope` (öz token-inin path/branch/müddətini görsün), `finish_task`
 
 ### G — Reports
-- [ ] G1. Server statistikası: commit, PR, yeni findings, köhnə docs (dövr üzrə, kateqoriyaya görə)
-- [ ] G2. Docs-da "Reports" bölməsi: rəqəmlər serverdən, şərh AI-dan
-- [ ] G3. MCP: `get_repo_stats`, `write_report`
+- [x] G1. Server statistikası: commit, PR, yeni findings, köhnə docs (dövr üzrə, kateqoriyaya görə)
+- [x] G2. Docs-da "Reports" bölməsi: rəqəmlər serverdən, şərh AI-dan
+- [x] G3. MCP: `get_repo_stats`, `write_report`
 
 ### H — Smart Search
 - [ ] H1. Full-text: kod, docs, commit mesajları, findings
@@ -239,7 +239,13 @@ auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
   findings, PR-lar, hesabatlar). MCP: `get_task_scope`, `finish_task`, `get_task` (24 tool).
   Web: Tasks tab + detal, Task Token formasında taskRef/from və Finish.
   Testlər: workspace keçir (2 köhnə binary testi yenidən keçdi), contract 207/207.
-- Növbəti addım: **G1** (Reports statistikası).
+- 2026-12-03: F prod-da canlı yoxlandı (task token → `ai/TEST-1`, `main`-ə yazma 403, finish → report, ChatGPT `get_task`).
+- 2026-12-03: **G bitdi.** Müqavilə: `docs/AI-NATIVE-G-CONTRACT.md`. `GET /stats` (dövr üzrə commit insan/AI,
+  PR, findings, docs, task-lar, bloklananlar — mövcud cədvəllərdən), `POST /reports` → Docs `reports` səhifəsi;
+  rəqəmlər migrasiya `0011_report_stats` ilə səhifə/versiya yanında saxlanılır, docs API ilə dəyişdirilmir.
+  MCP: `get_repo_stats`, `write_report` (26 tool). Web: "Numbers (computed by FullRepo)" kartı, "New report".
+  Əlavə: Branches səhifəsində Delete düyməsi. Testlər: workspace 389/389, contract 210/210.
+- Növbəti addım: **H1** (Full-text axtarış).
 
 ## 9. İş qaydası
 
