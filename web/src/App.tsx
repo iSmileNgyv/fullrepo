@@ -13,6 +13,7 @@ import ComparePage from './pages/ComparePage'
 import ActivityPage from './pages/ActivityPage'
 import FindingsPage from './pages/FindingsPage'
 import FindingPage from './pages/FindingPage'
+import SearchPage from './pages/SearchPage'
 import TasksPage from './pages/TasksPage'
 import TaskPage from './pages/TaskPage'
 import ReleasesPage from './pages/ReleasesPage'
@@ -75,6 +76,7 @@ export default function App() {
                 <Route path="activity" element={<ActivityPage />} />
                 <Route path="findings" element={<FindingsPage />} />
                 <Route path="findings/:id" element={<FindingPage />} />
+                <Route path="search" element={<SearchPage />} />
                 <Route path="tasks" element={<TasksPage />} />
                 <Route path="tasks/:taskRef" element={<TaskPage />} />
                 <Route path="docs" element={<DocsLayout />}>

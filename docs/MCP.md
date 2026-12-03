@@ -16,24 +16,93 @@ Streamable HTTP (`POST /mcp`, hər sorğuya JSON cavab, sessiya və SSE yoxdur; 
 
 ## Alətlər
 
-| Alət | Nə edir |
-|---|---|
-| `list_repositories` | Əlçatan repozitoriyaların siyahısı. |
-| `get_tree` | Ref və path üzrə qovluq ağacı. |
-| `read_file` | Faylın mətni (256 KiB-a qədər, binar fayl üçün yalnız ölçü). `structuredContent`: `{path, ref, commit, size, truncated, binary, content}`; binar faylda `binary: true`, `content: null`. |
-| `list_commits` | Branch üzrə commit tarixçəsi (`limit` 1-100). |
-| `get_commit` | Bir commit; `ref` branch, tag və ya commit ID ola bilər (`id` köhnə alias); `patch: true` ilə diff də. |
-| `compare` | İki ref arasında fərq (`base`, `head`). |
-| `list_branches` | Branch-lar. |
-| `list_pulls` | Pull request-lər (`status`: open, closed, merged; `limit` 1-100, `offset`). |
-| `get_pull` | Bir pull request-in təfərrüatı. |
-| `get_repo_stats` | UTC tarix aralığı üzrə repozitoriya statistikası (`from` və `to` opsionaldır). Hesabatın şərhini yazmazdan əvvəl çağırın. |
-| `write_report` | `from`, `to`, opsional `title` və Markdown `commentary` ilə hesabatı saxlayır. `push` icazəsi tələb olunur. Server statistikanı özü hesablayıb hesabata əlavə edir. |
+Cəmi 28 alət. Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (`list_repositories`, `get_task_scope`,
+`finish_task` istisnadır). Yazma alətləri `readOnlyHint: false` ilə işarələnir və REST ilə eyni icazə/qayda yoxlamalarından keçir.
+
+### Repo
+
+| Alət | Arqumentlər | Nə edir |
+|---|---|---|
+| `list_repositories` | - | Əlçatan repozitoriyaların siyahısı. |
+| `get_tree` | `repo`, `ref?`, `path?` | Ref və path üzrə qovluq ağacı (1000 elementə qədər). |
+| `read_file` | `repo`, `path`, `ref?`, `startLine?`, `endLine?` | Faylın mətni (256 KiB-a qədər, binar fayl üçün yalnız ölçü). `startLine`/`endLine` (1-dən, hər ikisi daxil) yalnız lazım olan sətir aralığını oxuyur. `structuredContent`: `{path, ref, commit, size, truncated, binary, content}`; aralıq verildikdə əlavə `startLine`, `endLine`, `totalLines`. Binar faylda `binary: true`, `content: null`. |
+| `list_commits` | `repo`, `branch?`, `fromCommit?`, `limit?` | Branch üzrə commit tarixçəsi (`limit` 1-100). |
+| `get_commit` | `repo`, `ref` (və ya köhnə alias `id`), `patch?` | Bir commit; `ref` branch, tag və ya commit ID ola bilər; `patch: true` ilə diff də. |
+| `compare` | `repo`, `base`, `head`, `patch?` | İki ref arasında fərq. |
+| `list_branches` | `repo` | Branch-lar və tip commit-ləri. |
+| `list_pulls` | `repo`, `status?` (open, closed, merged), `limit?`, `offset?` | Pull request-lər. |
+| `get_pull` | `repo`, `id` | Bir pull request-in təfərrüatı. |
+| `get_pull_checks` | `repo`, `id` | PR-ın merge oluna bilməsi: hər aktiv qayda (keçdi/keçmədi, səbəb) və insan təsdiqləri. AI PR-ı təsdiqləyə bilməz. |
+
+### Findings
+
+| Alət | Arqumentlər | Nə edir |
+|---|---|---|
+| `report_finding` | `repo`, `ref`, `path`, `category`, `severity`, `title`, `lineStart?`, `lineEnd?`, `rule?`, `description?`, `pullId?` | Konkret problemi fayl və sətirlə bildirir. Təkrar bildiriş dublikat olmur, təsdiq sayılır. `high`/`critical` finding-i AI bağlaya bilməz. |
+| `list_findings` | `repo`, `status?`, `severity?`, `category?`, `path?`, `branch?`, `pullId?`, `blocking?`, `before?`, `limit?` (1-200) | Finding-lər, yenidən köhnəyə (`nextBefore` ilə səhifələmə). |
+| `get_finding` | `repo`, `id` | Bir finding, bildirənlər və status tarixçəsi ilə. |
+| `confirm_finding` | `repo`, `id` | Özünüz yoxladığınız finding-i təsdiqləyir (bildirən kimi əlavə olunursunuz). |
+| `update_finding_status` | `repo`, `id`, `status`, `reason` | Statusu dəyişir (`push` icazəsi). AI blocking finding-i bağlaya bilməz. |
+
+### Docs
+
+| Alət | Arqumentlər | Nə edir |
+|---|---|---|
+| `get_project_context` | `repo` | İşə başlayanda ilk çağırılır: overview, architecture, business rules, coding standards, access rules, known issues. |
+| `list_docs` | `repo`, `section?` (docs, context, reports) | Aktiv sənədlərin siyahısı. |
+| `read_doc` | `repo`, `id`, `version?` | Markdown sənəd, versiya və path bağlamaları ilə. |
+| `write_doc` | `repo`, `title`, `content`, `id?`, `section?`, `contextKind?`, `parentId?`, `baseVersion?`, `message?` | Sənəd yaradır və ya yeniləyir (`push`). Yeniləmə üçün `read_doc`-dan `baseVersion` verilir; 409 olarsa yenidən oxuyub birləşdirin. |
+| `mark_doc_outdated` | `repo`, `id`, `reason` | Sənədi köhnəlmiş kimi işarələyir (`push`). Nəyin cari olduğunu təxmin etməyin, işarələyin. |
+
+### Rules
+
+| Alət | Arqumentlər | Nə edir |
+|---|---|---|
+| `get_rules` | `repo` | Aktiv qaydalar: bloklanmış və qorunan path-lər, PR tələb edən branch-lar, secret skanı, commit mesajında task referansı, merge şərtləri. Kodu dəyişməzdən əvvəl çağırın. |
+
+### Tasks
+
+| Alət | Arqumentlər | Nə edir |
+|---|---|---|
+| `get_task_scope` | - | Task token ilə işləyəndə ilk çağırılır: repozitoriya, task referansı, dəyişə biləcəyiniz yeganə branch, yazıla bilən path-lər, merge icazəsi, bitmə vaxtı. Task token olmayanda xəta verir. |
+| `finish_task` | `status` (done, failed, cancelled), `summary` | Task-ı bitirir: xülasə hesabat səhifəsi kimi saxlanır, task token ləğv olunur, webhook-lar bildirilir. Yalnız task referansı olan task token üçün. |
+| `get_task` | `repo`, `taskRef` | Task-ın repozitoriya tərəfi: branch, token-lər, dəyişən fayllar, bloklanmış cəhdlər, finding-lər, PR-lər, hesabat səhifələri. |
+
+### Reports
+
+| Alət | Arqumentlər | Nə edir |
+|---|---|---|
+| `get_repo_stats` | `repo`, `from?`, `to?` (UTC, `YYYY-MM-DD`) | Aralıq üzrə statistika. Şərh yazmazdan əvvəl çağırın, yalnız buradakı rəqəmlərdən istifadə edin. |
+| `write_report` | `repo`, `from`, `to`, `commentary`, `title?` | Hesabatı saxlayır (`push`). Server statistikanı özü hesablayıb əlavə edir. |
+
+### Search
+
+| Alət | Arqumentlər | Nə edir |
+|---|---|---|
+| `search` | `repo`, `q`, `type?` (`all`, `code`, `path`, `symbol`, `docs`, `commits`, `findings`, `pulls`, `tasks`, `releases`), `ref?`, `mode?` (`text`/`regex`), `case?`, `exact?`, `path?`, `ext?`, `kind?`, `branch?`, `section?`, `limit?`, `offset?`, `context?` | Sürətli dəqiq axtarış. Nəticələr yalnız çağıranın oxuya bildiyi məzmundan ibarətdir və bir ref üçündür (kod/path/symbol üçün). `index.pending > 0` indeksləmənin hələ davam etdiyini və nəticələrin natamam ola biləcəyini bildirir. |
+| `get_file_outline` | `repo`, `path`, `ref?` | Bir faylın simvolları (ad, növ, sətir). `read_file`-dan əvvəl çağırın. |
+
+`search` parametrləri: `q` 1-200 simvol; `mode=regex` yalnız `code` üçün; `case=true` böyük/kiçik hərfi fərqləndirir; `exact=true` tam söz uyğunluğu (simvol və fayl adı üçün bərabərlik); `branch` `commits`, `findings`, `pulls` üçün branch filtri (kod/path/symbol üçün `ref` istifadə olunur); `section` `docs` üçün (docs, context, reports);
+`path` prefiks filtri (`src/payments/`); `ext` vergüllə uzantılar (`rs,ts`); `kind` simvol növü (function, method, class,
+struct, interface, trait, enum, type, const, module); `limit` 1-100 (`all` üçün hər tip 5); `offset` yalnız tək tip üçün (hər bölmə `{total, offset, limit, hasMore, items}` qaytarır; `all` yalnız ilk səhifəni verir, davamı üçün tək `type` ilə çağırın);
+`context` 0-5 sətir. Xətalar: `invalid_regex`, `search_timeout` ("sorğunu daraldın").
+
+## AI necə axtarmalıdır
+
+Server dəqiq və sürətli axtarır, "ağıllı" hissəni (nəyi axtarmaq, sorğunu dəyişmək, nəticələri birləşdirmək) AI edir.
+
+1. Əvvəlcə `symbol` və `path` ilə axtarın (funksiya, sinif, fayl adı) - ən dəqiq və ucuzdur.
+2. Sonra `code` axtarışı. Bir uzun sorğu yerinə bir neçə qısa sorğu və sinonim yoxlayın (`charge`, `payment`, `invoice`).
+3. Nəticə çoxdursa `path`, `ext` və ya `ref` ilə daraldın; `search_timeout` alsanız sorğunu daraldın.
+4. Böyük faylı bütöv oxumazdan əvvəl `get_file_outline` çağırın.
+5. `read_file`-ı `startLine`/`endLine` ilə yalnız lazım olan sətir aralığı üçün çağırın.
+6. `index.pending > 0` olarsa bir az sonra təkrar yoxlayın; `docs`, `commits`, `findings` axtarışı ilə niyyəti və tarixçəni tapın.
 
 ### Səhifələmə və kəsilmə
 
 - `list_commits`: `limit` (1-100, default 30) və `fromCommit`; nəticədəki `nextCursor` növbəti çağırışda `fromCommit` kimi verilir (null = son səhifə).
 - `list_pulls`: `limit` (1-100, default 30) və `offset`; nəticədə `totalCount` və `nextOffset` (null = son səhifə).
+- `search`: `limit` (1-100) və `offset` (yalnız tək tip üçün); `code` axtarışı faylda ən çox 5 uyğunluq qaytarır (`matchCount` cəmi göstərir), `truncated` nəticənin kəsildiyini bildirir.
 - `get_tree`: ən çox 1000 element, kəsilibsə `truncated` bildirilir.
 - `tools/list` bütün alətləri bir səhifədə qaytarır, `cursor` qəbul etmir.
 - Mətn UTF-8 simvolunun sərhədində kəsilir. Yer varsa, JSON mətninə kəsilmə xəbərdarlığı əlavə olunur.
@@ -155,11 +224,13 @@ Etibarsız və ya yoxdur token 401 və `WWW-Authenticate: Bearer resource_metada
 
 ## Status
 
-Yoxlanılıb (lokal):
+Yoxlanılıb:
 
-- MCP Inspector CLI ilə: 9 alətin hamısı və neqativ hallar (səhv token, səhv versiya header-i, yanlış arqumentlər, limitlər).
+- ChatGPT, OAuth ilə prod-da (2026-12-02): oxuma alətləri, `report_finding` və `get_task`.
 - Claude Code, Bearer PAT ilə: alətlərin kəşfi və icrası.
+- MCP Inspector CLI ilə (lokal): neqativ hallar (səhv token, səhv versiya header-i, yanlış arqumentlər, limitlər).
 
 Yoxlanılmayıb:
 
-- claude.ai və ChatGPT ilə tam OAuth axını. Yoxlama Keycloak konfiqurasiyası və ictimai deployment mərhələsində aparılacaq.
+- claude.ai: OAuth klienti `fullrepo-mcp-claude` Keycloak-da mövcuddur, lakin axın hələ sınaqdan keçirilməyib.
+- Phase H alətləri (`search`, `get_file_outline`, `read_file` sətir aralığı) deploy-dan sonra prod-da yoxlanmalıdır.
