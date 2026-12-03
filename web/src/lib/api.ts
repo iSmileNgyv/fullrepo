@@ -368,6 +368,8 @@ export const WEBHOOK_EVENTS = [
   'branch.deleted',
   'tag.created',
   'release.created',
+  'automation.run.pending',
+  'automation.run.finished',
   'pull_request.opened',
   'pull_request.merged',
   'pull_request.closed',

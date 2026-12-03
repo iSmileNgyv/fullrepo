@@ -78,7 +78,9 @@ fn transport_and_authentication() {
     assert_eq!(
         names,
         [
+            "claim_automation_run",
             "compare",
+            "complete_automation_run",
             "confirm_finding",
             "finish_task",
             "get_commit",
@@ -92,6 +94,7 @@ fn transport_and_authentication() {
             "get_task",
             "get_task_scope",
             "get_tree",
+            "list_automation_runs",
             "list_branches",
             "list_commits",
             "list_docs",
@@ -112,11 +115,11 @@ fn transport_and_authentication() {
         assert!(tool["description"].is_string());
         let name = tool["name"].as_str().unwrap();
         let writes =
-            ["report_finding", "confirm_finding", "update_finding_status", "write_doc", "mark_doc_outdated", "finish_task", "write_report"]
+            ["report_finding", "confirm_finding", "update_finding_status", "write_doc", "mark_doc_outdated", "finish_task", "write_report", "claim_automation_run", "complete_automation_run"]
                 .contains(&name);
         match name {
             "write_doc" | "mark_doc_outdated" | "write_report" => assert_eq!(tool["_meta"]["fullrepo/requiredPermission"], "canPush"),
-            "get_project_context" | "list_docs" | "read_doc" | "get_repo_stats" | "get_file_outline" | "search" => {
+            "list_automation_runs" | "claim_automation_run" | "complete_automation_run" | "get_project_context" | "list_docs" | "read_doc" | "get_repo_stats" | "get_file_outline" | "search" => {
                 assert_eq!(tool["_meta"]["fullrepo/requiredPermission"], "canRead")
             }
             _ => {}

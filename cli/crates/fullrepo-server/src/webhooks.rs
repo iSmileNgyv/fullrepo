@@ -37,7 +37,7 @@ use tokio_util::sync::CancellationToken;
 use url::{Host, Url};
 
 /// Events a webhook can subscribe to.
-pub const EVENTS: [&str; 13] = [
+pub const EVENTS: [&str; 15] = [
     "push",
     "branch.created",
     "branch.deleted",
@@ -51,6 +51,8 @@ pub const EVENTS: [&str; 13] = [
     "file.deleted",
     "file.moved",
     "task.finished",
+    "automation.run.pending",
+    "automation.run.finished",
 ];
 
 /// Delay before attempt 2, 3, ...; after the last one the delivery is `failed`.
@@ -653,6 +655,21 @@ async fn emit(
             target.extend(extra);
         }
         enqueue(conn, hook.id, event, &mut payload).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn automation(
+    conn: &mut PgConnection,
+    repository_id: i64,
+    event: &str,
+    branch: &str,
+    mut payload: Value,
+) -> Result<()> {
+    for hook in enabled_hooks(conn, repository_id).await? {
+        if hook.subscribes(event) && hook.matches_branch(branch) {
+            enqueue(conn, hook.id, event, &mut payload).await?;
+        }
     }
     Ok(())
 }

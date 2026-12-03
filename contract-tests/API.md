@@ -470,6 +470,7 @@ is queued in the same transaction as the action and sent by a background worker.
 Events: `push`, `branch.created`, `branch.deleted`, `tag.created`, `release.created`, `pull_request.opened`,
 `pull_request.merged`, `pull_request.closed`, `file.added`, `file.modified`, `file.deleted`, `file.moved`, `task.finished`. Unknown event,
 empty list, non-http(s) URL -> 400 `invalid_request`.
+Automation events are `automation.run.pending` and `automation.run.finished`.
 
 Filters: `branchFilter` is an exact branch name, or a prefix ending in `*` (`release/*`); it applies to push/file events,
 branch events, release events (default branch) and pull-request events (target branch); not to tags. `pathFilter` is a
@@ -560,6 +561,9 @@ POSTs return 413. A call above the shared per-token or per-user quota returns 42
 | `read_doc` | `{repo, id (integer), version?}` |
 | `write_doc` | `{repo, id?, section?, contextKind?, parentId?, title, content, baseVersion?, message?}` (write, `push`; updates require `baseVersion`) |
 | `mark_doc_outdated` | `{repo, id (integer), reason}` (write, `push`) |
+| `list_automation_runs` | `{repo?, status? (default pending), limit?}` |
+| `claim_automation_run` | `{repo, runId}` (write, `read`) |
+| `complete_automation_run` | `{repo, runId, status, summary, outputs?, error?, retry?}` (write, `read`) |
 
 `repo` is the repository key. Tools use the same permissions and task-token scope as the REST endpoints.
 The finding, docs and `finish_task` write tools have `readOnlyHint:false` and `destructiveHint:false`.
@@ -833,3 +837,44 @@ Every test creates its own user and repository, so tests run in parallel against
 `run.sh` starts the server with `FULLREPO_DATABASE_URL=postgres://fullrepo_user@localhost:55432/fullrepo_contract`,
 `FULLREPO_PORT=<free port>` and `FULLREPO_BLOB_PATH=<temp dir>`. PostgreSQL is the Docker container `fullrepo-test-pg`
 (started if absent); only the `public` schema of `fullrepo_contract` is ever dropped.
+
+## Automations and run queue
+
+Repository routes below are relative to `/api/repositories/{key}`. Reads and agent actions
+require repository read permission. Definition writes, manual runs, and cancellation require
+repository management permission and a human actor. Definitions and runs expose UTC timestamps.
+
+| Method and path | Request and response |
+|---|---|
+| `GET /automations` | Returns `{"automations":[...]}`. |
+| `GET /automations/templates` | Returns `{"templates":[...]}` with default trigger types, schedules, events and instructions. |
+| `POST /automations` | Select a `kind` and optionally override template defaults with `name`, `triggerType`, `schedule`, `timezone`, `events`, `branchFilter`, `pathFilter`, `instructions`, and `enabled`. Returns the definition (201). |
+| `GET /automations/{id}` | Returns the definition, including `nextRunAt`, `lastRunAt` and `skippedRuns`. |
+| `PATCH /automations/{id}` | Update mutable fields. Use null to clear a filter. Returns the updated definition. |
+| `POST /automations/{id}/run` | Enqueue a manual run (201). Returns 409 `run_already_claimed` if an agent is already running this automation. |
+| `GET /automation-runs` | Optional `status`, `automationId`, `limit` (1–100, default 50) and `offset` (default 0). Returns `{"runs":[...]}`. |
+| `GET /automation-runs/{id}` | Returns the run. |
+| `POST /automation-runs/{id}/cancel` | Cancels a pending or running run. |
+| `POST /automation-runs/{id}/claim` | Atomically claims a pending run. Returns the run with `instructions` and `leaseExpiresAt`, or 409 `run_not_pending`. |
+| `POST /automation-runs/{id}/heartbeat` | Extends the claiming actor's active lease. |
+| `POST /automation-runs/{id}/complete` | Pass `status` (`completed` or `failed`), `summary`, and optional `outputs` (`findings`, `docs`, `reports` ID arrays), `error` and `retry`. Output IDs must be from this repository and written by the claiming token after claim. Invalid IDs return 400 with `invalidOutputs` by field. |
+
+`GET /api/automation-runs?status=pending` lists pending runs from repositories the caller can
+read, oldest first. Each run carries the repository key in `context.repository`. Heartbeat
+and complete return 403 for a different token and 409 for an expired lease or a run that has
+already left `running`.
+
+Each repository may have up to 20 definitions. Invalid fields return 400 with `field`.
+Scheduled definitions use five-field cron and an IANA timezone (default UTC). The minimum
+interval is 15 minutes. Event definitions subscribe to `pull.opened`, `pull.updated`,
+or `push`. Set `enabled=false` to disable automatic triggers.
+
+Webhook subscribers receive `automation.run.pending` when a run enters the queue, including
+on retry, and `automation.run.finished` when it reaches a terminal status. Payloads carry
+`runId`, `automationId`, `name`, `kind`, the repository, trigger, status, attempts, and context.
+Pending deliveries include at most 2,000 characters of instructions and a `truncated` flag.
+
+Scheduler settings under `fullrepo.automations` are `enabled` (true), `tick-seconds` (30),
+`lease-minutes` (30), `max-attempts` (3), and `queue-ttl-hours` (24). Failed attempts requeue
+while attempts remain unless the claimer passes `retry:false`. An exhausted lease fails with
+`timeout` and a stale queue entry fails with `no_agent`.

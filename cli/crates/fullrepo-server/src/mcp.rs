@@ -230,7 +230,7 @@ async fn handle(
                 .unwrap_or(PRIMARY_VERSION);
             json!({"protocolVersion":version.name,"capabilities":{"tools":{"listChanged":false}},
                 "serverInfo":{"name":"fullrepo","version":env!("CARGO_PKG_VERSION")},
-                "instructions":"FullRepo tools are scoped to the caller's repository access. Most tools are read-only, and write tools use REST permissions. Call get_project_context first when starting work on a repository, and get_rules before changing code so your commits are not rejected by repository rules. AI actors cannot approve pull requests; a human must (see get_pull_checks). If you work under a task token, call get_task_scope first to learn your branch and writable paths, and call finish_task at the end of the task with a summary of what you did. For reports, call get_repo_stats before drafting commentary and use write_report to save it with the numbers computed by FullRepo. Search symbols and paths first, then code, and try synonyms in several short queries. Use get_file_outline before read_file and request only the lines you need."})
+                "instructions":"FullRepo tools are scoped to the caller's repository access. Most tools are read-only, and write tools use REST permissions. Call get_project_context first when starting work on a repository, and get_rules before changing code so your commits are not rejected by repository rules. AI actors cannot approve pull requests; a human must (see get_pull_checks). If you work under a task token, call get_task_scope first to learn your branch and writable paths, and call finish_task at the end of the task with a summary of what you did. For reports, call get_repo_stats before drafting commentary and use write_report to save it with the numbers computed by FullRepo. To serve automations, list pending runs, claim one, follow its instructions, and complete it with the ids you produced. Search symbols and paths first, then code, and try synonyms in several short queries. Use get_file_outline before read_file and request only the lines you need."})
         }
         "ping" => json!({}),
         "tools/list" => {
@@ -468,6 +468,7 @@ mod tests {
             display_name: None,
             is_admin: false,
             token_id: Some(2),
+            credential_fingerprint: None,
             token_name: None,
             token_prefix: None,
             actor_kind: crate::auth::ActorKind::Ai,

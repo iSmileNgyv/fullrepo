@@ -173,8 +173,8 @@ async fn add_reporter(
     );
     sqlx::query(
         "INSERT INTO fullrepo_finding_reporters
-         (finding_id,user_id,token_id,actor_kind,agent,commit_id,created_at,reporter_key)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (finding_id,reporter_key) DO NOTHING",
+         (finding_id,user_id,token_id,actor_kind,agent,commit_id,created_at,reporter_key,credential_fingerprint)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (finding_id,reporter_key) DO NOTHING",
     )
     .bind(finding)
     .bind(user.user_id)
@@ -184,6 +184,7 @@ async fn add_reporter(
     .bind(commit)
     .bind(now())
     .bind(key)
+    .bind(user.credential_fingerprint.as_deref())
     .execute(conn)
     .await?;
     Ok(())

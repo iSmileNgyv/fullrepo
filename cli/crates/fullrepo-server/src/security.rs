@@ -222,8 +222,10 @@ pub async fn task_scope(request: Request, next: Next) -> Response {
         let scoped = route.is_some_and(|path| {
             path == "/api/repositories/{key}" || path.starts_with("/api/repositories/{key}/")
         });
-        let identity = matches!(route, Some("/api/auth/self" | "/api/me/access" | "/mcp"))
-            || (route == Some("/api/auth/tokens") && request.method() == Method::POST);
+        let identity = matches!(
+            route,
+            Some("/api/auth/self" | "/api/me/access" | "/mcp" | "/api/automation-runs")
+        ) || (route == Some("/api/auth/tokens") && request.method() == Method::POST);
         if !scoped && !identity {
             return ApiError::forbidden("Task token is scoped to a repository").into_response();
         }

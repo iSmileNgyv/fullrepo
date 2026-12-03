@@ -256,6 +256,7 @@ async fn create(
     )
     .await?;
     tx.commit().await?;
+    crate::automations::pushed(&state, &repo, &branch, commit.parent.as_deref(), &commit.id);
     audit::allowed(
         &state.pool,
         &user,

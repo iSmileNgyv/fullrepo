@@ -4,6 +4,7 @@ mod audit;
 mod auth;
 mod authoring;
 mod authors;
+pub mod automations;
 mod branches;
 mod browse;
 mod commits;
@@ -52,6 +53,7 @@ pub struct AppState {
     security: Arc<security::Security>,
     uploads: Arc<storage::Uploads>,
     mcp_timeout: Duration,
+    automation_event_slots: Arc<tokio::sync::Semaphore>,
 }
 
 impl AppState {
@@ -102,6 +104,14 @@ impl AppState {
             !config::duration(&gc.interval)?.is_zero(),
             "GC interval must be positive"
         );
+        let automations = &config.fullrepo.automations;
+        ensure!(
+            automations.tick_seconds > 0
+                && automations.lease_minutes > 0
+                && automations.max_attempts > 0
+                && automations.queue_ttl_hours > 0,
+            "Automation limits must be positive"
+        );
         let search = &config.fullrepo.search;
         ensure!(
             search.max_file_bytes > 0
@@ -126,6 +136,7 @@ impl AppState {
             security: Arc::default(),
             uploads: Arc::default(),
             mcp_timeout,
+            automation_event_slots: Arc::new(tokio::sync::Semaphore::new(2)),
         })
     }
 
@@ -146,6 +157,7 @@ impl AppState {
         let router = Router::new()
             .merge(auth::routes())
             .merge(audit::routes())
+            .merge(automations::routes())
             .merge(tasks::routes())
             .merge(access::routes())
             .merge(authoring::routes())

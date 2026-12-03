@@ -338,8 +338,8 @@ async fn save_version(
     message: Option<&str>,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO fullrepo_doc_versions (page_id,version,title,content,message,user_id,token_id,actor_kind,agent,created_at,stats)
-         SELECT id,version,title,content,$2,$3,$4,$5,$6,updated_at,stats FROM fullrepo_doc_pages WHERE id=$1",
+        "INSERT INTO fullrepo_doc_versions (page_id,version,title,content,message,user_id,token_id,actor_kind,agent,created_at,stats,credential_fingerprint)
+         SELECT id,version,title,content,$2,$3,$4,$5,$6,updated_at,stats,$7 FROM fullrepo_doc_pages WHERE id=$1",
     )
     .bind(id)
     .bind(message)
@@ -347,6 +347,7 @@ async fn save_version(
     .bind(user.token_id)
     .bind(user.actor_kind.as_str())
     .bind(&user.agent)
+    .bind(user.credential_fingerprint.as_deref())
     .execute(conn)
     .await?;
     Ok(())

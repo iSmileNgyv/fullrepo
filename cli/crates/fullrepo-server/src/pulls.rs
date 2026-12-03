@@ -282,6 +282,18 @@ async fn create(
     )
     .await?;
     tx.commit().await?;
+    crate::automations::pull_opened(
+        &state,
+        &repo,
+        crate::automations::PullContext {
+            id: result.id,
+            title: result.title.clone(),
+            source_branch: result.source_branch.clone(),
+            target_branch: result.target_branch.clone(),
+            head_commit: result.source_head_commit_id.clone(),
+            base_commit: result.target_head_commit_id.clone(),
+        },
+    );
     Ok((StatusCode::CREATED, Json(result)))
 }
 
@@ -506,6 +518,13 @@ async fn merge_pull(
     )
     .await;
     if let Some(head) = head {
+        crate::automations::pushed(
+            &state,
+            &repo,
+            &pull.target_branch,
+            old_head.as_deref(),
+            head,
+        );
         crate::findings::recheck(
             &state,
             repo.id,

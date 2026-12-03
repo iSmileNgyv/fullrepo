@@ -28,6 +28,7 @@ use chrono::{Duration, NaiveDateTime, Utc};
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
 
 /// How the caller proved who they are.
@@ -100,6 +101,8 @@ pub struct User {
     pub display_name: Option<String>,
     pub is_admin: bool,
     pub token_id: Option<i64>,
+    #[serde(skip)]
+    pub(crate) credential_fingerprint: Option<Vec<u8>>,
     #[serde(skip)]
     pub token_name: Option<String>,
     #[serde(skip)]
@@ -175,7 +178,12 @@ pub async fn authenticate(
             return Err(unauthorized());
         }
         return match web_auth::cookie(headers, web_auth::SESSION_COOKIE) {
-            Some(cookie) => web_auth::authenticate_session(state, headers, method, &cookie).await,
+            Some(cookie) => {
+                let mut user =
+                    web_auth::authenticate_session(state, headers, method, &cookie).await?;
+                user.credential_fingerprint = Some(Sha256::digest(cookie.as_bytes()).to_vec());
+                Ok(user)
+            }
             None => Err(unauthorized()),
         };
     };
@@ -208,11 +216,14 @@ pub async fn authenticate(
                 .filter(|azp| !azp.is_empty() && !azp.chars().any(char::is_control))
                 .unwrap_or("oauth");
             let mut user = provision(state, &identity, Via::Bearer).await?;
+            user.credential_fingerprint = Some(Sha256::digest(token.as_bytes()).to_vec());
             user.actor_kind = ActorKind::Ai;
             user.agent = Some(agent.chars().take(100).collect());
             return Ok(user);
         }
-        return provision(state, &identity, Via::Bearer).await;
+        let mut user = provision(state, &identity, Via::Bearer).await?;
+        user.credential_fingerprint = Some(Sha256::digest(token.as_bytes()).to_vec());
+        return Ok(user);
     }
     if !scheme.eq_ignore_ascii_case("basic") {
         return Err(unauthorized());
@@ -259,6 +270,7 @@ async fn authenticate_token(
                     display_name: candidate.display_name,
                     is_admin: candidate.is_admin,
                     token_id: Some(candidate.token_id),
+                    credential_fingerprint: None,
                     token_name: Some(candidate.token_name),
                     token_prefix: Some(candidate.token_prefix),
                     actor_kind: if candidate.kind == "ai" {
@@ -390,6 +402,7 @@ pub async fn provision(state: &AppState, identity: &Identity, via: Via) -> Resul
         display_name: row.display_name,
         is_admin: row.is_admin,
         token_id: None,
+        credential_fingerprint: None,
         token_name: None,
         token_prefix: None,
         actor_kind: ActorKind::Human,

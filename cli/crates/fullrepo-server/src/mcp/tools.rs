@@ -34,6 +34,7 @@ enum Shape {
     Rules,
     TaskScope,
     FinishTask,
+    AutomationRuns,
 }
 
 struct Rest {
@@ -60,7 +61,7 @@ pub(super) struct Tool {
     rest: Rest,
 }
 
-pub(super) static TOOLS: LazyLock<[Tool; 28]> = LazyLock::new(|| {
+pub(super) static TOOLS: LazyLock<[Tool; 31]> = LazyLock::new(|| {
     let string = json!({"type":"string"});
     let segment = json!({"type":"string","minLength":1});
     let array = json!({"type":"array","items":{"type":"object"}});
@@ -457,6 +458,46 @@ pub(super) static TOOLS: LazyLock<[Tool; 28]> = LazyLock::new(|| {
             "/outdated",
             &["reason"],
         ),
+        read(
+            "list_automation_runs",
+            "List automation runs you can read. Defaults to pending runs across accessible repositories. Claim one run before starting work.",
+            ("/automation-runs", None, &["status", "limit"], Shape::AutomationRuns),
+            (&[], json!({"repo":segment,"status":{"type":"string","default":"pending",
+                "enum":["pending","running","completed","failed","cancelled"]},
+                "limit":{"type":"integer","minimum":1,"maximum":100}})),
+            (&["runs"], json!({"runs":{"type":"array"}})),
+        ),
+        write(
+            read(
+                "claim_automation_run",
+                "Claim one pending run. Follow its instructions and context, write results with the normal tools, then complete with the ids you created. Use server-computed numbers and never approve or merge.",
+                ("/automation-runs/", Some("runId"), &[], Shape::Json),
+                (&["repo", "runId"], json!({"repo":segment,"runId":integer})),
+                (&["id", "status", "instructions", "context", "leaseExpiresAt"], json!({
+                    "id":integer,"status":string,"instructions":string,"context":{"type":"object"},"leaseExpiresAt":string})),
+            ),
+            Access::Read,
+            "/claim",
+            &[],
+        ),
+        write(
+            read(
+                "complete_automation_run",
+                "Complete a run you claimed with a summary and the finding, doc, and report ids you wrote during the claim.",
+                ("/automation-runs/", Some("runId"), &[], Shape::Json),
+                (&["repo", "runId", "status", "summary"], json!({"repo":segment,"runId":integer,
+                    "status":{"type":"string","enum":["completed","failed"]},"summary":string,
+                    "outputs":{"type":"object","additionalProperties":false,"properties":{
+                        "findings":{"type":"array","items":integer},
+                        "docs":{"type":"array","items":integer},
+                        "reports":{"type":"array","items":integer}}},
+                    "error":string,"retry":{"type":"boolean"}})),
+                (&["id", "status"], json!({"id":integer,"status":string})),
+            ),
+            Access::Read,
+            "/complete",
+            &["status", "summary", "outputs", "error", "retry"],
+        ),
     ]
 });
 
@@ -576,6 +617,14 @@ impl Tool {
                             && n <= field["maximum"].as_i64().unwrap_or(i64::MAX)
                     }),
                     Some("boolean") => value.is_boolean(),
+                    Some("object") => value.as_object().is_some_and(|fields| {
+                        fields.iter().all(|(name, values)| {
+                            field["properties"].get(name).is_some()
+                                && values.as_array().is_some_and(|ids| {
+                                    ids.iter().all(|id| id.as_i64().is_some_and(|id| id > 0))
+                                })
+                        })
+                    }),
                     _ => false,
                 }
             })
@@ -696,7 +745,12 @@ impl Tool {
             "{REPOSITORIES}/{}",
             segment(args["repo"].as_str().unwrap_or_default())
         );
-        let mut uri = format!("{repo}{}", self.rest.path);
+        let mut uri =
+            if matches!(self.rest.shape, Shape::AutomationRuns) && args.get("repo").is_none() {
+                format!("/api{}", self.rest.path)
+            } else {
+                format!("{repo}{}", self.rest.path)
+            };
         if let Some(key) = self.rest.path_arg {
             let value = if matches!(self.rest.shape, Shape::Commit) {
                 args.get(key).unwrap_or(&args["id"])
@@ -1052,6 +1106,7 @@ mod tests {
             display_name: None,
             is_admin: false,
             token_id: None,
+            credential_fingerprint: None,
             token_name: None,
             token_prefix: None,
             actor_kind: crate::auth::ActorKind::Human,
@@ -1178,6 +1233,17 @@ mod tests {
                 "write_report",
                 json!({"repo":"r","from":"2026-12-01","to":"2026-12-02","commentary":"md"}),
                 json!({"id":1,"version":1,"content":"md","stats":{}}),
+            ),
+            ("list_automation_runs", json!({}), json!({"runs":[]})),
+            (
+                "claim_automation_run",
+                json!({"repo":"r","runId":1}),
+                json!({"id":1,"status":"running","instructions":"Review","context":{},"leaseExpiresAt":"2026-12-03T09:00:00.000Z"}),
+            ),
+            (
+                "complete_automation_run",
+                json!({"repo":"r","runId":1,"status":"completed","summary":"Done","outputs":{"findings":[1]}}),
+                json!({"id":1,"status":"completed"}),
             ),
         ];
         assert_eq!(cases.len(), TOOLS.len());

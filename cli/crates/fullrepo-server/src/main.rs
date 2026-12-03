@@ -19,6 +19,10 @@ async fn main() -> anyhow::Result<()> {
     let collector = tokio::spawn(fullrepo_server::gc::run(state.clone(), stop.clone()));
     let sender = tokio::spawn(fullrepo_server::webhooks::run(state.clone(), stop.clone()));
     let indexer = tokio::spawn(fullrepo_server::search::run(state.clone(), stop.clone()));
+    let scheduler = tokio::spawn(fullrepo_server::automations::run(
+        state.clone(),
+        stop.clone(),
+    ));
     let result = axum::serve(
         listener,
         state
@@ -31,6 +35,7 @@ async fn main() -> anyhow::Result<()> {
     collector.await??;
     sender.await??;
     indexer.await??;
+    scheduler.await??;
     result?;
     state.pool.close().await;
     Ok(())
