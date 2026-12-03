@@ -24,6 +24,7 @@ mod pulls;
 mod releases;
 mod repositories;
 mod rules;
+pub mod graph;
 pub mod search;
 mod security;
 mod stats;

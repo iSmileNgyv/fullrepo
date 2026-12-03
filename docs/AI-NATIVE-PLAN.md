@@ -181,6 +181,14 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
 - [x] K6. Web UI: Automations (yarat, redaktə, aktiv/deaktiv, manual run) + Run history
 - [x] K7. `docs/AUTOMATION.md` (icraçı qoşmaq)
 
+### L — Installer (təxirə salınıb: hələ yerləşdirmə yeri yoxdur)
+
+### M — Repository Map & Code Dependency Graph (plan: `docs/AI-NATIVE-MN-PLAN.md`)
+- [ ] M1 lexer + blob faktları, M2 resolver + incremental qraf, M3 REST, M4 MCP + web, M5 dəqiqlik/benchmark
+
+### N — Incremental AI Context (plan: `docs/AI-NATIVE-MN-PLAN.md`)
+- [ ] N1 entry sxemi, N2 freshness, N3 `knownHash` + changes, N4 budget paketi, N5 MCP, N6 web, N7 ölçmə
+
 ### Sonra / bəlkə heç vaxt
 - [ ] Full Project Snapshots (DB schema, seed, storage, env)
 
@@ -294,6 +302,7 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
   0014 tətbiq olundu, `pg_trgm` 1.6. Backup: yalnız `backups/*-pre-search-automation.sql.gz` saxlanılır (köhnələr silindi,
   sahibin istəyi: backup/image zibili yığılmasın — hər deploy-da yalnız sonuncu backup və bir `prev` image qalsın).
   İndeksator prod-da mövcud 9 768 blob-u fonda indeksləyir (xəta yoxdur, server RAM ~40 MiB).
+- 2026-12-03: L (installer) təxirə salındı. M + N planı yazıldı: `docs/AI-NATIVE-MN-PLAN.md`, sahibin 6 suala cavabını gözləyir.
 - Növbəti addım: sahib qərar verəcək.
 
 ## 9. İş qaydası
