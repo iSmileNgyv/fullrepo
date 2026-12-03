@@ -1,0 +1,55 @@
+{
+  "analyzed_bytes": 1989897,
+  "analyzed_files": 105,
+  "dynamic": {
+    "analyzer": 0,
+    "by_reason": {},
+    "grep": null,
+    "grep_total": null
+  },
+  "excluded_metric_prefixes": [],
+  "file_set": {
+    "candidates": 231,
+    "dropped": {
+      "binary": 9,
+      "symlink": 1
+    },
+    "ignored": 0,
+    "ignored_by_top_directory": {},
+    "mode": "git",
+    "taken": 221
+  },
+  "imports": null,
+  "language": "rust",
+  "peak_rss_bytes": 19316736,
+  "sample": {
+    "drawn": {
+      "ambiguous": 20,
+      "candidate": 20,
+      "dynamic": 0,
+      "recall_files": 10,
+      "resolved": 40
+    },
+    "populations": {
+      "ambiguous": 33,
+      "candidate": 68,
+      "dynamic": 0,
+      "recall_files": 105,
+      "resolved": 608
+    },
+    "seed": 42
+  },
+  "timing": {
+    "extract": {
+      "files_per_second": 3695.746442228092,
+      "mb_per_second": 70.03956912524146,
+      "seconds": 0.02841104
+    },
+    "link": {
+      "files_per_second": 1235.2239423950844,
+      "mb_per_second": 23.409223021906204,
+      "seconds": 0.085004829
+    }
+  },
+  "truncated_files": 0
+}

@@ -1,0 +1,77 @@
+{
+  "analyzed_bytes": 591255,
+  "analyzed_files": 83,
+  "dynamic": {
+    "analyzer": 27,
+    "by_reason": {
+      "__import__": 2,
+      "eval": 1,
+      "exec": 1,
+      "getattr": 21,
+      "setattr": 2
+    },
+    "grep": {
+      "getattr": 21,
+      "importlib": 18
+    },
+    "grep_total": 39
+  },
+  "excluded_metric_prefixes": [],
+  "file_set": {
+    "candidates": 236,
+    "dropped": {
+      "binary": 5
+    },
+    "ignored": 0,
+    "ignored_by_top_directory": {},
+    "mode": "git",
+    "taken": 231
+  },
+  "imports": {
+    "analyzer_statuses": {
+      "exact": 308,
+      "external": 367
+    },
+    "correct_exact": 299,
+    "exact": 308,
+    "oracle_metadata": {
+      "parse_errors": []
+    },
+    "oracle_resolved": 299,
+    "oracle_unresolvable": 376,
+    "precision": 0.9707792207792207,
+    "recall": 1.0
+  },
+  "language": "python",
+  "peak_rss_bytes": 11108352,
+  "sample": {
+    "drawn": {
+      "ambiguous": 20,
+      "candidate": 20,
+      "dynamic": 20,
+      "recall_files": 10,
+      "resolved": 40
+    },
+    "populations": {
+      "ambiguous": 67,
+      "candidate": 37,
+      "dynamic": 27,
+      "recall_files": 83,
+      "resolved": 195
+    },
+    "seed": 42
+  },
+  "timing": {
+    "extract": {
+      "files_per_second": 9342.422872952617,
+      "mb_per_second": 66.55125585238072,
+      "seconds": 0.008884205
+    },
+    "link": {
+      "files_per_second": 9197.697073957685,
+      "mb_per_second": 65.52029377666085,
+      "seconds": 0.009023998
+    }
+  },
+  "truncated_files": 0
+}
