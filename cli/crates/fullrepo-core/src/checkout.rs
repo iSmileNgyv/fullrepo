@@ -8,6 +8,7 @@ use crate::index::{Index, IndexEntry};
 use crate::lock::RepoLock;
 use crate::merge::MergeState;
 use crate::oid::ObjectId;
+use crate::oplog::Journal;
 use crate::paths::{check_no_symlink_ancestors, path_in, to_fs_path, validate_repo_path};
 use crate::refs::Head;
 use crate::repo::Repository;
@@ -15,6 +16,7 @@ use crate::status::states_for;
 use crate::worktree::{lstat_regular, worktree_hash, WtState};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 /// Outcome of a tree switch.
 #[derive(Debug, Default, Clone)]
@@ -47,6 +49,17 @@ pub fn switch_tree(
     from: &FileMap,
     to: &FileMap,
     force: bool,
+) -> Result<SwitchReport> {
+    switch_tree_recorded(repo, index, from, to, force, None)
+}
+
+pub(crate) fn switch_tree_recorded(
+    repo: &Repository,
+    index: &mut Index,
+    from: &FileMap,
+    to: &FileMap,
+    force: bool,
+    journal: Option<&mut Journal<'_>>,
 ) -> Result<SwitchReport> {
     for p in to.keys() {
         validate_repo_path(p)?;
@@ -149,6 +162,7 @@ pub fn switch_tree(
         .filter(|(_, a)| matches!(a, Action::Remove))
         .map(|(p, _)| p.as_str())
         .collect();
+    let removal_paths = removed.iter().map(|p| to_fs_path(root, p)).collect();
     for (p, a) in &actions {
         if !matches!(a, Action::Write(_)) {
             continue;
@@ -159,18 +173,8 @@ pub fn switch_tree(
         let fs_path = to_fs_path(root, p);
         if let Ok(m) = std::fs::symlink_metadata(&fs_path) {
             if m.is_dir() {
-                // Allowed only if everything inside is tracked and removed by this switch.
-                let blocking = index
-                    .entries
-                    .keys()
-                    .filter(|q| q.as_str() != p && path_in(q, p))
-                    .any(|q| !removed.contains(q.as_str()));
-                let sc = crate::worktree::scan(root, p, false)?;
-                let untracked = sc.files.iter().any(|f| !index.entries.contains_key(&f.rel));
-                if blocking || untracked {
-                    problems.push(format!(
-                        "directory '{p}' is in the way of a file in the target"
-                    ));
+                if let Err(error) = check_directory(&fs_path, &removal_paths) {
+                    problems.push(error.to_string());
                 }
             } else if m.file_type().is_symlink() && !force {
                 problems.push(format!("'{p}' is a symlink in the work tree; refusing"));
@@ -196,6 +200,11 @@ pub fn switch_tree(
         }
     }
 
+    if let Some(journal) = journal {
+        journal.capture(actions.iter().filter_map(|(path, action)| {
+            (!matches!(action, Action::SetIndex(_))).then_some(path.as_str())
+        }))?;
+    }
     apply_actions(repo, index, &actions)?;
     let mut report = SwitchReport::default();
     for (p, a) in &actions {
@@ -271,6 +280,24 @@ fn check_ancestors(
     Ok(())
 }
 
+/// Validate file/directory transitions before any mutation. Only directories emptied
+/// by the listed removals can be replaced. Inspect ignored files as well.
+pub(crate) fn check_directory(dir: &Path, removals: &BTreeSet<PathBuf>) -> Result<()> {
+    for child in std::fs::read_dir(dir).at(dir)? {
+        let child = child.at(dir)?;
+        let path = child.path();
+        if child.file_type().at(&path)?.is_dir() && removals.iter().any(|p| p.starts_with(&path)) {
+            check_directory(&path, removals)?;
+        } else if !removals.contains(&path) {
+            return Err(Error::refused(format!(
+                "directory '{}' contains a file or directory in the way",
+                dir.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn apply_actions(
     repo: &Repository,
     index: &mut Index,
@@ -342,7 +369,7 @@ pub fn write_worktree_file(repo: &Repository, p: &str, data: &[u8]) -> Result<St
     let fp = to_fs_path(root, p);
     if let Ok(m) = std::fs::symlink_metadata(&fp) {
         if m.is_dir() {
-            std::fs::remove_dir_all(&fp).at(&fp)?;
+            std::fs::remove_dir(&fp).at(&fp)?;
         }
     }
     atomic_write_nosync(&fp, data)?;
@@ -387,7 +414,8 @@ pub fn checkout_branch(
         None => FileMap::new(),
     };
     let mut index = repo.load_index()?;
-    let report = switch_tree(repo, lock, &mut index, &from, &to, force)?;
+    let mut journal = Journal::begin(repo, lock, "checkout", format!("switch to {name}"))?;
+    let report = switch_tree_recorded(repo, &mut index, &from, &to, force, Some(&mut journal))?;
     let already = cur_head == Head::Branch(name.to_string());
     repo.refs().set_head_branch(name)?;
     if let Some(t) = &tip {
@@ -395,6 +423,7 @@ pub fn checkout_branch(
         repo.reflog()
             .record(None, from_id.as_deref(), t, "checkout", &msg)?;
     }
+    journal.finish()?;
     Ok(CheckoutOutcome {
         report,
         head: Head::Branch(name.to_string()),
@@ -429,7 +458,13 @@ pub fn checkout_new_branch(
         None => FileMap::new(),
     };
     let mut index = repo.load_index()?;
-    let report = switch_tree(repo, lock, &mut index, &from, &to, force)?;
+    let mut journal = Journal::begin(
+        repo,
+        lock,
+        "checkout",
+        format!("create and switch to {name}"),
+    )?;
+    let report = switch_tree_recorded(repo, &mut index, &from, &to, force, Some(&mut journal))?;
     repo.refs().set_branch(name, start_id.as_deref())?;
     repo.refs().set_head_branch(name)?;
     if let Some(t) = &start_id {
@@ -444,6 +479,7 @@ pub fn checkout_new_branch(
         repo.reflog()
             .record(None, from_id.as_deref(), t, "checkout", &msg)?;
     }
+    journal.finish()?;
     Ok(CheckoutOutcome {
         report,
         head: Head::Branch(name.to_string()),
@@ -458,17 +494,38 @@ pub fn checkout_detached(
     id: &str,
     force: bool,
 ) -> Result<CheckoutOutcome> {
+    checkout_detached_recorded(repo, lock, id, force, "checkout")
+}
+
+/// Check out a release snapshot as the local part of pull.
+pub fn checkout_pull_release(
+    repo: &Repository,
+    lock: &RepoLock,
+    id: &str,
+) -> Result<CheckoutOutcome> {
+    checkout_detached_recorded(repo, lock, id, false, "pull")
+}
+
+fn checkout_detached_recorded(
+    repo: &Repository,
+    lock: &RepoLock,
+    id: &str,
+    force: bool,
+    kind: &'static str,
+) -> Result<CheckoutOutcome> {
     ensure_no_merge(repo)?;
     let cur_head = repo.head()?;
     let from_id = repo.head_commit_id()?;
     let from = repo.head_files()?;
     let to = repo.read_commit(id)?.files;
     let mut index = repo.load_index()?;
-    let report = switch_tree(repo, lock, &mut index, &from, &to, force)?;
+    let mut journal = Journal::begin(repo, lock, kind, format!("detach at {id}"))?;
+    let report = switch_tree_recorded(repo, &mut index, &from, &to, force, Some(&mut journal))?;
     repo.refs().set_head_detached(id)?;
     let msg = format!("moving from {} to {id}", describe_head(&cur_head));
     repo.reflog()
         .record(None, from_id.as_deref(), id, "checkout", &msg)?;
+    journal.finish()?;
     Ok(CheckoutOutcome {
         report,
         head: Head::Detached(id.to_string()),
@@ -484,7 +541,7 @@ pub fn checkout_paths(
     rev: Option<&str>,
     pathspecs: &[String],
 ) -> Result<Vec<String>> {
-    let _ = lock;
+    let mut journal = Journal::begin(repo, lock, "checkout", "restore paths")?;
     let mut index = repo.load_index()?;
     let source: FileMap = match rev {
         Some(r) => repo.read_commit(&crate::revision::resolve(repo, r)?)?.files,
@@ -502,6 +559,7 @@ pub fn checkout_paths(
                 "pathspec '{spec}' did not match any file known to fullrepo"
             )));
         }
+        journal.capture(matched.iter().map(|(p, _)| p.as_str()))?;
         for (p, h) in matched {
             let st = write_blob_to_worktree(repo, &p, &h)?;
             if rev.is_some() || index.entries.get(&p).map(|e| e.hash) == Some(h) {
@@ -515,6 +573,7 @@ pub fn checkout_paths(
     index.save()?;
     out.sort();
     out.dedup();
+    journal.finish()?;
     Ok(out)
 }
 

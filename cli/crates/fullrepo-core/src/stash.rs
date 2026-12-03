@@ -14,6 +14,7 @@ use crate::index::IndexEntry;
 use crate::lock::RepoLock;
 use crate::merge::MergeState;
 use crate::oid::ObjectId;
+use crate::oplog::Journal;
 use crate::paths::to_fs_path;
 use crate::repo::Repository;
 use crate::status::{diff_maps, worktree_states, Change};
@@ -83,7 +84,7 @@ pub fn list(repo: &Repository) -> Result<Vec<StashEntry>> {
 }
 
 /// Save index + work-tree changes of tracked files and reset them to HEAD.
-pub fn push(repo: &Repository, _lock: &RepoLock, message: Option<&str>) -> Result<StashEntry> {
+pub fn push(repo: &Repository, lock: &RepoLock, message: Option<&str>) -> Result<StashEntry> {
     ensure_no_merge(repo)?;
     let root = repo.root();
     let mut index = repo.load_index()?;
@@ -144,12 +145,15 @@ pub fn push(repo: &Repository, _lock: &RepoLock, message: Option<&str>) -> Resul
         staged,
         worktree,
     };
+    let mut journal = Journal::begin(repo, lock, "stash", "push")?;
+    journal.capture_stash()?;
+    let paths: BTreeSet<&String> = entry.staged.keys().chain(entry.worktree.keys()).collect();
+    journal.capture(paths.iter().map(|p| p.as_str()))?;
     let mut file = load(repo)?;
     file.entries.insert(0, entry.clone());
     save(repo, &file)?;
 
     // Reset the touched paths to HEAD.
-    let paths: BTreeSet<&String> = entry.staged.keys().chain(entry.worktree.keys()).collect();
     for p in paths {
         let had_index = index.entries.contains_key(p.as_str());
         match base.get(p.as_str()) {
@@ -174,6 +178,7 @@ pub fn push(repo: &Repository, _lock: &RepoLock, message: Option<&str>) -> Resul
         }
     }
     index.save()?;
+    journal.finish()?;
     Ok(entry)
 }
 
@@ -191,7 +196,7 @@ fn remove_worktree_file(repo: &Repository, p: &str) -> Result<()> {
 /// Re-apply the newest stash and drop it. Refuses (changing nothing, keeping the stash)
 /// when a touched path changed in HEAD since the stash was taken, has local changes, or an
 /// untracked file is in the way.
-pub fn pop(repo: &Repository, _lock: &RepoLock) -> Result<StashEntry> {
+pub fn pop(repo: &Repository, lock: &RepoLock) -> Result<StashEntry> {
     ensure_no_merge(repo)?;
     let mut file = load(repo)?;
     let Some(entry) = file.entries.first().cloned() else {
@@ -229,6 +234,9 @@ pub fn pop(repo: &Repository, _lock: &RepoLock) -> Result<StashEntry> {
         )));
     }
 
+    let mut journal = Journal::begin(repo, lock, "stash", "pop")?;
+    journal.capture_stash()?;
+    journal.capture(paths.iter().map(|p| p.as_str()))?;
     for p in paths {
         let idx_final: Option<ObjectId> = match entry.staged.get(p) {
             Some(v) => *v,
@@ -267,6 +275,7 @@ pub fn pop(repo: &Repository, _lock: &RepoLock) -> Result<StashEntry> {
     index.save()?;
     file.entries.remove(0);
     save(repo, &file)?;
+    journal.finish()?;
     Ok(entry)
 }
 
