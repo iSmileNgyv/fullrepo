@@ -1,5 +1,5 @@
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
-import { Bot, FolderLock, KeyRound, Settings, ShieldCheck, Tag, Users, Webhook } from 'lucide-react'
+import { Bot, CalendarClock, FolderLock, KeyRound, Settings, ShieldCheck, Tag, Users, Webhook } from 'lucide-react'
 import { useRepoCtx } from '../../components/RepoLayout'
 import { repoPath } from '../../lib/refs'
 import { Box, Empty } from '../../components/ui'
@@ -26,6 +26,7 @@ export default function SettingsLayout() {
     { to: `${base}/members`, label: 'Members', icon: Users },
     ...(ctx.perms?.permissions.canManageRepo ? [{ to: `${base}/rules`, label: 'Rules', icon: ShieldCheck }] : []),
     { to: `${base}/protected-paths`, label: 'Protected paths', icon: FolderLock },
+    { to: `${base}/automations`, label: 'Automations', icon: CalendarClock },
     { to: `${base}/webhooks`, label: 'Webhooks', icon: Webhook },
     tokensItem,
     { to: `${base}/releases`, label: 'Releases & integrations', icon: Tag },

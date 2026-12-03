@@ -1,6 +1,7 @@
 import { Link, Outlet, useLocation, useOutletContext, useParams } from 'react-router-dom'
 import {
   Activity,
+  CalendarClock,
   BookOpen,
   Code2,
   ClipboardList,
@@ -51,6 +52,7 @@ export function RepoLayout() {
       ? [
           { to: tasksUrl(repo), label: 'Tasks', icon: ListTodo, on: section === 'tasks' },
           { to: findingsUrl(repo), label: 'Findings', icon: ClipboardList, on: section === 'findings' },
+          { to: `${base}/automations`, label: 'Automations', icon: CalendarClock, on: section === 'automations' },
         ]
       : []),
     ...(perms.data?.permissions.canRead

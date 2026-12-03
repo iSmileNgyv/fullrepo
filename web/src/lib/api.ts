@@ -795,6 +795,19 @@ function put<T>(path: string, body: unknown): Promise<T> {
   })
 }
 
+function patch<T>(path: string, body: unknown): Promise<T> {
+  return json<T>(path, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+/** Accepts either a bare array or an object wrapping it under `key`. */
+function listOf<T>(data: T[] | Record<string, T[] | undefined>, key: string): T[] {
+  return Array.isArray(data) ? data : (data[key] ?? [])
+}
+
 async function del(path: string): Promise<void> {
   await send(path, { method: 'DELETE' })
 }
@@ -1009,6 +1022,85 @@ function qs(params: Record<string, string | number | boolean | undefined | null>
   return s ? `?${s}` : ''
 }
 
+// ---------------------------------------------------------------- automations (Phase K)
+
+export type AutomationKind =
+  | 'repo_analysis' | 'pr_review' | 'weekly_report' | 'docs_freshness'
+  | 'security_review' | 'performance_review' | 'custom'
+export type AutomationTrigger = 'schedule' | 'event'
+export type AutomationEvent = 'pull.opened' | 'pull.updated' | 'push'
+export type AutomationRunStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled'
+export type AutomationRunTrigger = 'schedule' | 'event' | 'manual'
+
+export interface Automation {
+  id: number
+  name: string
+  kind: AutomationKind
+  triggerType: AutomationTrigger
+  schedule: string | null
+  timezone: string
+  events: AutomationEvent[]
+  branchFilter: string | null
+  pathFilter: string | null
+  instructions: string
+  enabled: boolean
+  nextRunAt: string | null
+  lastRunAt: string | null
+  lastRunStatus?: AutomationRunStatus | null
+  skippedRuns?: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface AutomationTemplate {
+  kind: AutomationKind
+  name: string
+  triggerType: AutomationTrigger
+  schedule: string | null
+  timezone?: string
+  events?: AutomationEvent[]
+  instructions: string
+}
+
+export interface AutomationInput {
+  name: string
+  kind: AutomationKind
+  triggerType: AutomationTrigger
+  schedule: string | null
+  timezone: string
+  events: AutomationEvent[]
+  branchFilter: string | null
+  pathFilter: string | null
+  instructions: string
+  enabled: boolean
+}
+
+export interface AutomationRun {
+  id: number
+  automationId: number
+  automationName?: string
+  automationKind?: AutomationKind
+  repositoryId?: number
+  status: AutomationRunStatus
+  trigger: AutomationRunTrigger
+  context: { pull?: { id: number; title?: string } } & Record<string, unknown>
+  attempts: number
+  claimedActor: { userId?: number; kind?: string; agent?: string | null } | null
+  claimedAt: string | null
+  finishedAt: string | null
+  summary: string | null
+  outputs: { findings?: number[]; docs?: number[]; reports?: number[] } | null
+  error: string | null
+  createdAt: string
+}
+
+export interface AutomationRunsQuery {
+  status?: AutomationRunStatus
+  automationId?: number
+  limit?: number
+  offset?: number
+}
+
 const repoBase = (key: string) => `/api/repositories/${encodeURIComponent(key)}`
 
 // ---------------------------------------------------------------- endpoints
@@ -1097,6 +1189,18 @@ export const api = {
     put<Member>(`${repoBase(key)}/permissions`, { userEmail, ...permissions }),
   removeMember: (key: string, userEmail: string) =>
     del(`${repoBase(key)}/permissions${qs({ userEmail })}`),
+
+  automations: async (key: string) =>
+    listOf(await json<Automation[] | { automations: Automation[] }>(`${repoBase(key)}/automations`), 'automations'),
+  automationTemplates: async (key: string) =>
+    listOf(await json<AutomationTemplate[] | { templates: AutomationTemplate[] }>(`${repoBase(key)}/automations/templates`), 'templates'),
+  createAutomation: (key: string, body: AutomationInput) => post<Automation>(`${repoBase(key)}/automations`, body),
+  updateAutomation: (key: string, id: number, body: Partial<AutomationInput>) =>
+    patch<Automation>(`${repoBase(key)}/automations/${id}`, body),
+  runAutomation: (key: string, id: number) => post<AutomationRun>(`${repoBase(key)}/automations/${id}/run`, {}),
+  automationRuns: async (key: string, q: AutomationRunsQuery = {}) =>
+    listOf(await json<AutomationRun[] | { runs: AutomationRun[] }>(`${repoBase(key)}/automation-runs${qs({ ...q })}`), 'runs'),
+  cancelAutomationRun: (key: string, id: number) => post<AutomationRun>(`${repoBase(key)}/automation-runs/${id}/cancel`, {}),
 
   webhooks: (key: string) => json<{ webhooks: Webhook[] }>(`${repoBase(key)}/webhooks`),
   createWebhook: (key: string, body: WebhookInput) => post<Webhook>(`${repoBase(key)}/webhooks`, body),

@@ -28,6 +28,8 @@ import ProtectedPaths from './pages/settings/ProtectedPaths'
 import RulesSettings from './pages/settings/RulesSettings'
 import WebhooksSettings from './pages/settings/WebhooksSettings'
 import TaskTokens from './pages/settings/TaskTokens'
+import AutomationsSettings from './pages/settings/AutomationsSettings'
+import AutomationsPage from './pages/AutomationsPage'
 import ReleasesSettings from './pages/settings/ReleasesSettings'
 import DocsLayout from './pages/docs/DocsLayout'
 import DocsHome from './pages/docs/DocsHome'
@@ -77,6 +79,7 @@ export default function App() {
                 <Route path="findings" element={<FindingsPage />} />
                 <Route path="findings/:id" element={<FindingPage />} />
                 <Route path="search" element={<SearchPage />} />
+                <Route path="automations" element={<AutomationsPage />} />
                 <Route path="tasks" element={<TasksPage />} />
                 <Route path="tasks/:taskRef" element={<TaskPage />} />
                 <Route path="docs" element={<DocsLayout />}>
@@ -96,6 +99,7 @@ export default function App() {
                   <Route path="members" element={<MembersSettings />} />
                   <Route path="protected-paths" element={<ProtectedPaths />} />
                   <Route path="rules" element={<RulesSettings />} />
+                  <Route path="automations" element={<AutomationsSettings />} />
                   <Route path="webhooks" element={<WebhooksSettings />} />
                   <Route path="task-tokens" element={<TaskTokens />} />
                   <Route path="releases" element={<ReleasesSettings />} />
