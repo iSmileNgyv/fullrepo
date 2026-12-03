@@ -219,6 +219,11 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
 - [x] MCP alətlərinin auditi, kompakt cavablar (`list_commits`, `get_commit`, `get_tree`, `search`, qraf simvolları), `get_tree` səhifələmə,
   `compare.paths`, `read_files` (batch fayl/aralıq/simvol), əvvəl/sonra ölçmə
 
+### P — Agent-friendly Discovery (müqavilə: `docs/AI-NATIVE-P-CONTRACT.md`)
+- [x] 39 MCP alətinin ad/təsvir/sxem auditi: təsvirlər məqsəd + oxşar alətdən fərq + məhdudiyyət, "ilk çağır" əmrləri çıxarıldı,
+  təsvirsiz parametrlərə (ref, kursorlar, filtr dəyərləri, default-lar) qısa izah, `initialize` instructions məqsəd üzrə alət xəritəsi;
+  yeni alət, discovery sistemi, skill registry yoxdur
+
 ### Sonra / bəlkə heç vaxt
 - [ ] Full Project Snapshots (DB schema, seed, storage, env)
 
@@ -362,3 +367,6 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
 - Opus planlayır və review edir. Implementasiya Codex (gpt-6.2-sol, medium) + Sonnet 5.5 (medium) arasında bölünür.
 - Hər modul: DB migrasiya → server API → contract test (`contract-tests/`) → web UI → MCP tool-lar.
 - UI və sənəd dili: Azərbaycan dili (kod/API adları ingiliscə).
+- 2026-12-04: **P hazırdır** (branch `feat/p-discovery`, `main`-ə merge olunmayıb, deploy olunmayıb). Müqavilə: `docs/AI-NATIVE-P-CONTRACT.md`. 39 alətin
+  təsvir/sxem auditi, `instructions` məqsəd üzrə alət xəritəsi, "ilk çağır" əmrləri çıxarıldı, yeni alət yoxdur.
+  `tools/list` 49.4 → 51.1 KB. Testlər: server 342/342, contract 234/234, clippy və fmt təmiz.

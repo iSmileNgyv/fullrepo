@@ -33,6 +33,26 @@ const VERSIONS: &[ProtocolVersion] = &[
 ];
 const PRIMARY_VERSION: &ProtocolVersion = &VERSIONS[0];
 const HEADER_FALLBACK: &ProtocolVersion = &VERSIONS[1];
+/// What each tool is for, sent once at initialize. Options, not a required order.
+const INSTRUCTIONS: &str = concat!(
+    "FullRepo tools work on the repositories you have access to. repo is a key from list_repositories; ref defaults to the default branch. ",
+    "Most tools are read-only; write tools use REST permissions. Answers over the response limit come back truncated: narrow the request.\n",
+    "Which tool for what (options, not a required order; use the tools that fit the task):\n",
+    "- overview and team knowledge: get_project_context, get_repo_map, list_docs, read_doc\n",
+    "- find: search (code, paths, symbols, docs, commits, findings, pulls, tasks, releases), get_tree, get_file_outline\n",
+    "- read code: read_file; read_files for several files, ranges or whole symbols by name\n",
+    "- relations: get_dependencies (one file), find_references (one symbol), get_impact (what a change can break). ",
+    "Links marked candidate are guesses; dynamic or not analyzed files may have dependencies the graph cannot see\n",
+    "- history: list_commits, get_commit, compare, list_branches\n",
+    "- since you last looked: keep the hashes and commit you got; check_freshness, get_changes_since and read_file knownHash ",
+    "return only what changed; get_code_context gives facts for a set of files within a size budget\n",
+    "- rules and reviews: get_rules (before changing code), list_pulls, get_pull, get_pull_checks. ",
+    "AI actors cannot approve pull requests; a human must\n",
+    "- findings: list_findings, get_finding, report_finding, confirm_finding, update_finding_status\n",
+    "- docs: write_doc, mark_doc_outdated. Reports: get_repo_stats, then write_report using only those numbers\n",
+    "- task tokens: get_task_scope (your branch and writable paths), finish_task (end the task with a summary); get_task shows any task\n",
+    "- automations: list_automation_runs, claim_automation_run, complete_automation_run",
+);
 const METADATA: &str = "/.well-known/oauth-protected-resource";
 
 #[derive(Clone)]
@@ -230,7 +250,7 @@ async fn handle(
                 .unwrap_or(PRIMARY_VERSION);
             json!({"protocolVersion":version.name,"capabilities":{"tools":{"listChanged":false}},
                 "serverInfo":{"name":"fullrepo","version":env!("CARGO_PKG_VERSION")},
-                "instructions":"FullRepo tools are scoped to the caller's repository access. Most tools are read-only, and write tools use REST permissions. Call get_project_context first when starting work on a repository, and get_rules before changing code so your commits are not rejected by repository rules. AI actors cannot approve pull requests; a human must (see get_pull_checks). If you work under a task token, call get_task_scope first to learn your branch and writable paths, and call finish_task at the end of the task with a summary of what you did. For reports, call get_repo_stats before drafting commentary and use write_report to save it with the numbers computed by FullRepo. To serve automations, list pending runs, claim one, follow its instructions, and complete it with the ids you produced. Search symbols and paths first, then code, and try synonyms in several short queries. Use get_file_outline before read_file and request only the lines you need. Don't read the whole repository: get_repo_map, then get_impact or get_dependencies, then read_file with startLine and endLine. Graph links marked candidate are guesses, and files listed as dynamic or not analyzed may have dependencies the graph cannot see. Code you have seen before need not be read again: keep the hashes and the commit you got, then check_freshness, get_changes_since (with that commit) and read_file with knownHash return only what changed; get_code_context gives server-computed facts for a set of files within a size budget, and read_files reads several files, line ranges or symbols (by name) in one call. These are options, not a required order: use the tools that fit the task."})
+                "instructions":INSTRUCTIONS})
         }
         "ping" => json!({}),
         "tools/list" => {

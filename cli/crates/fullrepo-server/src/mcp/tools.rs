@@ -67,6 +67,7 @@ pub(super) struct Tool {
 pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
     let string = json!({"type":"string"});
     let segment = json!({"type":"string","minLength":1});
+    let reference = json!({"type":"string","description":"Branch, tag or commit ID; default branch if omitted."});
     let array = json!({"type":"array","items":{"type":"object"}});
     let nullable_string = json!({"anyOf":[{"type":"string"},{"type":"null"}]});
     let integer = json!({"type":"integer"});
@@ -93,11 +94,11 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
     };
     let mut get_impact = read(
         "get_impact",
-        "Find what a change can break, before reading code. Start from files (paths), one symbol (path#name), or a commit range (base and head). Returns impacted files and symbols by distance with the weakest link on the way (exact = static import resolved to a file, resolved = name bound by an import to an existing definition). includeCandidates adds a separate list of candidate links; a candidate is a guess. dynamic lists places where the code computes imports or calls at runtime (not visible to the graph) and notAnalyzed lists files without analysis; neither means no dependents. status building means retry in a few seconds; partial means some blobs are not indexed yet (see coverage).",
+        "What a change can break, before reading code: start from files (paths), one symbol (path#name) or a commit range (base and head; changed lines are mapped to symbols). Returns impacted files and symbols by distance with the weakest link on the way (exact or resolved); includeCandidates adds candidate links separately, which are guesses. dynamic (imports or calls computed at runtime) and notAnalyzed files may have dependents the graph cannot see. status building means retry in a few seconds; partial means some blobs are not indexed yet (see coverage).",
         ("/graph/impact", None, &[], Shape::Graph),
         (
             &["repo"],
-            json!({"repo":segment,"ref":string,
+            json!({"repo":segment,"ref":reference,
                 "paths":{"type":"array","items":segment,"minItems":1,"maxItems":50,"description":"Repository paths."},
                 "symbol":{"type":"string","minLength":1,"description":"path#name, e.g. src/a.ts#Foo.bar."},
                 "base":{"type":"string","minLength":1,"description":"With head: compare two refs."},
@@ -122,11 +123,11 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
     };
     let mut read_file = read(
         "read_file",
-        "Read a file you can access at one ref. Use get_file_outline first and request only the lines you need. Line numbers are 1-based and inclusive. The result carries the file's hash; pass it back as knownHash and an unchanged file returns unchanged=true without content.",
+        "Read one file at a ref, whole or a line range (startLine/endLine, 1-based, inclusive). For several files, or a whole symbol by name, use read_files. The result has the file's hash: pass it back as knownHash and an unchanged file returns unchanged=true without content.",
         ("/content/", Some("path"), &["ref", "startLine", "endLine", "knownHash"], Shape::File),
         (
             &["repo", "path"],
-            json!({"repo":segment,"path":segment,"ref":string,"startLine":line_number,"endLine":line_number,
+            json!({"repo":segment,"path":segment,"ref":reference,"startLine":line_number,"endLine":line_number,
                 "knownHash":{"type":"string","minLength":1,"description":"Hash from an earlier read_file, get_code_context or get_changes_since."}}),
         ),
         (
@@ -154,11 +155,11 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
             "properties":{"unchanged":{"const":true}}}));
     let mut read_files = read(
         "read_files",
-        "Read several files, line ranges or symbols of one ref in one call (up to 20). Per item give path and optionally startLine/endLine, or symbol (a name or Class.method, Rust also Type.method: its whole range, no outline needed; several definitions with that name give ambiguous_symbol with their line ranges), and knownHash (an unchanged file returns unchanged=true without content). Content is cut at maxBytes in total, at whole lines: a truncated item shows its endLine and every later item is listed in omitted (in request order). A failing item has error (file_not_found, symbol_not_found, ambiguous_symbol with matches, binary, too_large, not_analyzed) and does not fail the others.",
+        "Read up to 20 files, line ranges or whole symbols at one ref in one call. Per item: path, and startLine/endLine or symbol (a name or Class.method, Rust also Type.method), and knownHash (unchanged=true, no content). Content stops at maxBytes in total, at a whole line: the cut item has truncated and an earlier endLine, later items are listed in omitted. An item error (file_not_found, symbol_not_found, ambiguous_symbol with matches to pick from, binary, too_large, not_analyzed) does not fail the others.",
         ("/context/read", None, &[], Shape::Json),
         (
             &["repo", "files"],
-            json!({"repo":segment,"ref":string,
+            json!({"repo":segment,"ref":reference,
                 "files":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","required":["path"],
                     "additionalProperties":false,"properties":{"path":segment,"startLine":line_number,"endLine":line_number,
                         "symbol":segment,"knownHash":segment}}},
@@ -173,11 +174,11 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
     read_files.rest.body = &["ref", "files", "maxBytes"];
     let mut check_freshness = read(
         "check_freshness",
-        "Check whether what you learned earlier still holds at a ref, without reading code: give file hashes (from read_file, get_code_context or get_changes_since) and symbol hashes (path, name as in get_code_context, hash). Each item comes back fresh, changed (with the current hash and, for symbols, the current line range to read), deleted, moved (same content at another path), missing (symbol gone) or not_analyzed. A fresh symbol also returns its current lines, which can move when other code changes.",
+        "Check whether file and symbol hashes you got earlier (read_file, read_files, get_code_context, get_changes_since) still hold at a ref, without reading code. Symbols are given as path, name (as in get_code_context) and hash. Each item comes back fresh, changed (current hash; for symbols the current lines), deleted, moved (same content at another path), missing (symbol gone) or not_analyzed. A fresh symbol also returns its current lines, which move when code above it changes.",
         ("/context/freshness", None, &[], Shape::Json),
         (
             &["repo"],
-            json!({"repo":segment,"ref":string,"files":known(json!({})),
+            json!({"repo":segment,"ref":reference,"files":known(json!({})),
                 "symbols":known(json!({"name":{"type":"string","minLength":1}}))}),
         ),
         (
@@ -191,7 +192,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
     check_freshness.rest.body = &["ref", "files", "symbols"];
     let mut get_commit = read(
         "get_commit",
-        "Inspect the commit at a branch, tag, or commit ID and optionally include its diff.",
+        "Inspect one commit by branch, tag or commit ID; patch adds its diff. includeFiles=false leaves out the path-to-hash map of the whole tree, which is large.",
         ("/commits/", Some("ref"), &[], Shape::Commit),
         (
             &["repo"],
@@ -239,19 +240,19 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
     [
         read(
             "list_repositories",
-            "List repositories visible to the caller.",
+            "List repositories you can read. Their key is the repo argument of the other tools.",
             ("/api/repositories", None, &[], Shape::Repositories),
             (&[], json!({})),
             (&["repositories"], json!({"repositories":array})),
         ),
         read(
             "get_tree",
-            "Browse entries at a ref and repository path. Up to 1000 entries per call; nextOffset continues a longer directory.",
+            "List one directory at a ref (one level, not recursive). Up to 1000 entries per call; nextOffset continues. To find files by name use search type=path; for a summary of the whole repository use get_repo_map.",
             ("/tree", None, &["ref", "path"], Shape::Tree),
             (
                 &["repo"],
-                json!({"repo":segment,"ref":string,"path":string,
-                    "offset":{"type":"integer","minimum":0,"default":0}}),
+                json!({"repo":segment,"ref":reference,"path":{"type":"string","description":"Directory; default the repository root."},
+                    "offset":{"type":"integer","minimum":0,"default":0,"description":"nextOffset of the previous call."}}),
             ),
             (
                 &["entries"],
@@ -263,7 +264,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
         read_files,
         read(
             "search",
-            "Find code, paths, symbols, docs, commits, findings, pull requests, tasks, and releases the caller can read. Code, path, and symbol results are for one ref. Branch filters commits, findings, and pull requests. Docs covers docs, context, and reports. Use exact for whole words or equal file and symbol names. Each type returns a page. Use a single type to request later pages. index.pending > 0 means indexing is still running and results may be incomplete. Files in index.skipped were NOT searched by content; use read_file if needed. Try symbol and path first, then code, and use synonyms in several short queries.",
+            "Find code, paths, symbols, docs, commits, findings, pull requests, tasks and releases you can read. type=all (default) returns a short page per type; give one type for more results and offset. Code, path and symbol results are for one ref; branch filters commits, findings and pull requests. exact matches whole words or equal names. index.pending > 0 means indexing is still running and results may be incomplete; files in index.skipped were not searched by content. Several short queries with synonyms work better than one long query. Where a symbol is used: find_references.",
             ("/search", None, &["q", "type", "ref", "mode", "case", "exact", "path", "ext", "kind", "section", "branch", "limit", "offset", "context"], Shape::Json),
             (
                 &["repo", "q"],
@@ -277,7 +278,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
                     "path":{"type":"string","description":"Path prefix."},
                     "ext":{"type":"string","description":"Comma-separated file extensions."},
                     "kind":{"type":"string","enum":["function","method","class","struct","interface","trait","enum","type","const","module"]},
-                    "limit":{"type":"integer","minimum":1,"maximum":100},
+                    "limit":{"type":"integer","minimum":1,"maximum":100,"description":"Per type; default 5 with type all, else 20."},
                     "offset":{"type":"integer","minimum":0,"description":"Use only with a single search type."},
                     "context":{"type":"integer","minimum":0,"maximum":5}}),
             ),
@@ -290,9 +291,9 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
         ),
         read(
             "get_file_outline",
-            "List symbols and line numbers for one file the caller can read at one ref. Use this before read_file to select a line range. A pending status means the file is awaiting indexing. A binary, too_large, or error status explains why the file has no symbols.",
+            "List the symbols of one file at a ref with kind and start line. To read one symbol whole, read_files with symbol needs no outline. status pending means the file is not indexed yet; binary, too_large or error say why it has no symbols.",
             ("/outline", None, &["path", "ref"], Shape::Json),
-            (&["repo", "path"], json!({"repo":segment,"path":segment,"ref":string})),
+            (&["repo", "path"], json!({"repo":segment,"path":segment,"ref":reference})),
             (
                 &["path", "ref", "commit", "indexed", "status", "symbols"],
                 json!({"path":string,"ref":string,"commit":string,"indexed":coverage,"symbols":array,
@@ -301,22 +302,22 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
         ),
         read(
             "get_repo_map",
-            "Overview of a repository or one directory without reading files: per directory the files, languages, symbols, main exported names, entry points (files nobody imports) and the dependencies between directories (exact and resolved links only). Use it first, then get_impact or get_dependencies, then read_file with startLine and endLine. Candidate links (guesses by unique name) are never counted. status building means retry in a few seconds; partial means some blobs are not indexed yet (see coverage); unanalyzed counts files without analysis.",
+            "Overview of a repository or one directory without reading files: per directory its files, languages, symbols, main exported names, entry points (files nobody imports) and dependencies between directories (exact and resolved links; candidate links, which are guesses, are never counted). unanalyzed counts files without analysis. status building means retry in a few seconds; partial means some blobs are not indexed yet (see coverage).",
             ("/graph/map", None, &[], Shape::Graph),
             (
                 &["repo"],
-                json!({"repo":segment,"ref":string,"path":{"type":"string","description":"Directory; default the repository root."},
+                json!({"repo":segment,"ref":reference,"path":{"type":"string","description":"Directory; default the repository root."},
                     "depth":{"type":"integer","minimum":1,"maximum":4,"default":2}}),
             ),
             graph_output(json!({"dirs":array,"dirDeps":array})),
         ),
         read(
             "get_dependencies",
-            "What one file imports (imports and uses) and what uses it (usedBy). Confidence: exact = static import resolved to a file, resolved = name bound by an import to an existing definition. includeCandidates adds candidate links, which are guesses. ambiguous lists names with several definitions (no link was made), dynamic lists runtime-computed imports or calls. Unresolved or missing links are not proof of no dependency when the file is not analyzed (analyzed=false, reason says why).",
+            "What one file imports and uses, and which files use it (usedBy). exact = static import resolved to a file; resolved = name bound by an import to an existing definition; includeCandidates adds candidate links, which are guesses. ambiguous lists names with several definitions (not linked); dynamic lists imports or calls computed at runtime. Missing links prove nothing when analyzed=false (reason says why). One symbol: find_references; effects further away: get_impact.",
             ("/graph/file", None, &[], Shape::Graph),
             (
                 &["repo", "path"],
-                json!({"repo":segment,"path":segment,"ref":string,
+                json!({"repo":segment,"path":segment,"ref":reference,
                     "direction":{"type":"string","enum":["imports","dependents","both"],"default":"both"},
                     "includeCandidates":include_candidates}),
             ),
@@ -325,11 +326,11 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
         ),
         read(
             "find_references",
-            "Find where one symbol is used. symbol is a name or Class.method; several matches in the file are refused with the list. Confidence: resolved = name bound by an import to this definition. includeCandidates adds candidate references (guesses by unique name). ambiguous.count is the number of references whose name has several definitions and were not linked.",
+            "Find where one symbol is used. symbol is a name or Class.method; several matches in the file are refused with the list. resolved = name bound by an import to this definition; includeCandidates adds candidate references (guesses by unique name). ambiguous.count is the number of references whose name has several definitions and that were not linked.",
             ("/graph/symbol", None, &[], Shape::Graph),
             (
                 &["repo", "path", "symbol"],
-                json!({"repo":segment,"path":segment,"symbol":segment,"ref":string,
+                json!({"repo":segment,"path":segment,"symbol":segment,"ref":reference,
                     "includeCandidates":include_candidates}),
             ),
             graph_output(json!({"definition":object,"references":array,"ambiguous":object})),
@@ -337,11 +338,11 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
         get_impact,
         read(
             "get_code_context",
-            "Server-computed facts for the files of a task, within a size budget: per file its hash, lines, symbols with line ranges and symbol hashes, and the files it imports and that use it (exact and resolved links); open findings and docs bound to these files; enabled rule kinds; project context headings; hashes of the files one step away. Give paths, or taskRef to use the files the task branch changed. Keep the hashes and commit: check_freshness and read_file knownHash tell later whether they still hold. Nothing here is written by an AI.",
+            "Facts about a set of files in one call, within budget characters: per file its hash, lines, symbols with line ranges and hashes, imports and usedBy (exact and resolved); open findings and docs bound to these files; enabled rule kinds; project context headings; hashes of the files one link away. Give paths, or taskRef for the files the task branch changed. Over budget, symbol lists and then files are left out (omitted). Keep the hashes and commit for check_freshness or knownHash later. Nothing here is written by an AI.",
             ("/context/files", None, &[], Shape::Context),
             (
                 &["repo"],
-                json!({"repo":segment,"ref":string,
+                json!({"repo":segment,"ref":reference,
                     "paths":{"type":"array","items":segment,"minItems":1,"maxItems":50,"description":"Repository file paths."},
                     "taskRef":{"type":"string","minLength":1,"description":"Use the files changed on this task's branch (and that branch as ref)."},
                     "budget":{"type":"integer","minimum":1000,"maximum":200000,"default":20000,"description":"Maximum response size in characters."}}),
@@ -355,12 +356,12 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
         ),
         read(
             "get_changes_since",
-            "What changed between a commit you already know (since, e.g. the asOf or commit of an earlier answer) and a ref, in one answer: changed files with status, hashes and line counts (no patch), symbols changed, added or removed (with ranges and hashes), outsideSymbols = changed line ranges that no symbol contains (imports, top-level code; read them with read_file startLine/endLine or compare), files one link away that can be affected (exact and resolved), findings and docs on the changed files, and rules changed since. asOf is the commit to use as since next time. paths limits the files to these files or folders.",
+            "What changed since a commit you already know (since, e.g. an earlier asOf or commit) up to ref, without patches: files with status (renames included), hashes and line counts; symbols changed, added or removed with ranges and hashes; outsideSymbols = changed line ranges inside no symbol (imports, top-level code: read them with read_file or compare); files one link away that may be affected (exact and resolved); findings and docs on the changed files; rules changed since. Use asOf as since next time. paths limits it to files or folders. For patches use compare.",
             ("/context/changes", None, &[], Shape::Context),
             (
                 &["repo", "since"],
                 json!({"repo":segment,"since":{"type":"string","minLength":1,"description":"Commit ID or ref you already know."},
-                    "ref":string,
+                    "ref":reference,
                     "paths":{"type":"array","items":segment,"minItems":1,"maxItems":50,"description":"Files or folders."},
                     "limit":{"type":"integer","minimum":1,"maximum":500,"default":100}}),
             ),
@@ -373,7 +374,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
         check_freshness,
         read(
             "list_commits",
-            "Walk commit history from a branch tip or commit. Commits leave out their file map unless includeFiles is true; use get_changes_since or compare for what a commit changed.",
+            "Walk commit history from a branch tip or commit, newest first. Pass nextCursor as fromCommit for the next page. Commits leave out their file map unless includeFiles is true; for what changed use get_changes_since or compare.",
             (
                 "/commits",
                 None,
@@ -382,7 +383,8 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
             ),
             (
                 &["repo"],
-                json!({"repo":segment,"branch":string,"fromCommit":string,"limit":page_size,
+                json!({"repo":segment,"branch":{"type":"string","description":"Default branch if omitted."},
+                    "fromCommit":{"type":"string","description":"Start at this commit, e.g. nextCursor of the previous page."},"limit":page_size,
                     "includeFiles":{"type":"boolean","default":false,"description":"Add each commit's path-to-hash map of the whole tree."}}),
             ),
             (
@@ -395,7 +397,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
         get_commit,
         read(
             "compare",
-            "Compare two refs and inspect their changes. paths keeps only these files or folders, which keeps patches small.",
+            "Diff two refs: changed files with stats and, unless patch is false, patches. paths keeps only these files or folders, which keeps patches small. Symbol-level changes and impact: get_changes_since.",
             ("/compare", None, &["base", "head", "patch", "paths"], Shape::Json),
             (
                 &["repo", "base", "head"],
@@ -409,19 +411,19 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
         ),
         read(
             "list_branches",
-            "List repository branches and their tips.",
+            "List repository branches and their tip commits.",
             ("/branches", None, &[], Shape::Json),
             (&["repo"], json!({"repo":segment})),
             (&["branches"], json!({"branches":array})),
         ),
         read(
             "list_pulls",
-            "List pull requests, optionally filtered by status.",
+            "List pull requests, newest first, optionally filtered by status. Page with offset and nextOffset.",
             ("/pull-requests", None, &["status"], Shape::Pulls),
             (
                 &["repo"],
                 json!({"repo":segment,"status":{"type":"string","enum":["open","closed","merged"]},
-                "limit":page_size,"offset":{"type":"integer","minimum":0,"maximum":i32::MAX,"default":0}}),
+                "limit":page_size,"offset":{"type":"integer","minimum":0,"maximum":i32::MAX,"default":0,"description":"nextOffset of the previous page."}}),
             ),
             (
                 &["pullRequests", "totalCount", "nextOffset"],
@@ -432,7 +434,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
         ),
         read(
             "get_pull",
-            "Look up a pull request by its numeric ID.",
+            "Read one pull request by its numeric ID. Whether it can be merged: get_pull_checks.",
             ("/pull-requests/", Some("id"), &[], Shape::Json),
             (&["repo", "id"], json!({"repo":segment,"id":integer})),
             (&["id", "status"], json!({"id":integer,"status":string})),
@@ -461,7 +463,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
         ),
         read(
             "list_findings",
-            "List findings of a repository, newest first, filtered by status, severity, category, path, branch, pull request or blocking.",
+            "List findings of a repository, newest first, filtered by status, severity, category, path, branch, pull request or blocking. Page with before = nextBefore. Text search over findings: search type=findings.",
             (
                 "/findings",
                 None,
@@ -470,9 +472,15 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
             ),
             (
                 &["repo"],
-                json!({"repo":segment,"status":string,"severity":string,"category":string,"path":string,
-                    "branch":string,"pullId":integer,"blocking":{"type":"boolean"},"before":integer,
-                    "limit":{"type":"integer","minimum":1,"maximum":200}}),
+                json!({"repo":segment,
+                    "status":{"type":"string","description":"Comma-separated: open, confirmed, dismissed, false_positive, fixed, needs_recheck."},
+                    "severity":{"type":"string","description":"Comma-separated: info, low, medium, high, critical."},
+                    "category":{"type":"string","description":"Comma-separated: security, bug, performance, quality, documentation, other."},
+                    "path":{"type":"string","description":"File path, or a folder ending with /."},
+                    "branch":string,"pullId":integer,
+                    "blocking":{"type":"boolean","description":"true: high or critical and still open, confirmed or needs_recheck."},
+                    "before":{"type":"integer","description":"nextBefore of the previous page."},
+                    "limit":{"type":"integer","minimum":1,"maximum":200,"default":50}}),
             ),
             (&["findings", "nextBefore"], json!({"findings":array,"nextBefore":{"anyOf":[{"type":"integer"},{"type":"null"}]}})),
         ),
@@ -517,14 +525,14 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
         ),
         read(
             "get_project_context",
-            "Call this first when starting work on a repository. Read the overview, architecture, business rules, coding standards, access rules, and known issues.",
+            "The repository's project context, written by its people: overview, architecture, business rules, coding standards, access rules and known issues. A good start on an unfamiliar repository.",
             ("/context", None, &[], Shape::Json),
             (&["repo"], json!({"repo":segment})),
             (&["sections"], json!({"sections":array})),
         ),
         read(
             "list_docs",
-            "List active native docs, optionally filtered by section.",
+            "List active native docs, optionally filtered by section. Read one with read_doc; search type=docs finds text in them.",
             ("/docs", None, &["section"], Shape::Json),
             (&["repo"], json!({"repo":segment,"section":doc_section})),
             (&["pages"], json!({"pages":array})),
@@ -533,15 +541,13 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
             "read_doc",
             "Read a Markdown doc, including its version and path bindings. Optionally select a historical version.",
             ("/docs/", Some("id"), &["version"], Shape::Json),
-            (&["repo", "id"], json!({"repo":segment,"id":integer,"version":doc_version})),
+            (&["repo", "id"], json!({"repo":segment,"id":integer,"version":{"type":"integer","minimum":1,"maximum":i32::MAX,"description":"An earlier version; default the latest."}})),
             (&["id", "version", "content"], json!({"id":integer,"version":integer,"content":string})),
         ),
         write_doc,
         read(
             "get_rules",
-            "List the repository rules that are enabled. Call this before changing code so your commits are not rejected: \
-             blocked paths, protected paths and branches that need a pull request, secret scanning, required task references in commit messages, \
-             and merge gates. AI actors cannot approve pull requests; a human must.",
+            "List the repository rules that are enabled: blocked paths, protected paths and branches that need a pull request, secret scanning, required task references in commit messages, and merge gates. Check them before changing code so your commits are not rejected. AI actors cannot approve pull requests; a human must.",
             ("/rules", None, &[], Shape::Rules),
             (&["repo"], json!({"repo":segment})),
             (&["rules"], json!({"rules":array})),
@@ -549,8 +555,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
         pull_checks,
         read(
             "get_task_scope",
-            "Call this first when you work under a task token: shows the repository, task reference, the one branch you may change, \
-             your writable paths, whether you may merge, and when the token expires. Fails for tokens that are not task tokens.",
+            "For task tokens: the repository, task reference, the one branch you may change, your writable paths, whether you may merge, and when the token expires. Fails for tokens that are not task tokens. Any task of a repository: get_task.",
             ("", None, &[], Shape::TaskScope),
             (&[], json!({})),
             (
@@ -578,7 +583,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
         ),
         read(
             "get_task",
-            "Show the repository side of a task: its branch, tokens, changed files, blocked attempts, findings, pull requests and report pages.",
+            "Show the repository side of a task by its reference: its branch, tokens, changed files, blocked attempts, findings, pull requests and report pages.",
             ("/tasks/", Some("taskRef"), &[], Shape::Json),
             (&["repo", "taskRef"], json!({"repo":segment,"taskRef":segment})),
             (
@@ -588,8 +593,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
         ),
         read(
             "get_repo_stats",
-            "Get repository numbers for an inclusive UTC date period. Call this before writing report commentary. \
-             Use only numbers that these stats contain.",
+            "Get repository numbers for an inclusive UTC date period (default the last 7 days, at most 366). Call this before writing report commentary and use only numbers that these stats contain.",
             ("/stats", None, &["from", "to"], Shape::Json),
             (&["repo"], json!({"repo":segment,"from":date,"to":date})),
             (
@@ -634,7 +638,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
         ),
         read(
             "list_automation_runs",
-            "List automation runs you can read. Defaults to pending runs across accessible repositories. Claim one run before starting work.",
+            "List automation runs you can read, pending by default, across your repositories unless repo is given. Claim one run before starting work on it.",
             ("/automation-runs", None, &["status", "limit"], Shape::AutomationRuns),
             (&[], json!({"repo":segment,"status":{"type":"string","default":"pending",
                 "enum":["pending","running","completed","failed","cancelled"]},
@@ -1436,6 +1440,53 @@ fn file_result(response: ReadResponse, path: &str, limit: usize) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn words(text: &str) -> impl Iterator<Item = &str> {
+        text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+    }
+
+    #[test]
+    fn descriptions_map_every_tool_and_name_only_existing_ones() {
+        let instructions = crate::mcp::INSTRUCTIONS;
+        let names: Vec<&str> = TOOLS.iter().map(|tool| tool.name).collect();
+        for name in &names {
+            assert!(words(instructions).any(|word| word == *name), "{name}");
+        }
+        let verbs = [
+            "get_",
+            "list_",
+            "read_",
+            "write_",
+            "find_",
+            "check_",
+            "report_",
+            "confirm_",
+            "update_",
+            "mark_",
+            "claim_",
+            "complete_",
+            "finish_",
+        ];
+        for text in TOOLS
+            .iter()
+            .map(|tool| tool.description)
+            .chain([instructions])
+        {
+            for word in words(text).filter(|word| verbs.iter().any(|verb| word.starts_with(verb))) {
+                assert!(names.contains(&word), "unknown tool {word}");
+            }
+        }
+        for tool in TOOLS.iter() {
+            assert!(tool.description.len() <= 600, "{}", tool.name);
+            let properties = &tool.input_schema["properties"];
+            if let Some(reference) = properties.get("ref") {
+                assert!(reference["description"].is_string(), "{}", tool.name);
+            }
+        }
+        // tools/list is read by every client session; keep it from growing unnoticed.
+        let listed: Vec<_> = TOOLS.iter().map(|tool| tool.wire(true)).collect();
+        assert!(json!({"tools":listed}).to_string().len() < 52_000);
+    }
 
     #[test]
     fn caps_text_at_a_utf8_boundary_with_a_truncation_line() {
