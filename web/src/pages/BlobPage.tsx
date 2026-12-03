@@ -27,6 +27,18 @@ function OutlinePanel({ repo, path, refName }: { repo: string; path: string; ref
   })
   if (outline.isPending) return <p className="p-3 text-xs text-muted">Loading outline…</p>
   if (outline.isError) return <p className="p-3 text-xs text-muted">Outline is not available.</p>
+  const st = outline.data.status
+  const reason =
+    st === 'binary'
+      ? 'Binary file, no outline.'
+      : st === 'too_large'
+        ? 'File is too large to index, no outline.'
+        : st === 'error'
+          ? 'File could not be read for indexing, no outline.'
+          : st === 'pending'
+            ? 'Not indexed yet. Try again in a moment.'
+            : null
+  if (reason && outline.data.symbols.length === 0) return <p className="p-3 text-xs text-muted">{reason}</p>
   if (outline.data.symbols.length === 0) {
     return (
       <p className="p-3 text-xs text-muted">

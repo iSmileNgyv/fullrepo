@@ -12,6 +12,53 @@ import { useRepoCtx } from '../components/RepoLayout'
 import { RefSelector } from '../components/RefSelector'
 import { Badge, Box, btn, btnPrimary, Empty, ErrorBox, input, Spinner } from '../components/ui'
 
+function fmtBytes(n: number): string {
+  if (n >= 1024 * 1024) return `${+(n / (1024 * 1024)).toFixed(1)} MiB`
+  if (n >= 1024) return `${+(n / 1024).toFixed(1)} KiB`
+  return `${n} bytes`
+}
+
+const SKIP_LABEL = { binary: 'binary', too_large: 'too large', error: 'unreadable' } as const
+
+function CoverageNotice({ c, index }: { c: Ctx; index: SearchResult['index'] | undefined }) {
+  const sk = index?.skipped
+  const big = sk?.tooLarge ?? 0
+  const bin = sk?.binary ?? 0
+  const err = sk?.error ?? 0
+  if (big + bin + err === 0) return null
+  const parts: string[] = []
+  if (big > 0) {
+    const lim = index?.maxFileBytes ? ` over ${fmtBytes(index.maxFileBytes)}` : ' too large'
+    parts.push(`${big} file${big === 1 ? '' : 's'}${lim}`)
+  }
+  if (bin > 0) parts.push(`${bin} binary file${bin === 1 ? '' : 's'}`)
+  if (err > 0) parts.push(`${err} unreadable`)
+  const paths = index?.skippedPaths ?? []
+  return (
+    <div className="rounded-md border border-line bg-subtle p-3 text-sm" role="status">
+      <div className="flex items-center gap-2">
+        <AlertTriangle className="h-4 w-4 shrink-0 text-muted" aria-hidden />
+        Not searched by content: {parts.join(', ')}
+      </div>
+      {paths.length > 0 && (
+        <details className="mt-2">
+          <summary className="cursor-pointer text-xs text-muted">Show files</summary>
+          <ul className="mt-1 space-y-0.5 text-xs">
+            {paths.map((p) => (
+              <li key={p.path} className="flex items-baseline gap-2">
+                <Link className="wrap-anywhere font-mono" to={blobUrl(c.repo, c.ref, p.path)}>
+                  {p.path}
+                </Link>
+                <span className="shrink-0 text-muted">{SKIP_LABEL[p.reason] ?? p.reason}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
+  )
+}
+
 type Kind = Exclude<SearchType, 'all'>
 
 const TABS: { type: SearchType; label: string }[] = [
@@ -363,7 +410,8 @@ export default function SearchPage() {
 
   const c: Ctx = { repo, ref, q, regex, matchCase }
   const counts = overview.data
-  const pending = (type === 'all' ? overview.data : single.data?.pages[0])?.index.pending ?? 0
+  const indexInfo = (type === 'all' ? overview.data : single.data?.pages[0])?.index
+  const pending = indexInfo?.pending ?? 0
   const active = type === 'all' ? overview : single
   const firstError = overview.isError ? overview.error : single.isError ? single.error : null
 
@@ -450,6 +498,8 @@ export default function SearchPage() {
           Indexing in progress, results may be incomplete.
         </div>
       )}
+
+      {(type === 'all' || type === 'code' || type === 'symbol') && <CoverageNotice c={c} index={indexInfo} />}
 
       {q.length === 0 ? (
         <Box>
