@@ -82,6 +82,7 @@ fn transport_and_authentication() {
             "confirm_finding",
             "finish_task",
             "get_commit",
+            "get_file_outline",
             "get_finding",
             "get_project_context",
             "get_pull",
@@ -101,6 +102,7 @@ fn transport_and_authentication() {
             "read_doc",
             "read_file",
             "report_finding",
+            "search",
             "update_finding_status",
             "write_doc",
             "write_report",
@@ -114,7 +116,7 @@ fn transport_and_authentication() {
                 .contains(&name);
         match name {
             "write_doc" | "mark_doc_outdated" | "write_report" => assert_eq!(tool["_meta"]["fullrepo/requiredPermission"], "canPush"),
-            "get_project_context" | "list_docs" | "read_doc" | "get_repo_stats" => {
+            "get_project_context" | "list_docs" | "read_doc" | "get_repo_stats" | "get_file_outline" | "search" => {
                 assert_eq!(tool["_meta"]["fullrepo/requiredPermission"], "canRead")
             }
             _ => {}
@@ -575,4 +577,31 @@ fn report_tools_dispatch_through_rest_permissions() {
     let reader = mcp_jwt(&reader);
     data(call(&reader, "get_repo_stats", json!({"repo":repo.key})));
     tool_error(call(&reader, "write_report", input), "permission_denied");
+}
+
+#[test]
+fn search_tools_use_rest_permissions_and_read_a_line_range() {
+    let repo = new_repo();
+    let path = "src/search.rs";
+    let head = push1(&repo, "main", None, "search fixture", &[(path, b"// start\nfn find_fixture() {}\n// end\n")]);
+    let owner = Auth::Bearer(repo.pat.raw.clone());
+    let find = json!({"repo":repo.key,"q":"search.rs","type":"path","limit":1});
+    let result = data(call(&owner, "search", find.clone()));
+    assert_eq!(result["path"], json!({"total":1,"items":[{"path":path}]}));
+    assert_eq!(result["commit"], head.id);
+    let outline = json!({"repo":repo.key,"path":path});
+    let result = data(call(&owner, "get_file_outline", outline.clone()));
+    assert_eq!(result["path"], path);
+    assert_eq!(result["commit"], head.id);
+    assert!(result["indexed"].is_boolean());
+    let file = data(call(&owner, "read_file", json!({"repo":repo.key,"path":path,"startLine":2,"endLine":2})));
+    assert_eq!(file["content"], "fn find_fixture() {}\n");
+    assert_eq!(file["startLine"], 2);
+    assert_eq!(file["endLine"], 2);
+    assert_eq!(file["totalLines"], 3);
+    assert!(repo.get("/audit").query("action", "search").send().ok()["events"].as_array().unwrap().is_empty());
+
+    let outsider = mcp_jwt(&new_user());
+    tool_error(call(&outsider, "search", find), "permission_denied");
+    tool_error(call(&outsider, "get_file_outline", outline), "permission_denied");
 }

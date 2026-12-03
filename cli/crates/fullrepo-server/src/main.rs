@@ -18,6 +18,7 @@ async fn main() -> anyhow::Result<()> {
     let stop = tokio_util::sync::CancellationToken::new();
     let collector = tokio::spawn(fullrepo_server::gc::run(state.clone(), stop.clone()));
     let sender = tokio::spawn(fullrepo_server::webhooks::run(state.clone(), stop.clone()));
+    let indexer = tokio::spawn(fullrepo_server::search::run(state.clone(), stop.clone()));
     let result = axum::serve(
         listener,
         state
@@ -29,6 +30,7 @@ async fn main() -> anyhow::Result<()> {
     stop.cancel();
     collector.await??;
     sender.await??;
+    indexer.await??;
     result?;
     state.pool.close().await;
     Ok(())

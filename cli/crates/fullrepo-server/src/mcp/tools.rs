@@ -1,6 +1,10 @@
 use super::{Failure, InternalUser};
 use crate::{
-    auth::User, error::ErrorMetadata, files::ContentRef, pulls::PullPage, repositories::Access,
+    auth::User,
+    error::ErrorMetadata,
+    files::{ContentRange, ContentRef},
+    pulls::PullPage,
+    repositories::Access,
     AppState,
 };
 use axum::{
@@ -56,12 +60,14 @@ pub(super) struct Tool {
     rest: Rest,
 }
 
-pub(super) static TOOLS: LazyLock<[Tool; 26]> = LazyLock::new(|| {
+pub(super) static TOOLS: LazyLock<[Tool; 28]> = LazyLock::new(|| {
     let string = json!({"type":"string"});
     let segment = json!({"type":"string","minLength":1});
     let array = json!({"type":"array","items":{"type":"object"}});
     let nullable_string = json!({"anyOf":[{"type":"string"},{"type":"null"}]});
     let integer = json!({"type":"integer"});
+    let line_number = json!({"type":"integer","minimum":1});
+    let object = json!({"type":"object"});
     let page_size = json!({"type":"integer","minimum":1,"maximum":100,"default":30});
     let mut get_commit = read(
         "get_commit",
@@ -132,11 +138,11 @@ pub(super) static TOOLS: LazyLock<[Tool; 26]> = LazyLock::new(|| {
         ),
         read(
             "read_file",
-            "Read a repository file at a ref.",
-            ("/content/", Some("path"), &["ref"], Shape::File),
+            "Read a file you can access at one ref. Use get_file_outline first and request only the lines you need. Line numbers are 1-based and inclusive.",
+            ("/content/", Some("path"), &["ref", "startLine", "endLine"], Shape::File),
             (
                 &["repo", "path"],
-                json!({"repo":segment,"path":segment,"ref":string}),
+                json!({"repo":segment,"path":segment,"ref":string,"startLine":line_number,"endLine":line_number}),
             ),
             (
                 &[
@@ -150,8 +156,41 @@ pub(super) static TOOLS: LazyLock<[Tool; 26]> = LazyLock::new(|| {
                 ],
                 json!({
                     "path":string,"ref":nullable_string,"commit":nullable_string,"size":integer,
-                    "truncated":{"type":"boolean"},"binary":{"type":"boolean"},"content":nullable_string
+                    "truncated":{"type":"boolean"},"binary":{"type":"boolean"},"content":nullable_string,
+                    "startLine":integer,"endLine":integer,"totalLines":integer
                 }),
+            ),
+        ),
+        read(
+            "search",
+            "Find code, paths, symbols, docs, commits, and findings the caller can read. Code, path, and symbol results are for one ref.              index.pending > 0 means indexing is still running and results may be incomplete. Try symbol and path first, then code.              Try synonyms in several short queries.",
+            ("/search", None, &["q", "type", "ref", "mode", "case", "path", "ext", "kind", "limit", "offset", "context"], Shape::Json),
+            (
+                &["repo", "q"],
+                json!({"repo":segment,"q":{"type":"string","minLength":1,"maxLength":200},
+                    "type":{"type":"string","enum":["code","path","symbol","docs","commits","findings","all"]},
+                    "ref":string,"mode":{"type":"string","enum":["text","regex"]},"case":{"type":"boolean"},
+                    "path":{"type":"string","description":"Path prefix."},
+                    "ext":{"type":"string","description":"Comma-separated file extensions."},
+                    "kind":{"type":"string","enum":["function","method","class","struct","interface","trait","enum","type","const","module"]},
+                    "limit":{"type":"integer","minimum":1,"maximum":100},
+                    "offset":{"type":"integer","minimum":0,"description":"Use only with a single search type."},
+                    "context":{"type":"integer","minimum":0,"maximum":5}}),
+            ),
+            (
+                &["query", "type", "ref", "commit", "index"],
+                json!({"query":string,"type":string,"ref":string,"commit":nullable_string,"index":object,
+                    "code":object,"path":object,"symbol":object,"docs":object,"commits":object,"findings":object}),
+            ),
+        ),
+        read(
+            "get_file_outline",
+            "List symbols and line numbers for one file the caller can read at one ref. Use this before read_file to select a line range.              If indexed is false, the file has yet to be indexed.",
+            ("/outline", None, &["path", "ref"], Shape::Json),
+            (&["repo", "path"], json!({"repo":segment,"path":segment,"ref":string})),
+            (
+                &["path", "ref", "commit", "indexed", "symbols"],
+                json!({"path":string,"ref":string,"commit":string,"indexed":{"type":"boolean"},"symbols":array}),
             ),
         ),
         read(
@@ -772,6 +811,7 @@ struct ReadResponse {
     body: Bytes,
     reference: Option<String>,
     commit: Option<String>,
+    range: Option<ContentRange>,
 }
 
 impl ReadResponse {
@@ -823,6 +863,7 @@ async fn dispatch(
     }
     Ok(ReadResponse {
         body,
+        range: parts.extensions.get::<ContentRange>().cloned(),
         reference: parts
             .extensions
             .get::<ContentRef>()
@@ -875,8 +916,14 @@ fn file_result(response: ReadResponse, path: &str, limit: usize) -> Value {
         .ok()
         .filter(|text| !text.contains('\0'));
     let content = text.map(|text| &text[..text.floor_char_boundary(limit.min(size))]);
-    let meta = json!({"path":path,"ref":response.reference,"commit":response.commit,"size":size,
+    let mut meta = json!({"path":path,"ref":response.reference,"commit":response.commit,"size":size,
         "truncated":false,"binary":content.is_none(),"content":content});
+    if let Some(range) = response.range {
+        meta["startLine"] = json!(range.start_line);
+        meta["endLine"] = json!(range.end_line);
+        meta["totalLines"] = json!(range.total_lines);
+        meta["size"] = json!(range.size);
+    }
     if let Some(content) = content {
         return if size > limit {
             truncated_result(content, meta, limit)
@@ -911,6 +958,7 @@ mod tests {
             body: Bytes::from_static(body),
             reference: Some("main".into()),
             commit: Some("abc".into()),
+            range: None,
         };
         let text = file_result(response("1é".as_bytes()), "file.txt", 2);
         assert_eq!(text["content"][0]["text"], "1");
@@ -1014,6 +1062,16 @@ mod tests {
                 "read_file",
                 json!({"repo":"r","path":"file.txt"}),
                 json!(null),
+            ),
+            (
+                "search",
+                json!({"repo":"r","q":"demo"}),
+                json!({"query":"demo","type":"all","ref":"main","commit":null,"index":{"pending":0}}),
+            ),
+            (
+                "get_file_outline",
+                json!({"repo":"r","path":"file.txt"}),
+                json!({"path":"file.txt","ref":"main","commit":"abc","indexed":true,"symbols":[]}),
             ),
             (
                 "list_commits",

@@ -1,0 +1,880 @@
+//! Snapshot search and background indexing of the local blob store.
+
+mod symbols;
+
+use self::symbols::symbols;
+use crate::{
+    auth::{now, User},
+    browse::{branch_tip, commit_id, load_commit_ref_on, path_name, valid_ref},
+    commits::Snapshot,
+    error::{ApiError, Result},
+    files::{missing_file, read_stored_blob},
+    repositories::{authorized, Access, Repository},
+    stats::invalid_field,
+    AppState,
+};
+use axum::{
+    extract::{Extension, Path, RawQuery, State},
+    response::{IntoResponse, Response},
+    routing::get,
+    Json, Router,
+};
+use futures_util::TryStreamExt;
+use regex::{Regex, RegexBuilder};
+use serde_json::{json, Value};
+use sqlx::{PgConnection, Postgres, QueryBuilder, Transaction};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    time::Duration,
+};
+use tokio_util::sync::CancellationToken;
+
+const TYPES: [&str; 6] = ["code", "path", "symbol", "docs", "commits", "findings"];
+const KINDS: [&str; 10] = [
+    "function",
+    "method",
+    "class",
+    "struct",
+    "interface",
+    "trait",
+    "enum",
+    "type",
+    "const",
+    "module",
+];
+const CODE_FILE_LIMIT: usize = 1000;
+
+pub(crate) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/repositories/{key}/search", get(search))
+        .route("/api/repositories/{key}/outline", get(outline))
+}
+
+pub async fn run(state: AppState, stop: CancellationToken) -> anyhow::Result<()> {
+    let config = &state.config.fullrepo.search;
+    if !config.enabled {
+        return Ok(());
+    }
+    let interval = Duration::from_millis(config.interval_ms);
+    while !stop.is_cancelled() {
+        match index_pending(&state).await {
+            Ok(count) if count > 0 => continue,
+            Ok(_) => {}
+            Err(error) => {
+                let sqlstate = error
+                    .downcast_ref::<sqlx::Error>()
+                    .and_then(sqlx::Error::as_database_error)
+                    .and_then(|error| error.code());
+                tracing::warn!(?sqlstate, "search indexing batch failed");
+            }
+        }
+        tokio::select! {
+            _ = stop.cancelled() => break,
+            _ = tokio::time::sleep(interval) => {}
+        }
+    }
+    Ok(())
+}
+
+#[derive(sqlx::FromRow)]
+struct Blob {
+    id: i64,
+    storage_path: String,
+    content_size: Option<i64>,
+}
+
+enum Classification {
+    Text(String),
+    Other(&'static str),
+}
+
+async fn classify(state: &AppState, blob: &Blob) -> Classification {
+    let max = state.config.fullrepo.search.max_file_bytes;
+    if blob.content_size.is_some_and(|size| size > max as i64) {
+        return Classification::Other("too_large");
+    }
+    match read_stored_blob(state, &blob.storage_path, Some(max)).await {
+        Ok(bytes) if bytes.len() > max => Classification::Other("too_large"),
+        // PostgreSQL text also rejects a NUL beyond the initial binary probe.
+        Ok(bytes) if bytes.contains(&0) => Classification::Other("binary"),
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => Classification::Text(text),
+            Err(_) => Classification::Other("binary"),
+        },
+        Err(_) => {
+            tracing::warn!(blob_id = blob.id, "could not read blob for search indexing");
+            Classification::Other("error")
+        }
+    }
+}
+
+struct IndexedBlob {
+    id: i64,
+    status: &'static str,
+    content: Option<String>,
+    lines: Option<i32>,
+    symbols: Vec<(String, &'static str, i32)>,
+}
+
+/// Index one batch. Reading and scanning files happens before taking any database row locks.
+pub async fn index_pending(state: &AppState) -> anyhow::Result<usize> {
+    let blobs: Vec<Blob> = sqlx::query_as(
+        "SELECT b.id,b.storage_path,b.content_size FROM fullrepo_blobs b
+         LEFT JOIN fullrepo_search_blobs s ON s.blob_id=b.id
+         WHERE s.blob_id IS NULL ORDER BY b.id LIMIT 200",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    let mut batch = Vec::with_capacity(blobs.len());
+    for blob in blobs {
+        let id = blob.id;
+        let row = match classify(state, &blob).await {
+            Classification::Text(content) => {
+                tokio::task::spawn_blocking(move || {
+                    let symbols = symbols::candidates(&content)
+                        .into_iter()
+                        .map(|symbol| (symbol.name.to_owned(), symbol.kind, symbol.line))
+                        .collect();
+                    IndexedBlob {
+                        id,
+                        status: "text",
+                        lines: Some(content.lines().count() as i32),
+                        content: Some(content),
+                        symbols,
+                    }
+                })
+                .await?
+            }
+            Classification::Other(status) => IndexedBlob {
+                id,
+                status,
+                content: None,
+                lines: None,
+                symbols: Vec::new(),
+            },
+        };
+        batch.push(row);
+    }
+    if batch.is_empty() {
+        return Ok(0);
+    }
+    let mut tx = state.pool.begin().await?;
+    let indexed_at = now();
+    for row in &batch {
+        // A concurrent worker may already have indexed this blob, or GC may have deleted it.
+        let result = sqlx::query(
+            "INSERT INTO fullrepo_search_blobs (blob_id,repository_id,hash,status,content,lines,indexed_at)
+             SELECT id,repository_id,hash,$2,$3,$4,$5 FROM fullrepo_blobs WHERE id=$1 FOR KEY SHARE
+             ON CONFLICT (blob_id) DO NOTHING",
+        )
+        .bind(row.id)
+        .bind(row.status)
+        .bind(&row.content)
+        .bind(row.lines)
+        .bind(indexed_at)
+        .execute(&mut *tx)
+        .await?;
+        if result.rows_affected() != 0 && !row.symbols.is_empty() {
+            QueryBuilder::<Postgres>::new(
+                "INSERT INTO fullrepo_search_symbols (blob_id,name,kind,line) ",
+            )
+            .push_values(&row.symbols, |mut values, (name, kind, line)| {
+                values
+                    .push_bind(row.id)
+                    .push_bind(name)
+                    .push_bind(kind)
+                    .push_bind(line);
+            })
+            .build()
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(batch.len())
+}
+
+/// Repository authorization is sufficient today. Extend this alongside file-read policy.
+pub(crate) fn visible(_policy: &Repository, _path: &str) -> bool {
+    true
+}
+
+fn query_params(raw: Option<&str>) -> Result<HashMap<String, String>> {
+    let mut params = HashMap::new();
+    for (key, value) in url::form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
+        if value.contains('\0') {
+            return Err(invalid_field(&key, "Must not contain NUL"));
+        }
+        if params.insert(key.to_string(), value.into_owned()).is_some() {
+            return Err(invalid_field(&key, "Supply only one value"));
+        }
+    }
+    Ok(params)
+}
+
+fn number(
+    params: &HashMap<String, String>,
+    field: &str,
+    range: std::ops::RangeInclusive<i64>,
+    default: i64,
+) -> Result<i64> {
+    params.get(field).map_or(Ok(default), |raw| {
+        raw.parse::<i64>()
+            .ok()
+            .filter(|value| range.contains(value))
+            .ok_or_else(|| invalid_field(field, "Integer outside the allowed range"))
+    })
+}
+
+struct Options {
+    query: String,
+    kind: Option<String>,
+    result_type: String,
+    reference: Option<String>,
+    pattern: Option<Regex>,
+    case_sensitive: bool,
+    prefix: String,
+    extensions: Vec<String>,
+    limit: usize,
+    offset: usize,
+    context: usize,
+}
+
+impl Options {
+    fn parse(raw: Option<&str>) -> Result<Self> {
+        let mut params = query_params(raw)?;
+        let query = params.remove("q").unwrap_or_default().trim().to_owned();
+        if !(1..=200).contains(&query.chars().count()) {
+            return Err(invalid_field("q", "Enter 1 to 200 characters"));
+        }
+        let result_type = params.remove("type").unwrap_or_else(|| "all".into());
+        let all = result_type == "all";
+        if !all && !TYPES.contains(&result_type.as_str()) {
+            return Err(invalid_field("type", "Unknown search type"));
+        }
+        let case_sensitive = match params.get("case").map(String::as_str) {
+            None | Some("false") => false,
+            Some("true") => true,
+            _ => return Err(invalid_field("case", "Use true or false")),
+        };
+        let pattern = match params.get("mode").map(String::as_str) {
+            None | Some("text") => None,
+            Some("regex") if result_type == "code" => Some(
+                RegexBuilder::new(&query)
+                    .case_insensitive(!case_sensitive)
+                    .multi_line(true)
+                    .build()
+                    .map_err(|_| invalid_regex())?,
+            ),
+            _ => return Err(invalid_field("mode", "Use text, or regex with type=code")),
+        };
+        if all && params.contains_key("offset") {
+            return Err(invalid_field(
+                "offset",
+                "Choose a single search type for pagination",
+            ));
+        }
+        let limit = number(&params, "limit", 1..=100, if all { 5 } else { 20 })? as usize;
+        let offset = number(&params, "offset", 0..=i64::MAX, 0)? as usize;
+        let context = number(&params, "context", 0..=5, 2)? as usize;
+        let kind = params.remove("kind");
+        if kind.as_deref().is_some_and(|k| !KINDS.contains(&k)) {
+            return Err(invalid_field("kind", "Unknown symbol kind"));
+        }
+        let extensions = params.remove("ext").map_or_else(Vec::new, |raw| {
+            raw.split(',')
+                .map(|ext| ext.trim().to_lowercase())
+                .collect()
+        });
+        if extensions
+            .iter()
+            .any(|ext| ext.is_empty() || ext.contains(['/', '\\', '.']))
+        {
+            return Err(invalid_field(
+                "ext",
+                "Use a comma-separated list of extensions",
+            ));
+        }
+        let reference = params.remove("ref");
+        if let Some(reference) = &reference {
+            validate_ref(reference)?;
+        }
+        Ok(Self {
+            query,
+            kind,
+            result_type,
+            reference,
+            pattern,
+            case_sensitive,
+            prefix: params.remove("path").unwrap_or_default(),
+            extensions,
+            limit,
+            offset,
+            context,
+        })
+    }
+
+    fn includes(&self, result_type: &str) -> bool {
+        self.result_type == "all" || self.result_type == result_type
+    }
+
+    fn snapshot_scope(&self) -> bool {
+        ["code", "path", "symbol"]
+            .iter()
+            .any(|kind| self.includes(kind))
+    }
+
+    fn filter_path(&self, path: &str) -> bool {
+        path.starts_with(&self.prefix)
+            && (self.extensions.is_empty()
+                || self
+                    .extensions
+                    .iter()
+                    .any(|ext| ext.eq_ignore_ascii_case(extension(path))))
+    }
+
+    fn page<T>(&self, items: impl IntoIterator<Item = T>) -> impl Iterator<Item = T> {
+        items.into_iter().skip(self.offset).take(self.limit)
+    }
+}
+
+fn extension(path: &str) -> &str {
+    path.rsplit('/')
+        .next()
+        .and_then(|name| name.rsplit_once('.'))
+        .map_or("", |(_, ext)| ext)
+}
+
+fn validate_ref(reference: &str) -> Result<()> {
+    commit_id(reference)
+        .or_else(|_| valid_ref(reference))
+        .map_err(|_| invalid_field("ref", "Invalid reference"))
+}
+
+fn invalid_regex() -> ApiError {
+    ApiError::new(400, "invalid_regex", "Invalid regular expression")
+}
+
+fn query_error(error: sqlx::Error) -> ApiError {
+    match error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .as_deref()
+    {
+        Some("57014") => search_timeout(),
+        Some("2201B") => invalid_regex(),
+        // PostgreSQL diagnostic messages can include bound data.
+        code => ApiError::internal(format_args!(
+            "search database error ({})",
+            code.unwrap_or("client")
+        )),
+    }
+}
+
+async fn search_transaction(state: &AppState) -> Result<Transaction<'_, Postgres>> {
+    let mut tx = state.pool.begin().await.map_err(query_error)?;
+    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+        .bind(state.config.fullrepo.search.timeout_ms.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(query_error)?;
+    Ok(tx)
+}
+
+fn search_timeout() -> ApiError {
+    ApiError::new(400, "search_timeout", "Search timed out; narrow the query")
+}
+
+async fn snapshot(
+    conn: &mut PgConnection,
+    repo: &Repository,
+    reference: &str,
+) -> Result<Option<Snapshot>> {
+    let map_timeout = |error: ApiError| {
+        if error.query_cancelled() {
+            search_timeout()
+        } else {
+            error
+        }
+    };
+    match load_commit_ref_on(&mut *conn, repo.id, reference)
+        .await
+        .map_err(map_timeout)
+    {
+        Ok(commit) => Ok(Some(commit)),
+        Err(error) if error.code() == "commit_not_found" && reference == repo.default_branch => {
+            // A newly created repository has a default branch before its first commit.
+            if branch_tip(conn, repo.id, reference)
+                .await
+                .map_err(map_timeout)?
+                .flatten()
+                .is_none()
+            {
+                Ok(None)
+            } else {
+                Err(error)
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct SearchAudit(pub Value);
+
+pub(crate) fn audit_details(raw: Option<&str>) -> Value {
+    let mut result = json!({"type":"all","ref":null});
+    for (key, value) in url::form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
+        match key.as_ref() {
+            "type" if TYPES.contains(&value.as_ref()) || value == "all" => {
+                result["type"] = json!(value)
+            }
+            "ref" if validate_ref(&value).is_ok() => result["ref"] = json!(value),
+            _ => {}
+        }
+    }
+    result
+}
+
+async fn search(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(key): Path<String>,
+    RawQuery(raw): RawQuery,
+) -> Result<Response> {
+    let repo = authorized(&state.pool, &user, &key, Access::Read).await?;
+    let options = Options::parse(raw.as_deref())?;
+    let reference = if options.snapshot_scope() {
+        options.reference.as_deref().unwrap_or(&repo.default_branch)
+    } else {
+        &repo.default_branch
+    };
+    let mut tx = search_transaction(&state).await?;
+    let commit = snapshot(&mut tx, &repo, reference).await?;
+    let mut hashes = BTreeSet::new();
+    let mut paths = BTreeMap::<&str, Vec<&str>>::new();
+    for (path, hash) in commit.iter().flat_map(|commit| &commit.files) {
+        if let Some(hash) = hash.as_deref().filter(|_| visible(&repo, path)) {
+            hashes.insert(hash);
+            if options.filter_path(path) {
+                paths.entry(hash).or_default().push(path);
+            }
+        }
+    }
+    let hashes: Vec<_> = hashes.into_iter().collect();
+    let indexed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM fullrepo_search_blobs WHERE repository_id=$1 AND hash=ANY($2)",
+    )
+    .bind(repo.id)
+    .bind(&hashes)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(query_error)?;
+    let mut response = json!({
+        "query":options.query,"type":options.result_type,"ref":reference,
+        "commit":commit.as_ref().map(|commit| &commit.id),
+        "index":{"pending":hashes.len() as i64 - indexed}
+    });
+
+    if options.includes("code") {
+        response["code"] = code(&mut tx, repo.id, &paths, &options).await?;
+    }
+    if options.includes("path") {
+        response["path"] = path_matches(&paths, &options);
+    }
+    if options.includes("symbol") {
+        response["symbol"] = symbol_matches(&mut tx, repo.id, &paths, &options).await?;
+    }
+    for kind in ["docs", "commits", "findings"] {
+        if options.includes(kind) {
+            response[kind] = repository_matches(&mut tx, &repo, kind, &options).await?;
+        }
+    }
+    tx.commit().await.map_err(query_error)?;
+    let details = json!({"type":options.result_type,"ref":reference});
+    Ok((Extension(SearchAudit(details)), Json(response)).into_response())
+}
+
+fn path_matches(paths: &BTreeMap<&str, Vec<&str>>, options: &Options) -> Value {
+    let query = options.query.to_lowercase();
+    let mut items: Vec<_> = paths
+        .values()
+        .flatten()
+        .filter_map(|&path| {
+            let lower = path.to_lowercase();
+            lower.contains(&query).then(|| {
+                let exact = lower.rsplit('/').next() == Some(query.as_str());
+                (!exact, path.chars().count(), path)
+            })
+        })
+        .collect();
+    items.sort_unstable();
+    let total = items.len();
+    let items: Vec<_> = options
+        .page(items)
+        .map(|(_, _, path)| json!({"path":path}))
+        .collect();
+    json!({"total":total,"items":items})
+}
+
+fn like_literal(query: &str) -> String {
+    let mut escaped = String::from("%");
+    for ch in query.chars() {
+        if matches!(ch, '%' | '_' | '\\') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped.push('%');
+    escaped
+}
+
+fn snippet(line: &str) -> String {
+    line.chars().take(300).collect()
+}
+
+fn postgres_pattern(query: &str) -> String {
+    let mut pattern = String::from("(?n)");
+    let mut chars = query.chars();
+    let mut in_class = false;
+    while let Some(ch) = chars.next() {
+        pattern.push(ch);
+        match ch {
+            '[' => in_class = true,
+            ']' => in_class = false,
+            '\\' => {
+                if let Some(escaped) = chars.next() {
+                    pattern.push(match (escaped, in_class) {
+                        ('b', false) => 'y',
+                        ('B', false) => 'Y',
+                        ('z', false) => 'Z',
+                        _ => escaped,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    pattern
+}
+
+fn code_matches(contents: &str, pattern: &Regex, context: usize) -> (usize, Vec<Value>) {
+    let lines: Vec<_> = contents.lines().collect();
+    let mut matches = Vec::new();
+    let mut count = 0;
+    let mut offset = 0;
+    let mut found = pattern.find(contents);
+    for (index, line) in contents.split_inclusive('\n').enumerate() {
+        offset += line.len();
+        if !found.is_some_and(|m| m.start() < offset || !line.ends_with('\n')) {
+            continue;
+        }
+        found = pattern.find_at(contents, offset);
+        count += 1;
+        if matches.len() < 5 {
+            let before = lines[index.saturating_sub(context)..index]
+                .iter()
+                .map(|line| snippet(line))
+                .collect::<Vec<_>>();
+            let after = lines[index + 1..(index + 1 + context).min(lines.len())]
+                .iter()
+                .map(|line| snippet(line))
+                .collect::<Vec<_>>();
+            matches.push(
+                json!({"line":index+1,"text":snippet(lines[index]),"before":before,"after":after}),
+            );
+        }
+    }
+    (count, matches)
+}
+
+async fn code(
+    conn: &mut PgConnection,
+    repo: i64,
+    paths: &BTreeMap<&str, Vec<&str>>,
+    options: &Options,
+) -> Result<Value> {
+    let (condition, term, literal);
+    let pattern = if let Some(pattern) = &options.pattern {
+        condition = if options.case_sensitive {
+            "content ~ $3"
+        } else {
+            "content ~* $3"
+        };
+        // PostgreSQL's newline-sensitive mode gives anchors the same per-line scope.
+        term = postgres_pattern(&options.query);
+        pattern
+    } else {
+        (condition, term) = if options.case_sensitive {
+            ("strpos(content,$3)>0", options.query.clone())
+        } else {
+            ("content ILIKE $3", like_literal(&options.query))
+        };
+        literal = RegexBuilder::new(&regex::escape(&options.query))
+            .case_insensitive(!options.case_sensitive)
+            .build()
+            .map_err(|_| invalid_regex())?;
+        &literal
+    };
+    let hashes: Vec<_> = paths.keys().copied().collect();
+    let sql = format!(
+        "SELECT hash, content FROM fullrepo_search_blobs
+         WHERE repository_id=$1 AND hash=ANY($2) AND status='text' AND {condition}
+         ORDER BY hash LIMIT $4"
+    );
+    let mut rows = sqlx::query_as::<_, (String, String)>(&sql)
+        .bind(repo)
+        .bind(&hashes)
+        .bind(term)
+        .bind(CODE_FILE_LIMIT as i64 + 1)
+        .fetch(conn);
+    let mut files = Vec::new();
+    let mut truncated = false;
+    while let Some((hash, content)) = rows.try_next().await.map_err(query_error)? {
+        let (count, matches) = code_matches(&content, pattern, options.context);
+        if count == 0 {
+            continue;
+        }
+        for path in &paths[hash.as_str()] {
+            if files.len() == CODE_FILE_LIMIT {
+                truncated = true;
+                break;
+            }
+            files.push((Reverse(count), *path, matches.clone()));
+        }
+        if truncated {
+            break;
+        }
+    }
+    let total = files.len();
+    files.sort_unstable_by_key(|(count, path, _)| (*count, *path));
+    let items: Vec<_> = options.page(files).map(|(Reverse(count), path, matches)| {
+        json!({"path":path,"matchCount":count,"matches":matches})
+    }).collect();
+    Ok(json!({"total":total,"truncated":truncated,"items":items}))
+}
+
+async fn symbol_matches(
+    conn: &mut PgConnection,
+    repo: i64,
+    paths: &BTreeMap<&str, Vec<&str>>,
+    options: &Options,
+) -> Result<Value> {
+    let hashes: Vec<_> = paths.keys().copied().collect();
+    let query = options.query.to_lowercase();
+    let mut rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT b.hash,b.content FROM fullrepo_search_blobs b
+         WHERE b.repository_id=$1 AND b.hash=ANY($2) AND b.status='text'
+           AND EXISTS (SELECT 1 FROM fullrepo_search_symbols s
+                      WHERE s.blob_id=b.blob_id AND lower(s.name) LIKE $3
+                        AND ($4::text IS NULL OR s.kind=$4))",
+    )
+    .bind(repo)
+    .bind(&hashes)
+    .bind(like_literal(&query))
+    .bind(options.kind.as_deref())
+    .fetch(conn);
+    let mut items = Vec::new();
+    while let Some((hash, content)) = rows.try_next().await.map_err(query_error)? {
+        let mut by_extension = HashMap::new();
+        for &path in &paths[hash.as_str()] {
+            let matches = by_extension
+                .entry(extension(path).to_ascii_lowercase())
+                .or_insert_with_key(|ext| symbols(ext, &content));
+            for symbol in matches.iter() {
+                if options
+                    .kind
+                    .as_deref()
+                    .is_some_and(|kind| kind != symbol.kind)
+                {
+                    continue;
+                }
+                let lower = symbol.name.to_lowercase();
+                if lower.contains(&query) {
+                    let rank = if lower == query {
+                        0
+                    } else if lower.starts_with(&query) {
+                        1
+                    } else {
+                        2
+                    };
+                    items.push((
+                        rank,
+                        lower,
+                        path,
+                        symbol.line,
+                        symbol.name.to_owned(),
+                        symbol.kind,
+                    ));
+                }
+            }
+        }
+    }
+    items.sort_unstable();
+    let total = items.len();
+    let items: Vec<_> = options.page(items).map(|(_, _, path, line, name, kind)| {
+        json!({"name":name,"kind":kind,"path":path,"line":line})
+    }).collect();
+    Ok(json!({"total":total,"items":items}))
+}
+
+async fn repository_matches(
+    conn: &mut PgConnection,
+    repo: &Repository,
+    kind: &str,
+    options: &Options,
+) -> Result<Value> {
+    let term = like_literal(&options.query);
+    if kind == "findings" {
+        let mut rows = sqlx::query_scalar::<_, Value>(
+            "SELECT jsonb_build_object('id',id,'title',title,'severity',severity,'status',status,
+                                       'path',path,'lineStart',line_start)
+             FROM fullrepo_findings WHERE repository_id=$1 AND starts_with(path,$3)
+               AND (title ILIKE $2 OR description ILIKE $2 OR path ILIKE $2)
+             ORDER BY created_at DESC,id DESC",
+        )
+        .bind(repo.id)
+        .bind(term)
+        .bind(&options.prefix)
+        .fetch(conn);
+        let mut total = 0;
+        let mut items = Vec::new();
+        while let Some(item) = rows.try_next().await.map_err(query_error)? {
+            if visible(repo, item["path"].as_str().unwrap_or_default()) {
+                if total >= options.offset && items.len() < options.limit {
+                    items.push(item);
+                }
+                total += 1;
+            }
+        }
+        return Ok(json!({"total":total,"items":items}));
+    }
+    let (table, condition, fields, date) = match kind {
+        "docs" => (
+            "fullrepo_doc_pages",
+            "NOT archived AND (title ILIKE $2 OR content ILIKE $2)",
+            "'id',entry.id,'section',section,'slug',slug,'title',title,'content',content,'outdated',outdated",
+            "updated_at",
+        ),
+        "commits" => (
+            "fullrepo_commits",
+            "message ILIKE $2",
+            r#"'id',commit_id,'branch',branch,'message',message,
+                 'createdAt',to_char(created_at,'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')"#,
+            "created_at",
+        ),
+        _ => unreachable!(),
+    };
+    // Page the narrow set of IDs before fetching any document bodies.
+    let sql = format!(
+        "WITH matched AS MATERIALIZED (
+             SELECT id,{date} AS sort_at FROM {table} WHERE repository_id=$1 AND {condition}
+         ), page AS (
+             SELECT * FROM matched ORDER BY sort_at DESC,id DESC LIMIT $3 OFFSET $4
+         )
+         SELECT (SELECT count(*) FROM matched),
+                coalesce(jsonb_agg(jsonb_build_object({fields})
+                    ORDER BY page.sort_at DESC,page.id DESC),'[]'::jsonb)
+         FROM page JOIN {table} AS entry ON entry.id=page.id"
+    );
+    let (total, sqlx::types::Json(mut items)): (i64, sqlx::types::Json<Vec<Value>>) =
+        sqlx::query_as(&sql)
+            .bind(repo.id)
+            .bind(term)
+            .bind(options.limit as i64)
+            .bind(options.offset as i64)
+            .fetch_one(conn)
+            .await
+            .map_err(query_error)?;
+    if kind == "docs" {
+        let query = options.query.to_lowercase();
+        for item in &mut items {
+            let content = item.as_object_mut().unwrap().remove("content").unwrap();
+            let line = content
+                .as_str()
+                .unwrap_or_default()
+                .lines()
+                .find(|line| line.to_lowercase().contains(&query))
+                .or_else(|| {
+                    item["title"]
+                        .as_str()
+                        .filter(|title| title.to_lowercase().contains(&query))
+                })
+                .unwrap_or_default();
+            item["snippet"] = json!(line);
+        }
+    }
+    Ok(json!({"total":total,"items":items}))
+}
+
+async fn outline(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(key): Path<String>,
+    RawQuery(raw): RawQuery,
+) -> Result<Json<Value>> {
+    let repo = authorized(&state.pool, &user, &key, Access::Read).await?;
+    let params = query_params(raw.as_deref())?;
+    let reference = params
+        .get("ref")
+        .map_or(repo.default_branch.as_str(), String::as_str);
+    validate_ref(reference)?;
+    let path = params
+        .get("path")
+        .ok_or_else(|| invalid_field("path", "Path is required"))?;
+    path_name(path).map_err(|_| invalid_field("path", "Invalid file path"))?;
+    let mut tx = search_transaction(&state).await?;
+    let commit = snapshot(&mut tx, &repo, reference)
+        .await?
+        .ok_or_else(|| missing_file(path, reference))?;
+    let hash = commit
+        .files
+        .get(path)
+        .and_then(Option::as_deref)
+        .filter(|_| visible(&repo, path))
+        .ok_or_else(|| missing_file(path, reference))?;
+    let indexed: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT content FROM fullrepo_search_blobs WHERE repository_id=$1 AND hash=$2",
+    )
+    .bind(repo.id)
+    .bind(hash)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(query_error)?;
+    tx.commit().await.map_err(query_error)?;
+    let symbols = indexed
+        .as_ref()
+        .and_then(Option::as_deref)
+        .map_or_else(Vec::new, |content| {
+            symbols(&extension(path).to_ascii_lowercase(), content)
+        });
+    Ok(Json(json!({"path":path,"ref":reference,"commit":commit.id,
+        "indexed":indexed.is_some(),"symbols":symbols})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_once_per_line_and_caps_snippets() {
+        let content = format!(
+            "needle twice needle\n{}needle\n{}",
+            "é".repeat(305),
+            "needle\n".repeat(4)
+        );
+        let (count, matches) = code_matches(&content, &Regex::new("needle").unwrap(), 1);
+        assert_eq!(count, 6);
+        assert_eq!(matches.len(), 5);
+        assert_eq!(matches[0]["line"], 1);
+        assert_eq!(matches[1]["text"].as_str().unwrap().chars().count(), 300);
+        assert_eq!(matches[1]["before"], json!(["needle twice needle"]));
+    }
+
+    #[test]
+    fn translates_regex_boundaries_and_escapes_literal_like_patterns() {
+        assert_eq!(postgres_pattern(r"\ba\\b\B\z"), r"(?n)\ya\\b\Y\Z");
+        assert_eq!(like_literal(r"foo_%\bar"), r"%foo\_\%\\bar%");
+    }
+}

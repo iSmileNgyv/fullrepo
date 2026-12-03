@@ -52,6 +52,7 @@ pub struct Fullrepo {
     pub cors: Cors,
     pub rate_limits: RateLimits,
     pub gc: Gc,
+    pub search: Search,
     pub web: Web,
     pub webhooks: Webhooks,
 }
@@ -231,6 +232,26 @@ impl Default for Gc {
     }
 }
 
+#[derive(Clone, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Search {
+    pub enabled: bool,
+    pub max_file_bytes: usize,
+    pub interval_ms: u64,
+    pub timeout_ms: i32,
+}
+
+impl Default for Search {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_file_bytes: 1024 * 1024,
+            interval_ms: 2000,
+            timeout_ms: 3000,
+        }
+    }
+}
+
 /// Outgoing webhooks. Private, loopback and link-local targets are refused (SSRF) unless
 /// `allow-private` is set, e.g. for services inside your own network.
 #[derive(Clone, Deserialize)]
@@ -327,6 +348,10 @@ impl Config {
             "FULLREPO_GC_ENABLED" => config.fullrepo.gc.enabled,
             "FULLREPO_GC_GRACE_PERIOD" => config.fullrepo.gc.grace_period,
             "FULLREPO_GC_INTERVAL" => config.fullrepo.gc.interval,
+            "FULLREPO_SEARCH_ENABLED" => config.fullrepo.search.enabled,
+            "FULLREPO_SEARCH_MAX_FILE_BYTES" => config.fullrepo.search.max_file_bytes,
+            "FULLREPO_SEARCH_INTERVAL_MS" => config.fullrepo.search.interval_ms,
+            "FULLREPO_SEARCH_TIMEOUT_MS" => config.fullrepo.search.timeout_ms,
             "FULLREPO_WEBHOOKS_ENABLED" => config.fullrepo.webhooks.enabled,
             "FULLREPO_WEBHOOKS_ALLOW_PRIVATE" => config.fullrepo.webhooks.allow_private,
             "FULLREPO_WEBHOOKS_POLL_INTERVAL" => config.fullrepo.webhooks.poll_interval,
