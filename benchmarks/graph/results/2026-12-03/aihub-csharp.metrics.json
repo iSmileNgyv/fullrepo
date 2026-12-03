@@ -1,0 +1,70 @@
+{
+  "analyzed_bytes": 3356350,
+  "analyzed_files": 517,
+  "dynamic": {
+    "analyzer": 1,
+    "by_reason": {
+      "reflection": 1
+    },
+    "grep": {
+      "activator": 1,
+      "dynamic_keyword": 1,
+      "getmethod": 0
+    },
+    "grep_total": 2
+  },
+  "excluded_metric_prefixes": [
+    "web",
+    "browser-runner"
+  ],
+  "file_set": {
+    "candidates": 965,
+    "dropped": {
+      "binary": 11
+    },
+    "ignored": 190967,
+    "ignored_by_top_directory": {
+      "browser-runner": 994,
+      "runner": 121603,
+      "shared": 21,
+      "src": 1960,
+      "tests": 8846,
+      "web": 57543
+    },
+    "mode": "git",
+    "taken": 954
+  },
+  "imports": null,
+  "language": "csharp",
+  "peak_rss_bytes": 77463552,
+  "sample": {
+    "drawn": {
+      "ambiguous": 20,
+      "candidate": 20,
+      "dynamic": 1,
+      "recall_files": 10,
+      "resolved": 40
+    },
+    "populations": {
+      "ambiguous": 471,
+      "candidate": 361,
+      "dynamic": 1,
+      "recall_files": 517,
+      "resolved": 2907
+    },
+    "seed": 42
+  },
+  "timing": {
+    "extract": {
+      "files_per_second": 8565.353347830483,
+      "mb_per_second": 55.60604199031111,
+      "seconds": 0.060359448
+    },
+    "link": {
+      "files_per_second": 5310.218605676899,
+      "mb_per_second": 34.473795391032226,
+      "seconds": 0.097359457
+    }
+  },
+  "truncated_files": 0
+}

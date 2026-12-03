@@ -1,0 +1,83 @@
+{
+  "analyzed_bytes": 1717833,
+  "analyzed_files": 233,
+  "dynamic": {
+    "analyzer": 1,
+    "by_reason": {
+      "import(expr)": 1
+    },
+    "grep": {
+      "bracket_call": 1,
+      "import_call": 14,
+      "nonliteral_require": 0
+    },
+    "grep_total": 15
+  },
+  "excluded_metric_prefixes": [],
+  "file_set": {
+    "candidates": 277,
+    "dropped": {
+      "binary": 7
+    },
+    "ignored": 57543,
+    "ignored_by_top_directory": {
+      "(root)": 4,
+      ".next": 2988,
+      "node_modules": 54343,
+      "public": 206,
+      "test-results": 2
+    },
+    "mode": "git",
+    "taken": 270
+  },
+  "imports": {
+    "analyzer_statuses": {
+      "exact": 1140,
+      "external": 415,
+      "unresolved": 1
+    },
+    "correct_exact": 1139,
+    "exact": 1140,
+    "oracle_metadata": {
+      "parse_errors": [],
+      "tsconfig_diagnostic_codes": [],
+      "typescript": "5.9.3"
+    },
+    "oracle_resolved": 1139,
+    "oracle_unresolvable": 420,
+    "precision": 0.9991228070175439,
+    "recall": 1.0
+  },
+  "language": "js",
+  "peak_rss_bytes": 23183360,
+  "sample": {
+    "drawn": {
+      "ambiguous": 20,
+      "candidate": 20,
+      "dynamic": 1,
+      "recall_files": 10,
+      "resolved": 40
+    },
+    "populations": {
+      "ambiguous": 91,
+      "candidate": 249,
+      "dynamic": 1,
+      "recall_files": 233,
+      "resolved": 769
+    },
+    "seed": 42
+  },
+  "timing": {
+    "extract": {
+      "files_per_second": 7798.43724003466,
+      "mb_per_second": 57.49533407450841,
+      "seconds": 0.029877781
+    },
+    "link": {
+      "files_per_second": 10055.70862578686,
+      "mb_per_second": 74.1374597242975,
+      "seconds": 0.023170918
+    }
+  },
+  "truncated_files": 0
+}
