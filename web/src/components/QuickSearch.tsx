@@ -82,7 +82,7 @@ export function QuickSearch({ repo, defaultBranch }: { repo: string; defaultBran
     d.commits?.items.forEach((i) =>
       out.push({ key: `m${i.id}`, group: 'Commits', label: i.message.split('\n')[0], hint: i.id.slice(0, 10), to: commitUrl(repo, i.id) }))
     d.pulls?.items.forEach((i) =>
-      out.push({ key: `r${i.number}`, group: 'Pull requests', label: `#${i.number} ${i.title}`, hint: i.status, to: pullsUrl(repo, i.number) }))
+      out.push({ key: `r${i.id}`, group: 'Pull requests', label: `#${i.id} ${i.title}`, hint: i.status, to: pullsUrl(repo, i.id) }))
     d.tasks?.items.forEach((i) =>
       out.push({ key: `t${i.taskRef}`, group: 'Tasks', label: i.taskRef, hint: i.branch ?? undefined, to: tasksUrl(repo, i.taskRef) }))
     d.releases?.items.forEach((i) =>

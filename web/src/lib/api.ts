@@ -966,7 +966,7 @@ export interface SearchResult {
     commitId?: string | null
   }>
   pulls?: SearchPage<{
-    number: number
+    id: number
     title: string
     status: string
     sourceBranch: string

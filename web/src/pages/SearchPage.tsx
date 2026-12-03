@@ -218,10 +218,10 @@ function Section({ kind, data, c }: { kind: Kind; data: NonNullable<SearchResult
       return (
         <ul className="divide-y divide-line">
           {d.items.map((item) => (
-            <li key={item.number} className="p-3 text-sm">
+            <li key={item.id} className="p-3 text-sm">
               <div className="flex flex-wrap items-center gap-2">
-                <Link to={pullsUrl(c.repo, item.number)} className="wrap-anywhere font-medium">
-                  #{item.number} {hl(item.title)}
+                <Link to={pullsUrl(c.repo, item.id)} className="wrap-anywhere font-medium">
+                  #{item.id} {hl(item.title)}
                 </Link>
                 <Badge tone={item.status === 'merged' ? 'good' : item.status === 'open' ? 'accent' : 'neutral'}>{item.status}</Badge>
               </div>
