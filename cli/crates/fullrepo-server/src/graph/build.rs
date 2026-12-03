@@ -2,7 +2,7 @@
 //! `Linker`, so the algorithm is testable without a database or analyzers.
 
 use super::{
-    lang::namespace_dep,
+    lang::{config_projection, namespace_dep},
     model::{BlobFacts, Definition, FileLinks, Lang, SymbolFact, View, GRAPH_VERSION},
     store::{BuildStats, FileEntry, StoredGraph},
 };
@@ -256,10 +256,16 @@ pub(crate) async fn build<S: Source, L: Linker>(
         .keys()
         .filter(|path| is_attributes(path))
         .collect();
+    // The base commit's version of each changed config file, to tell whether the edit matters.
+    let base_files = input.base.as_ref().map(|base| present(base.files));
+    let previous_configs = base_files.iter().flatten().filter(|(path, hash)| {
+        is_config(path) && present_files.get(*path).is_some_and(|now| now != *hash)
+    });
     let config_hashes: Vec<String> = config_paths
         .iter()
         .chain(attribute_paths.iter().copied())
         .map(|path| present_files[path.as_str()].to_owned())
+        .chain(previous_configs.map(|(_, hash)| (*hash).to_owned()))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -340,9 +346,21 @@ pub(crate) async fn build<S: Source, L: Linker>(
     if let Some(base) = base {
         let mut changed_names: HashSet<String> = HashSet::new();
         let mut invisible: BTreeSet<&str> = BTreeSet::new();
+        // A config edit that leaves what the linkers read unchanged relinks nothing.
+        let link_relevant = |path: &str| {
+            let text = |files: Option<&BTreeMap<String, &str>>| {
+                by_hash.get(*files?.get(path)?)?.as_deref()
+            };
+            let (Some(old), Some(new)) = (text(base_files.as_ref()), text(Some(&present_files)))
+            else {
+                return true;
+            };
+            config_projection(path, old).is_none_or(|old| Some(old) != config_projection(path, new))
+        };
         let mut changed_or_fresh: BTreeSet<&str> = changed
             .iter()
             .map(String::as_str)
+            .filter(|path| !is_config(path) || link_relevant(path))
             .chain(fresh.iter().copied())
             .collect();
         for path in &changed_or_fresh.clone() {
@@ -659,6 +677,7 @@ mod tests {
             end_line: line + 2,
             exported: true,
             container: None,
+            default_export: false,
         }
     }
 
@@ -782,6 +801,132 @@ mod tests {
 
     type Step<'a> = (&'a str, Box<dyn Fn(&mut World)>);
 
+    async fn replay_step(
+        source: &Memory,
+        commit: &str,
+        files: &Files,
+        base: Option<&(StoredGraph, Files)>,
+    ) -> (StoredGraph, BuildStats) {
+        build(
+            source,
+            &Analyzers,
+            Input {
+                commit,
+                files,
+                base: base.map(|(graph, files)| Base { graph, files }),
+                control: &Control::default(),
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    /// Replays the last `REPLAY_COMMITS` (default 20) first-parent commits of the git repository in
+    /// `REPLAY_REPO` with the real analyzers: every commit is built from its parent's graph and from
+    /// scratch, the two must be equal, and the files linked per commit are printed.
+    /// `REPLAY_REPO=<repo> cargo test -p fullrepo-server --lib replay_git_history -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "reads a git repository named by REPLAY_REPO"]
+    async fn replay_git_history() {
+        let repo = std::env::var("REPLAY_REPO").expect("REPLAY_REPO");
+        let count: usize = std::env::var("REPLAY_COMMITS")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(20);
+        let git = |args: &[&str]| -> Vec<u8> {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            out.stdout
+        };
+        let list = git(&[
+            "rev-list",
+            "--first-parent",
+            "-n",
+            &(count + 1).to_string(),
+            "HEAD",
+        ]);
+        let list = String::from_utf8(list).unwrap();
+        let mut source = Memory::default();
+        let mut previous: Option<(StoredGraph, Files)> = None;
+        let (mut changed_sum, mut linked_sum, mut full_sum) = (0, 0, 0);
+        println!("commit   analyzed  changed  linked  full");
+        for commit in list.lines().rev() {
+            let mut files = Files::new();
+            for entry in git(&["ls-tree", "-r", "-l", "-z", commit]).split(|b| *b == 0) {
+                let entry = String::from_utf8_lossy(entry);
+                let Some((meta, path)) = entry.split_once('\t') else {
+                    continue;
+                };
+                let meta: Vec<_> = meta.split_whitespace().collect();
+                if meta[1] != "blob" {
+                    continue;
+                }
+                let hash = meta[2].to_owned();
+                files.insert(path.to_owned(), Some(hash.clone()));
+                let lang = Lang::from_path(path);
+                let config = is_config(path) || is_attributes(path);
+                if !(config || lang.is_some())
+                    || source.facts.contains_key(&hash)
+                    || source.configs.contains_key(&hash)
+                {
+                    continue;
+                }
+                let blob = git(&["cat-file", "blob", &hash]);
+                let text = std::str::from_utf8(&blob)
+                    .ok()
+                    .filter(|_| blob.len() <= 1 << 20 && !blob.contains(&0));
+                if let (true, Some(text)) = (config, text) {
+                    source.configs.insert(hash.clone(), text.into());
+                }
+                if let Some(lang) = lang {
+                    let state = text.map_or(FactState::Skipped, |text| {
+                        FactState::Ready(Arc::new(super::super::lang::extract(lang, text)))
+                    });
+                    source.facts.insert(hash, state);
+                }
+            }
+            let (full_graph, full_stats) = replay_step(&source, commit, &files, None).await;
+            if let Some(before) = &previous {
+                let (graph, stats) = replay_step(&source, commit, &files, Some(before)).await;
+                assert_eq!(
+                    serde_json::to_value(&graph.files).unwrap(),
+                    serde_json::to_value(&full_graph.files).unwrap(),
+                    "{commit}"
+                );
+                let analyzed = |files: &Files, path: &str| {
+                    Lang::from_path(path).is_some() && files.get(path).is_some_and(Option::is_some)
+                };
+                let changed = files
+                    .keys()
+                    .chain(before.1.keys())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .filter(|path| {
+                        (analyzed(&files, path) || analyzed(&before.1, path))
+                            && files.get(*path) != before.1.get(*path)
+                    })
+                    .count();
+                println!(
+                    "{}  {:>8}  {changed:>7}  {:>6}  {:>4}",
+                    &commit[..7],
+                    full_stats.analyzed,
+                    stats.relinked,
+                    full_stats.relinked
+                );
+                changed_sum += changed;
+                linked_sum += stats.relinked;
+                full_sum += full_stats.relinked;
+            }
+            previous = Some((full_graph, files));
+        }
+        println!("total    changed {changed_sum}  linked {linked_sum}  full {full_sum}");
+    }
+
     async fn analyzed(
         world: &World,
         base: Option<&(StoredGraph, Files)>,
@@ -798,6 +943,45 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn config_edits_outside_what_linkers_read_relink_nothing() {
+        let mut world = World::default();
+        for (path, text) in [
+            (
+                "src/A.php",
+                "<?php namespace App; use App\\B; class A { function run() { return new B(); } }",
+            ),
+            ("src/B.php", "<?php namespace App; class B {}"),
+        ] {
+            let lang = Lang::from_path(path).unwrap();
+            world.put(path, 1, super::super::lang::extract(lang, text));
+        }
+        let composer = |version: &str, dir: &str| {
+            format!(
+                r#"{{"require": {{"x/y": "{version}"}}, "autoload": {{"psr-4": {{"App\\": "{dir}"}}}}}}"#
+            )
+        };
+        world.config("composer.json", &composer("1.0", "src/"), 1);
+        let (graph, _) = analyzed(&world, None).await;
+        assert!(graph.files["src/A.php"]
+            .links
+            .deps_paths
+            .contains(&"composer.json".to_owned()));
+        let mut before = (graph, world.files.clone());
+        // A dependency version bump, then an autoload change.
+        for (step, dir, relinked) in [(2, "src/", 0), (3, "lib/", 1)] {
+            world.config("composer.json", &composer("2.0", dir), step);
+            let (graph, stats) = analyzed(&world, Some(&before)).await;
+            let (full_graph, _) = analyzed(&world, None).await;
+            assert_eq!(stats.relinked, relinked, "{dir}");
+            assert_eq!(
+                serde_json::to_value(&graph.files).unwrap(),
+                serde_json::to_value(&full_graph.files).unwrap()
+            );
+            before = (graph, world.files.clone());
+        }
     }
 
     #[tokio::test]

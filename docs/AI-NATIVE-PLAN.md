@@ -231,7 +231,8 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
 - [x] precision (lokal adlar, növ uyğunluğu, eyni fayl, dilin adları, qualified yollar, deklarasiyalar), dinamik işarələr
   (PHP closure, sabit `getattr`), recall (re-export-lar, base class/`impl` metodları, JSX, parametr tipləri, `Type::new`,
   PHP trait), dəqiq relink (dəyişən tərif adları, namespace işarələri), `.gitattributes` `linguist-generated` qaydası;
-  məqsədyönlü ölçmə `benchmarks/graph/results/2026-12-04-q/`
+  məqsədyönlü ölçmə `benchmarks/graph/results/2026-12-04-q/`; Java analizatoru, TS default export və parametr
+  property-ləri, nested tiplər, config dəyişikliyində dəqiq relink; Next.js/Angular/Java yoxlaması və real commit replay
 
 ### Sonra / bəlkə heç vaxt
 - [ ] Full Project Snapshots (DB schema, seed, storage, env)
@@ -379,7 +380,11 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
 - 2026-12-04: **P hazırdır**, `main`-ə merge olunub (876df59), deploy olunmayıb; `list_commits` `branch` verilməsə repozitoriyanın default branch-ı. Müqavilə: `docs/AI-NATIVE-P-CONTRACT.md`. 39 alətin
   təsvir/sxem auditi, `instructions` məqsəd üzrə alət xəritəsi, "ilk çağır" əmrləri çıxarıldı, yeni alət yoxdur.
   `tools/list` 49.4 → 51.1 KB. Testlər: server 342/342, contract 234/234, clippy və fmt təmiz.
-- 2026-12-04: **Q hazırdır** (branch `feat/q-quality`, `main`-ə merge olunmayıb, deploy olunmayıb). Müqavilə:
+- 2026-12-04: **Q tamamlandı**, `main`-ə merge olunub, deploy olunmayıb. Əlavə: Java analizatoru (gson importları
+  1147/1147), TS default export (Next.js commerce call 58 → 91), constructor parametr property-ləri (Angular type 40 → 59),
+  nested tiplər, config edit-i yalnız linker-in oxuduğu hissə dəyişəndə relink; real commit replay Slim 20 commit:
+  linklənən fayl 2000 → 66, incremental = full. Testlər: workspace 540/540, contract 234/234, clippy və fmt təmiz.
+  İlk hesabat:
   `docs/AI-NATIVE-Q-CONTRACT.md`. M5 judged "wrong" sətirlərin hamısı aradan qalxdı (flask/ripgrep/fullrepo-cli);
   resolved: flask 195 → 550, ripgrep 608 → 1854, fullrepo-cli 1967 → 4588; 140 yeni resolved nümunəsində səhv yoxdur.
   Namespace üzrə toplu relink çıxarıldı; `.gitattributes` `linguist-generated` qrafdan və code/symbol axtarışından çıxarır.

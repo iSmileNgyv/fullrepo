@@ -49,3 +49,40 @@ the same PHP namespace that never look at the changed names are no longer relink
 class moving namespace, a C# namespace appearing/disappearing or a renamed Python re-export; every step equals a full
 build. Before Q every changed file with a namespace relinked all files of that language with a namespace (M5 PHP
 replay: ~2082 of 2295 per commit). The replay itself belongs to the full benchmark.
+
+## Java, Next.js, Angular (added after the first Q report)
+
+Public sources in `FullRepo-bench/src`: gson `ed271aa1fd99` (Java, 271 files), vercel/commerce `f7521d57d29f`
+(Next.js app router), gothinkster/angular-realworld-example-app `a7a19c511b0b` (Angular standalone components). No
+`node_modules` were installed, so imports are checked against simplified independent oracles (`java_oracle.py`: package
+declaration + file name; `ts_oracle.py`: relative/baseUrl path with extension and index probing). Output: `frameworks.txt`.
+
+| Project | Imports matching the oracle | Edges before → after (non-import) | Ambiguous |
+|---|---|---|---|
+| gson (Java, new analyzer) | 1 147 / 1 147 resolved, 0 extra | — → type 3 991, call 341, extends 67, implements 76 | 0 |
+| commerce (Next.js) | 210 / 210 | call 58 → 91, type 38 → 38 | 0 |
+| angular-realworld | 282 / 282 (all 11 lazy `loadComponent`/`loadChildren` imports exact) | type 40 → 59 | 0 |
+
+Gaps found and fixed: TS default exports (`import Footer from`) bound no symbol (33 JSX uses in commerce);
+TS constructor parameter properties (`constructor(private readonly s: UserService)`) were no type references (Angular
+DI); nested Java/C# types counted as namespace members (22 ambiguous in gson) and nested type imports did not resolve
+(`import a.TestTypes.BagOfPrimitives`); generic bounds (`<? extends T>`) were `extends` edges. Samples checked by hand: gson
+45 edges + 8 dynamic markers, commerce 14, angular 14 new edges — 0 wrong. Remaining limit: member calls through
+fields (`this.userService.login()`, Java `repo.find()`) need receiver types and stay unlinked (backlog "value refs").
+
+## Incremental relink on real commits
+
+`graph::build::tests::replay_git_history` (ignored; `REPLAY_REPO=<git repo>`) builds each of the last 20 first-parent
+commits from its parent's graph and from scratch with the real analyzers and requires equal graphs. Same test on `main`
+876df59 (before Q) for comparison.
+
+| Repository (20 commits) | changed analyzed files | files linked, before Q | after Q | full builds |
+|---|---|---|---|---|
+| slimphp/Slim `74fd3afe697f` (PHP) | 25 | 2 000 | 66 | 2 500 |
+| gson `ed271aa1fd99` (Java, Q only) | 68 | — | 614 | 5 371 |
+
+All incremental graphs equal the full builds. Before Q every PHP edit relinked all 125 namespaced files; four
+`composer.json` dependency bumps relinked everything too. Q also compares only what the linkers read from config files
+(`config_projection`: composer `autoload` PSR-4, `package.json` name/entry fields, tsconfig `extends`/`baseUrl`/`paths`,
+Cargo package name/lib/bin paths, pyproject presence), so those four commits relink 0 files.
+Output: `replay-slim-before.txt`, `replay-slim-after.txt`, `replay-gson-after.txt`.

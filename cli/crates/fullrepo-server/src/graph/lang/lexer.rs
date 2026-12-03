@@ -115,7 +115,7 @@ fn literal(s: &str, lang: Lang) -> Option<(usize, bool, usize, usize)> {
     let run = b[prefix..].iter().take_while(|&&c| c == quote).count();
     let width = match lang {
         Lang::Csharp if quote == b'"' && run >= 3 => run,
-        Lang::Python if run >= 3 => 3,
+        Lang::Python | Lang::Java if run >= 3 => 3,
         _ => 1,
     };
     if width > 1 && lang == Lang::Csharp || lang == Lang::Rust && mode == b'r' {

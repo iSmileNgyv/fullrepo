@@ -1,0 +1,684 @@
+{
+  "src/main/java/com/acme/app/App.java": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "App",
+          "kind": "class",
+          "line": 11,
+          "end_line": 36,
+          "exported": true
+        },
+        {
+          "name": "App",
+          "kind": "method",
+          "line": 14,
+          "end_line": 16,
+          "exported": true,
+          "container": 0
+        },
+        {
+          "name": "run",
+          "kind": "method",
+          "line": 19,
+          "end_line": 33,
+          "exported": true,
+          "container": 0
+        },
+        {
+          "name": "local",
+          "kind": "method",
+          "line": 35,
+          "end_line": 35,
+          "exported": false,
+          "container": 0
+        }
+      ],
+      "imports": [
+        {
+          "spec": "com.acme.store",
+          "kind": "namespace",
+          "names": [
+            {
+              "name": "Repo"
+            }
+          ],
+          "line": 3
+        },
+        {
+          "spec": "com.acme.store",
+          "kind": "namespace",
+          "glob": true,
+          "line": 4
+        },
+        {
+          "spec": "com.acme.util.Checks",
+          "kind": "namespace",
+          "names": [
+            {
+              "name": "check"
+            }
+          ],
+          "line": 5
+        },
+        {
+          "spec": "com.acme.util.Names",
+          "kind": "namespace",
+          "glob": true,
+          "line": 6
+        },
+        {
+          "spec": "java.util",
+          "kind": "namespace",
+          "names": [
+            {
+              "name": "List"
+            }
+          ],
+          "line": 7
+        },
+        {
+          "spec": "java.util.function",
+          "kind": "namespace",
+          "names": [
+            {
+              "name": "Supplier"
+            }
+          ],
+          "line": 8
+        }
+      ],
+      "refs": [
+        {
+          "name": "Service",
+          "kind": "type",
+          "line": 10
+        },
+        {
+          "name": "Base",
+          "kind": "extends",
+          "line": 11,
+          "in_symbol": 0
+        },
+        {
+          "name": "Runnable",
+          "kind": "implements",
+          "line": 11,
+          "in_symbol": 0
+        },
+        {
+          "name": "Repo",
+          "kind": "type",
+          "line": 12,
+          "in_symbol": 0
+        },
+        {
+          "name": "Repo",
+          "kind": "type",
+          "line": 14,
+          "in_symbol": 1
+        },
+        {
+          "name": "Override",
+          "kind": "type",
+          "line": 18,
+          "in_symbol": 0
+        },
+        {
+          "name": "StoreError",
+          "kind": "type",
+          "line": 19,
+          "in_symbol": 2
+        },
+        {
+          "name": "check",
+          "kind": "call",
+          "line": 20,
+          "in_symbol": 2
+        },
+        {
+          "name": "upper",
+          "kind": "call",
+          "line": 21,
+          "in_symbol": 2
+        },
+        {
+          "name": "helper",
+          "kind": "call",
+          "line": 22,
+          "in_symbol": 2
+        },
+        {
+          "name": "local",
+          "kind": "call",
+          "line": 23,
+          "in_symbol": 2
+        },
+        {
+          "name": "parent",
+          "qualifier": "self",
+          "kind": "call",
+          "line": 24,
+          "in_symbol": 2
+        },
+        {
+          "name": "find",
+          "qualifier": "repo",
+          "kind": "call",
+          "line": 25,
+          "in_symbol": 2
+        },
+        {
+          "name": "Store",
+          "kind": "type",
+          "line": 26,
+          "in_symbol": 2
+        },
+        {
+          "name": "open",
+          "qualifier": "Store",
+          "kind": "call",
+          "line": 27,
+          "in_symbol": 2
+        },
+        {
+          "name": "Item",
+          "kind": "type",
+          "line": 28,
+          "in_symbol": 2
+        },
+        {
+          "name": "List",
+          "kind": "type",
+          "line": 28,
+          "in_symbol": 2
+        },
+        {
+          "name": "of",
+          "qualifier": "List",
+          "kind": "call",
+          "line": 28,
+          "in_symbol": 2
+        },
+        {
+          "name": "String",
+          "kind": "type",
+          "line": 30,
+          "in_symbol": 2
+        }
+      ],
+      "namespace": "com.acme.app"
+    },
+    "link": {
+      "imports": [
+        {
+          "status": "exact",
+          "paths": [
+            "src/main/java/com/acme/store/Repo.java"
+          ]
+        },
+        {
+          "status": "namespace",
+          "namespace": "com.acme.store"
+        },
+        {
+          "status": "exact",
+          "paths": [
+            "src/main/java/com/acme/util/Checks.java"
+          ]
+        },
+        {
+          "status": "exact",
+          "paths": [
+            "src/main/java/com/acme/util/Names.java"
+          ]
+        },
+        {
+          "status": "external"
+        },
+        {
+          "status": "external"
+        }
+      ],
+      "edges": [
+        {
+          "line": 3,
+          "kind": "import",
+          "to_path": "src/main/java/com/acme/store/Repo.java",
+          "confidence": "exact"
+        },
+        {
+          "line": 5,
+          "kind": "import",
+          "to_path": "src/main/java/com/acme/util/Checks.java",
+          "confidence": "exact"
+        },
+        {
+          "line": 6,
+          "kind": "import",
+          "to_path": "src/main/java/com/acme/util/Names.java",
+          "confidence": "exact"
+        },
+        {
+          "line": 10,
+          "kind": "type",
+          "to_path": "src/main/java/com/acme/app/Service.java",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 0,
+          "line": 11,
+          "kind": "extends",
+          "to_path": "src/main/java/com/acme/app/Base.java",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 0,
+          "line": 12,
+          "kind": "type",
+          "to_path": "src/main/java/com/acme/store/Repo.java",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 1,
+          "line": 14,
+          "kind": "type",
+          "to_path": "src/main/java/com/acme/store/Repo.java",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 2,
+          "line": 19,
+          "kind": "type",
+          "to_path": "src/main/java/com/acme/store/StoreError.java",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 2,
+          "line": 20,
+          "kind": "call",
+          "to_path": "src/main/java/com/acme/util/Checks.java",
+          "to_symbol": 1,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 2,
+          "line": 21,
+          "kind": "call",
+          "to_path": "src/main/java/com/acme/util/Names.java",
+          "to_symbol": 1,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 2,
+          "line": 22,
+          "kind": "call",
+          "to_path": "src/main/java/com/acme/app/Base.java",
+          "to_symbol": 2,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 2,
+          "line": 24,
+          "kind": "call",
+          "to_path": "src/main/java/com/acme/app/Base.java",
+          "to_symbol": 1,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 2,
+          "line": 26,
+          "kind": "type",
+          "to_path": "src/main/java/com/acme/store/Store.java",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 2,
+          "line": 27,
+          "kind": "call",
+          "to_path": "src/main/java/com/acme/store/Store.java",
+          "to_symbol": 1,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 2,
+          "line": 28,
+          "kind": "type",
+          "to_path": "src/main/java/com/acme/store/Item.java",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        }
+      ],
+      "deps_paths": [
+        "src/main/java/com/acme/app/Base.java",
+        "src/main/java/com/acme/app/Service.java",
+        "src/main/java/com/acme/store/Item.java",
+        "src/main/java/com/acme/store/Repo.java",
+        "src/main/java/com/acme/store/Store.java",
+        "src/main/java/com/acme/store/StoreError.java",
+        "src/main/java/com/acme/util/Checks.java",
+        "src/main/java/com/acme/util/Names.java"
+      ],
+      "deps_names": [
+        "Base",
+        "Checks",
+        "Item",
+        "List",
+        "Names",
+        "Override",
+        "Repo",
+        "Runnable",
+        "Service",
+        "Store",
+        "StoreError",
+        "String",
+        "Supplier",
+        "check",
+        "function",
+        "helper",
+        "namespace com.acme.store",
+        "namespace com.acme.util.Names",
+        "util"
+      ]
+    }
+  },
+  "src/main/java/com/acme/app/Base.java": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "Base",
+          "kind": "class",
+          "line": 3,
+          "end_line": 6,
+          "exported": true
+        },
+        {
+          "name": "parent",
+          "kind": "method",
+          "line": 4,
+          "end_line": 4,
+          "exported": true,
+          "container": 0
+        },
+        {
+          "name": "helper",
+          "kind": "method",
+          "line": 5,
+          "end_line": 5,
+          "exported": true,
+          "container": 0
+        }
+      ],
+      "namespace": "com.acme.app"
+    },
+    "link": {}
+  },
+  "src/main/java/com/acme/app/Service.java": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "Service",
+          "kind": "interface",
+          "line": 3,
+          "end_line": 3,
+          "exported": true
+        }
+      ],
+      "namespace": "com.acme.app"
+    },
+    "link": {}
+  },
+  "src/main/java/com/acme/other/List.java": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "List",
+          "kind": "class",
+          "line": 3,
+          "end_line": 7,
+          "exported": true
+        },
+        {
+          "name": "of",
+          "kind": "method",
+          "line": 4,
+          "end_line": 6,
+          "exported": true,
+          "container": 0
+        }
+      ],
+      "refs": [
+        {
+          "name": "List",
+          "kind": "type",
+          "line": 4,
+          "in_symbol": 0
+        },
+        {
+          "name": "List",
+          "kind": "type",
+          "line": 5,
+          "in_symbol": 1
+        }
+      ],
+      "namespace": "com.acme.other"
+    },
+    "link": {}
+  },
+  "src/main/java/com/acme/store/Item.java": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "Item",
+          "kind": "class",
+          "line": 3,
+          "end_line": 3,
+          "exported": true
+        }
+      ],
+      "namespace": "com.acme.store"
+    },
+    "link": {}
+  },
+  "src/main/java/com/acme/store/Repo.java": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "Repo",
+          "kind": "interface",
+          "line": 3,
+          "end_line": 5,
+          "exported": true
+        },
+        {
+          "name": "find",
+          "kind": "method",
+          "line": 4,
+          "end_line": 4,
+          "exported": true,
+          "container": 0
+        }
+      ],
+      "refs": [
+        {
+          "name": "Item",
+          "kind": "type",
+          "line": 4,
+          "in_symbol": 0
+        }
+      ],
+      "namespace": "com.acme.store"
+    },
+    "link": {
+      "edges": [
+        {
+          "from_symbol": 0,
+          "line": 4,
+          "kind": "type",
+          "to_path": "src/main/java/com/acme/store/Item.java",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        }
+      ],
+      "deps_paths": [
+        "src/main/java/com/acme/store/Item.java"
+      ],
+      "deps_names": [
+        "Item"
+      ]
+    }
+  },
+  "src/main/java/com/acme/store/Store.java": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "Store",
+          "kind": "class",
+          "line": 3,
+          "end_line": 7,
+          "exported": true
+        },
+        {
+          "name": "open",
+          "kind": "method",
+          "line": 4,
+          "end_line": 6,
+          "exported": true,
+          "container": 0
+        }
+      ],
+      "refs": [
+        {
+          "name": "Store",
+          "kind": "type",
+          "line": 4,
+          "in_symbol": 0
+        },
+        {
+          "name": "Store",
+          "kind": "type",
+          "line": 5,
+          "in_symbol": 1
+        }
+      ],
+      "namespace": "com.acme.store"
+    },
+    "link": {}
+  },
+  "src/main/java/com/acme/store/StoreError.java": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "StoreError",
+          "kind": "class",
+          "line": 3,
+          "end_line": 3,
+          "exported": true
+        }
+      ],
+      "refs": [
+        {
+          "name": "Exception",
+          "kind": "extends",
+          "line": 3,
+          "in_symbol": 0
+        }
+      ],
+      "namespace": "com.acme.store"
+    },
+    "link": {
+      "deps_names": [
+        "Exception"
+      ]
+    }
+  },
+  "src/main/java/com/acme/util/Checks.java": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "Checks",
+          "kind": "class",
+          "line": 3,
+          "end_line": 5,
+          "exported": true
+        },
+        {
+          "name": "check",
+          "kind": "method",
+          "line": 4,
+          "end_line": 4,
+          "exported": true,
+          "container": 0
+        }
+      ],
+      "refs": [
+        {
+          "name": "Object",
+          "kind": "type",
+          "line": 4,
+          "in_symbol": 1
+        }
+      ],
+      "namespace": "com.acme.util"
+    },
+    "link": {
+      "deps_names": [
+        "Object"
+      ]
+    }
+  },
+  "src/main/java/com/acme/util/Names.java": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "Names",
+          "kind": "class",
+          "line": 3,
+          "end_line": 7,
+          "exported": true
+        },
+        {
+          "name": "upper",
+          "kind": "method",
+          "line": 4,
+          "end_line": 6,
+          "exported": true,
+          "container": 0
+        }
+      ],
+      "refs": [
+        {
+          "name": "String",
+          "kind": "type",
+          "line": 4,
+          "in_symbol": 0
+        },
+        {
+          "name": "String",
+          "kind": "type",
+          "line": 4,
+          "in_symbol": 1
+        },
+        {
+          "name": "toUpperCase",
+          "qualifier": "text",
+          "kind": "call",
+          "line": 5,
+          "in_symbol": 1
+        }
+      ],
+      "namespace": "com.acme.util"
+    },
+    "link": {
+      "deps_names": [
+        "String"
+      ]
+    }
+  }
+}

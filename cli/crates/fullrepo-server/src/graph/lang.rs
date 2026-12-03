@@ -1,5 +1,6 @@
 //! Language analyzers (M1/M2 contract). Pure functions: no I/O, no database.
 mod csharp;
+mod java;
 mod js;
 mod lexer;
 mod php;
@@ -239,6 +240,7 @@ impl Extraction<'_> {
             end_line: self.code.0[end].end_line,
             exported: decl.exported,
             container,
+            default_export: false,
         });
         self.scopes.push(Scope {
             index,
@@ -247,7 +249,7 @@ impl Extraction<'_> {
             body: decl.body.unwrap_or(end),
             methods: matches!(
                 decl.kind,
-                "class" | "struct" | "interface" | "trait" | "impl"
+                "class" | "struct" | "interface" | "trait" | "impl" | "enum"
             ),
         });
     }
@@ -289,6 +291,7 @@ pub fn extract(lang: Lang, content: &str) -> BlobFacts {
             Lang::Rust => rust::imports(&mut e, i),
             Lang::Python => python::imports(&mut e, i),
             Lang::Csharp => csharp::imports(&mut e, i),
+            Lang::Java => java::imports(&mut e, i),
         };
         if let Some(next) = next {
             i = next.max(i + 1);
@@ -300,6 +303,7 @@ pub fn extract(lang: Lang, content: &str) -> BlobFacts {
             Lang::Rust => rust::declaration(&e.code, i, member.is_some()),
             Lang::Python => python::declaration(&e.code, &suites, i, member.is_some()),
             Lang::Csharp => csharp::declaration(&e.code, i, member.is_some()),
+            Lang::Java => java::declaration(&e.code, i, member.is_some()),
         };
         if let Some(decl) = decl {
             let container = if decl.kind == "method" {
@@ -316,6 +320,9 @@ pub fn extract(lang: Lang, content: &str) -> BlobFacts {
         references(&mut e, lang, i, &dynamic_vars);
         i += 1;
     }
+    if lang == Lang::Js {
+        js::mark_default_export(&mut e);
+    }
     e.facts
 }
 
@@ -323,6 +330,10 @@ pub fn extract(lang: Lang, content: &str) -> BlobFacts {
 /// destructured ones), `let`/`const`/`var` bindings, loop variables, lambda and closure parameters,
 /// Python assignments and PHP variables holding a closure. A call to such a name is local.
 fn bind_locals(e: &mut Extraction<'_>, lang: Lang, i: usize) {
+    // Java cannot call a variable, and a method may share a variable's name.
+    if lang == Lang::Java {
+        return;
+    }
     let c = &e.code;
     let scope = e.scopes.last().copied();
     let mut bound = Vec::new();
@@ -353,6 +364,7 @@ fn bind_locals(e: &mut Extraction<'_>, lang: Lang, i: usize) {
             }
             Lang::Js => matches!(previous, "const" | "let" | "var"),
             Lang::Csharp => previous == "var",
+            Lang::Java => false,
             // A statement starts the line outside brackets (`f(\n  name=value)` is a keyword argument).
             Lang::Python => {
                 previous == "as"
@@ -536,6 +548,8 @@ fn references(
         && match lang {
             Lang::Rust => next == "::",
             Lang::Csharp => next == "." && !matches!(previous, "." | "?."),
+            // `Type.member`, `Type::method` (method reference)
+            Lang::Java => next == "::" || next == "." && previous != ".",
             _ => false,
         };
     if !owner
@@ -581,7 +595,9 @@ fn references(
         type_start -= 1;
     }
     let context = c.prev(qualified_start);
-    let call = !owner && (next == "(" || optional_call);
+    // Java `Type::method` and `this::method` refer to a method without calling it here.
+    let method_reference = lang == Lang::Java && previous == "::";
+    let call = !owner && (next == "(" || optional_call || method_reference);
     if q.is_none() && is_local(e, name) {
         return;
     }
@@ -600,6 +616,8 @@ fn references(
                 && match lang {
                     Lang::Js => after == "{",
                     Lang::Csharp => matches!(after, "{" | "=>"),
+                    // Enum constants with a body (`A(1) {`).
+                    Lang::Java => after == "{",
                     Lang::Rust => matches!(after, "=>" | "="),
                     _ => false,
                 }
@@ -663,6 +681,7 @@ fn references(
         {
             Some("reflection")
         }
+        Lang::Java if call && java::reflection(name, q.as_deref()) => Some("reflection"),
         Lang::Csharp
             if call && {
                 let receiver = q.as_deref().unwrap_or(name);
@@ -787,6 +806,25 @@ fn references(
                     "string" | "int" | "void" | "bool" | "object" | "dynamic" | "var"
                 )
             }
+            Lang::Java => matches!(
+                name,
+                "int"
+                    | "long"
+                    | "short"
+                    | "byte"
+                    | "char"
+                    | "float"
+                    | "double"
+                    | "boolean"
+                    | "void"
+                    | "var"
+                    | "this"
+                    | "try"
+                    | "synchronized"
+                    | "instanceof"
+                    | "assert"
+                    | "interface"
+            ),
         }
     {
         return;
@@ -798,7 +836,7 @@ fn references(
             e.in_symbol
                 .and_then(|index| e.facts.symbols.get(index as usize)),
         ),
-        Lang::Php | Lang::Js => {
+        Lang::Php | Lang::Js | Lang::Java => {
             let mut start = qualified_start;
             while c.prev(start) == "," {
                 let Some(prev) = start.checked_sub(2) else {
@@ -818,8 +856,13 @@ fn references(
                     start -= 1;
                 }
             }
+            // A bound of a type parameter or wildcard (`<T extends A>`, `<? extends A>`) is a type.
+            let bound = start.checked_sub(2).is_some_and(|before| {
+                c.at(before) == "?"
+                    || c.name(before).is_some() && matches!(c.prev(before), "<" | ",")
+            });
             match c.prev(start) {
-                "extends" => Some(RefKind::Extends),
+                "extends" if !bound => Some(RefKind::Extends),
                 "implements" => Some(RefKind::Implements),
                 _ => None,
             }
@@ -837,7 +880,8 @@ fn references(
             ":" => type_annotation(e, lang, type_start),
             "->" => matches!(lang, Lang::Rust | Lang::Python),
             "<" => {
-                matches!(lang, Lang::Js | Lang::Rust | Lang::Csharp) && matches!(next, ">" | ",")
+                matches!(lang, Lang::Js | Lang::Rust | Lang::Csharp | Lang::Java)
+                    && matches!(next, ">" | ",")
             }
             _ => false,
         };
@@ -860,10 +904,10 @@ fn references(
                 }
                 c.at(j).starts_with('$')
             }
-            // `Reason reason,`, `Foo? x =`, `Foo[] items)`, `Foo Run(`, `Foo Bar {`
-            Lang::Csharp => {
+            // `Reason reason,`, `Foo? x =`, `Foo[] items)`, `Foo Run(`, `Foo Bar {`, Java `Foo... xs)`
+            Lang::Csharp | Lang::Java => {
                 let mut j = i + 1;
-                if c.at(j) == "?" {
+                if c.at(j) == "?" || c.at(j) == "..." {
                     j += 1;
                 } else if c.at(j) == "[" && c.at(j + 1) == "]" {
                     j += 2;
@@ -873,6 +917,8 @@ fn references(
             }
             _ => false,
         };
+    // `@Inject`, `@Table(name = "x")`, `throws NotFound`
+    let java_type = lang == Lang::Java && matches!(context, "@" | "throws");
     let kind = if let Some(kind) = relation {
         kind
     } else if jsx {
@@ -881,6 +927,7 @@ fn references(
         || annotation
         || owner
         || parameter_type
+        || java_type
         || lang == Lang::Php && next == "::"
     {
         RefKind::Type
@@ -918,7 +965,7 @@ fn type_annotation(e: &Extraction<'_>, lang: Lang, start: usize) -> bool {
         .in_symbol
         .and_then(|index| e.facts.symbols.get(index as usize));
     match lang {
-        Lang::Csharp | Lang::Php => false,
+        Lang::Csharp | Lang::Php | Lang::Java => false,
         Lang::Js | Lang::Rust
             if matches!(c.prev(label), "let" | "const" | "var" | "static" | "mut") =>
         {
@@ -932,7 +979,19 @@ fn type_annotation(e: &Extraction<'_>, lang: Lang, start: usize) -> bool {
                     && group.is_some_and(|open| {
                         c.0[open].line == symbol.line || c.prev(open) == symbol.name
                     })
-                    && matches!(c.prev(label), "(" | "," | "mut");
+                    && {
+                        // TS parameter properties: `constructor(private readonly http: Http)`
+                        let mut before = label;
+                        while lang == Lang::Js
+                            && matches!(
+                                c.prev(before),
+                                "public" | "private" | "protected" | "readonly" | "override"
+                            )
+                        {
+                            before -= 1;
+                        }
+                        matches!(c.prev(before), "(" | "," | "mut")
+                    };
             }
             if lang == Lang::Python {
                 return group.is_none() && (label == 0 || c.0[label - 1].line < c.0[label].line);
@@ -983,6 +1042,50 @@ fn project_root(l: &mut Linker<'_>, path: &str) -> String {
         }
     }
     String::new()
+}
+
+/// What the linkers read from a project config file, as a comparable string: an edit outside it (a
+/// dependency version bump, scripts) changes no link. None for an unknown or unparsable file, whose
+/// every edit counts.
+pub fn config_projection(path: &str, text: &str) -> Option<String> {
+    use serde_json::{json, Value};
+    let value = match path.rsplit('/').next().unwrap_or(path) {
+        "composer.json" => {
+            let v: Value = serde_json::from_str(text).ok()?;
+            json!([v["autoload"]["psr-4"], v["autoload-dev"]["psr-4"]])
+        }
+        "package.json" => {
+            let v = js::jsonc(text)?;
+            json!([v["name"], v["source"], v["module"], v["main"]])
+        }
+        "tsconfig.json" | "jsconfig.json" => {
+            let v = js::jsonc(text)?;
+            let options = &v["compilerOptions"];
+            json!([v["extends"], options["baseUrl"], options["paths"]])
+        }
+        "Cargo.toml" => {
+            let v: toml::Value = text.parse().ok()?;
+            let path =
+                |t: Option<&toml::Value>| t.and_then(|t| t.get("path")).map(ToString::to_string);
+            let bins: Vec<_> = v
+                .get("bin")
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|bin| path(Some(bin)))
+                .collect();
+            json!([
+                v.get("package")
+                    .map(|p| p.get("name").map(ToString::to_string)),
+                path(v.get("lib")),
+                bins
+            ])
+        }
+        // Only its presence matters (a Python source root).
+        "pyproject.toml" => Value::Null,
+        _ => return None,
+    };
+    Some(value.to_string())
 }
 
 /// The `deps_names` entry of a namespace lookup that depends only on whether the namespace exists.
@@ -1054,19 +1157,28 @@ impl<'a> Linker<'a> {
         let view = self.view;
         let mut found = Vec::new();
         for path in view.namespace_files(lang, namespace) {
-            let defines = view.facts(path).is_some_and(|(actual, facts)| {
-                actual == lang
-                    && facts
-                        .symbols
-                        .iter()
-                        .any(|s| s.name == name && s.container.is_none())
-            });
-            if defines {
-                found.extend(
-                    self.symbols(path, lang, name, None)
-                        .into_iter()
-                        .map(|symbol| (path.to_owned(), symbol)),
-                );
+            let Some((actual, facts)) = view.facts(path) else {
+                continue;
+            };
+            if actual != lang {
+                continue;
+            }
+            // A nested type is a member of its outer type, not of the namespace.
+            let members: Vec<_> = facts
+                .symbols
+                .iter()
+                .enumerate()
+                .filter(|(i, s)| {
+                    s.name == name
+                        && s.container.is_none()
+                        && !(matches!(lang, Lang::Csharp | Lang::Java)
+                            && outer_type(&facts.symbols, *i).is_some())
+                })
+                .map(|(i, _)| i as u32)
+                .collect();
+            if !members.is_empty() {
+                self.paths.insert(path.to_owned());
+                found.extend(members.into_iter().map(|symbol| (path.to_owned(), symbol)));
             }
         }
         found.sort();
@@ -1075,17 +1187,33 @@ impl<'a> Linker<'a> {
     }
 
     fn symbols(&mut self, path: &str, lang: Lang, name: &str, container: Option<u32>) -> Vec<u32> {
+        // `import X from`, `export { default as X } from` bind the module's default export.
+        let default = lang == Lang::Js && name == "default" && container.is_none();
         self.facts(path, lang)
             .into_iter()
             .flat_map(|f| f.symbols.iter().enumerate())
             .filter(|(_, s)| {
-                s.name == name
+                (s.name == name || default && s.default_export)
                     && s.container == container
-                    && (lang != Lang::Js || container.is_some() || s.exported)
+                    && (lang != Lang::Js || container.is_some() || s.exported || s.default_export)
             })
             .map(|(i, _)| i as u32)
             .collect()
     }
+}
+
+const TYPE_KINDS: &[&str] = &["class", "struct", "interface", "trait", "enum"];
+
+/// The innermost type declared around symbol `index` (symbols are in source order).
+fn outer_type(symbols: &[SymbolFact], index: usize) -> Option<usize> {
+    let inner = &symbols[index];
+    (0..index).rev().find(|&i| {
+        let s = &symbols[i];
+        TYPE_KINDS.contains(&s.kind.as_str())
+            && s.line <= inner.line
+            && inner.end_line <= s.end_line
+            && (s.line, s.end_line) != (inner.line, inner.end_line)
+    })
 }
 
 fn exact(paths: Vec<String>, fallback: ImportLink) -> ImportLink {
@@ -1134,6 +1262,7 @@ pub fn link(path: &str, lang: Lang, facts: &BlobFacts, view: &dyn View) -> FileL
             Lang::Python => python::resolve(&mut l, path, import, &mut targets),
             Lang::Php => php::resolve(&mut l, path, import, &mut targets, &mut result.ambiguous),
             Lang::Csharp => csharp::resolve(&mut l, import, &mut targets, &mut result.ambiguous),
+            Lang::Java => java::resolve(&mut l, import, &mut targets, &mut result.ambiguous),
         };
         if let ImportLink::Exact { paths } = &status {
             for target in paths {
@@ -1182,8 +1311,8 @@ fn link_reference(
             && (lang != Lang::Rust || q == "self" && enclosing.is_some_and(|s| s.kind == "method"))
             || lang == Lang::Rust && q == "Self" && enclosing.is_some_and(|s| s.kind == "method")
     });
-    // C# calls a method of the own class (or a base class) without `this.`.
-    let implicit_self = lang == Lang::Csharp
+    // C# and Java call a method of the own class (or a base class) without `this.`.
+    let implicit_self = matches!(lang, Lang::Csharp | Lang::Java)
         && q.is_none()
         && r.kind == RefKind::Call
         && enclosing.is_some_and(|s| s.container.is_some());
@@ -1222,7 +1351,9 @@ fn link_reference(
             {
                 continue;
             }
-            if lang == Lang::Csharp && q.is_none() {
+            // `using static A.B.C;`, Java `import static a.b.C.m;` / `import static a.b.C.*;`
+            let member = import.glob || import.names.iter().any(|n| n.name == r.name);
+            if (lang == Lang::Csharp || lang == Lang::Java && member) && q.is_none() {
                 for (local, target, remote) in bindings {
                     if local.is_empty() {
                         append_symbols(l, &mut found, lang, target, &r.name, remote.as_deref());
@@ -1296,7 +1427,7 @@ fn link_reference(
                         found.extend(l.namespace(lang, &namespace, &r.name));
                     }
                 }
-                Lang::Csharp if q.contains('.') => {
+                Lang::Csharp | Lang::Java if q.contains('.') => {
                     if r.kind != RefKind::Call {
                         found.extend(l.namespace(lang, q, &r.name));
                     }
@@ -1304,7 +1435,7 @@ fn link_reference(
                         append_namespace_methods(l, &mut found, lang, namespace, owner, &r.name);
                     }
                 }
-                Lang::Php | Lang::Csharp
+                Lang::Php | Lang::Csharp | Lang::Java
                     if !self_receiver && q.chars().next().is_some_and(char::is_uppercase) =>
                 {
                     for ns in namespaces(lang, facts, result) {
@@ -1313,7 +1444,7 @@ fn link_reference(
                 }
                 _ => {}
             }
-        } else if matches!(lang, Lang::Php | Lang::Csharp) {
+        } else if matches!(lang, Lang::Php | Lang::Csharp | Lang::Java) {
             for ns in namespaces(lang, facts, result) {
                 found.extend(l.namespace(lang, ns, &r.name));
             }
@@ -1368,7 +1499,9 @@ fn link_reference(
     if found.is_empty() {
         // An import that names the binding decides where it lives; when its target does not define
         // the name, a guess elsewhere would contradict the import.
-        if explicitly_bound {
+        // Java code names every type it uses through an import, its own package, `java.lang` or a
+        // full name, all of which were looked up above: what is left belongs to another library.
+        if explicitly_bound || lang == Lang::Java {
             return;
         }
         // A name (or receiver) bound by an external/unresolved import is not ours to guess.
@@ -1561,6 +1694,21 @@ fn append_symbols(
                         .into_iter()
                         .map(|i| (target.to_owned(), i)),
                 );
+                // A nested type: `Outer.Inner`, Java `import a.Outer.Inner;`
+                if matches!(lang, Lang::Csharp | Lang::Java) {
+                    found.extend(
+                        facts
+                            .symbols
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, s)| {
+                                s.name == name
+                                    && TYPE_KINDS.contains(&s.kind.as_str())
+                                    && outer_type(&facts.symbols, *i) == Some(index)
+                            })
+                            .map(|(i, _)| (target.to_owned(), i as u32)),
+                    );
+                }
             }
         }
     } else {
@@ -1628,7 +1776,7 @@ fn reexported_in(
         if lang == Lang::Js {
             if let [module] = paths.as_slice() {
                 for n in import.names.iter().filter(|n| bound(n) == name) {
-                    if !matches!(n.name.as_str(), "*" | "default") {
+                    if n.name != "*" {
                         next.push((module.clone(), n.name.clone()));
                     }
                 }
@@ -1839,6 +1987,52 @@ fn provided(lang: Lang, name: &str) -> bool {
             "Activator",
             "Type",
         ],
+        // java.lang
+        Lang::Java => &[
+            "Object",
+            "String",
+            "StringBuilder",
+            "CharSequence",
+            "Integer",
+            "Long",
+            "Short",
+            "Byte",
+            "Character",
+            "Float",
+            "Double",
+            "Boolean",
+            "Number",
+            "Void",
+            "Math",
+            "System",
+            "Thread",
+            "Runnable",
+            "Iterable",
+            "Comparable",
+            "AutoCloseable",
+            "Cloneable",
+            "Class",
+            "Enum",
+            "Record",
+            "Throwable",
+            "Exception",
+            "Error",
+            "RuntimeException",
+            "IllegalArgumentException",
+            "IllegalStateException",
+            "NullPointerException",
+            "UnsupportedOperationException",
+            "IndexOutOfBoundsException",
+            "ClassCastException",
+            "ArithmeticException",
+            "InterruptedException",
+            "CloneNotSupportedException",
+            "Override",
+            "Deprecated",
+            "SuppressWarnings",
+            "FunctionalInterface",
+            "SafeVarargs",
+        ],
         Lang::Php => &[],
     };
     names.contains(&name)
@@ -1997,6 +2191,10 @@ mod tests {
     fn golden_csharp() {
         golden(Lang::Csharp);
     }
+    #[test]
+    fn golden_java() {
+        golden(Lang::Java);
+    }
 
     #[test]
     fn random_bytes_and_every_fixture_prefix() {
@@ -2027,6 +2225,11 @@ mod tests {
                 Lang::Csharp,
                 "App/Program.cs",
                 include_str!("../../tests/fixtures/graph/csharp/App/Program.cs"),
+            ),
+            (
+                Lang::Java,
+                "src/main/java/com/acme/app/App.java",
+                include_str!("../../tests/fixtures/graph/java/src/main/java/com/acme/app/App.java"),
             ),
         ] {
             for end in 0..=source.len() {
@@ -2183,6 +2386,55 @@ export const apply = (arg: T) => { return {value: T}; };",
         assert!(ref_names(Lang::Js, "const x = require('./x');\nx();")
             .iter()
             .any(|(n, _)| n == "x"));
+    }
+
+    #[test]
+    fn default_exports_and_parameter_properties_link_to_their_symbols() {
+        let view = view(&[
+            ("tsconfig.json", "{}"),
+            (
+                "components/footer.tsx",
+                "function Menu() {}\nexport default async function Footer() { return <Menu />; }",
+            ),
+            ("components/grid.tsx", "function Grid() {}\nexport default Grid;"),
+            ("components/tile.tsx", "const Tile = () => null;\nexport { Tile as default };"),
+            ("components/anon.tsx", "function Inner() {}\nexport default function () {}"),
+            (
+                "components/index.ts",
+                "export { default as Tile } from './tile';\nexport { default } from './grid';",
+            ),
+            ("lib/http.ts", "export class Http {}"),
+            (
+                "app/page.tsx",
+                "import Footer from '../components/footer';\nimport Grid from '../components/grid';\n\
+                 import Anon from '../components/anon';\nimport { Tile } from '../components';\n\
+                 import { Http } from '../lib/http';\n\
+                 export default function Page() { return <><Footer /><Grid /><Anon /><Tile /></>; }\n\
+                 class Store { constructor(private readonly http: Http) {} }",
+            ),
+        ]);
+        let edges: Vec<_> = symbol_edges(&view, "app/page.tsx")
+            .into_iter()
+            .map(|(_, _, path, name, _)| format!("{path}#{name}"))
+            .collect();
+        assert_eq!(
+            edges,
+            [
+                "components/footer.tsx#Footer",
+                "components/grid.tsx#Grid",
+                "components/tile.tsx#Tile",
+                "lib/http.ts#Http"
+            ]
+        );
+        let page = &view.files["app/page.tsx"].1;
+        assert_eq!(
+            page.symbols
+                .iter()
+                .filter(|s| s.default_export)
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Page"]
+        );
     }
 
     #[test]

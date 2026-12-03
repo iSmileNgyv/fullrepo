@@ -14,7 +14,7 @@ Principles (non-negotiable):
 - Read permission and `search::visible()` on every request; caches never hold permissions and are keyed by repository id.
 
 Work split (round 1):
-- **Part A — Codex:** `src/graph/lang.rs` + `src/graph/lang/{lexer,php,js,rust,python,csharp}.rs`: `extract` and `link`
+- **Part A — Codex:** `src/graph/lang.rs` + `src/graph/lang/{lexer,php,js,rust,python,csharp}.rs` (Q: `java.rs`): `extract` and `link`
   (signatures already in `lang.rs`), with unit and golden tests. Pure functions, no I/O.
 - **Part B — Sonnet:** migration, facts store, builder (full + incremental), worker, cache, REST, MCP, contract tests,
   `docs/MCP.md`, `contract-tests/API.md`, `deploy/README.md`. Uses only `lang::extract` / `lang::link` and `model.rs`.
@@ -90,6 +90,9 @@ Record every path probed (found or not, including config files) in `deps_paths` 
   several → Unresolved with the names added as ambiguous refs. Otherwise External.
 - **C#**: `using A.B` → `Namespace{A.B}` if `view.namespace_files(Csharp, "A.B")` is non-empty, else External. Alias /
   static imports of a type → Exact to the unique file in that namespace defining it.
+- **Java** (Q): `import a.b.C` → Exact to the unique file of package `a.b` defining type `C`; otherwise `a.b` is
+  read as a class (`import static a.b.C.m`, nested `import a.Outer.Inner`) → Exact to that class's file, whose members
+  the unqualified names of the import bind. `import a.b.*` → `Namespace{a.b}` if the package exists. Else External.
 - Every import edge: `Edge{kind:"import", to_symbol: None, confidence: Exact}` per resolved path (not for Namespace).
 
 Reference linking, for each ref in order (first rule that applies):

@@ -572,6 +572,7 @@ mod tests {
                     end_line: 10 * index as u32 + 5,
                     exported: true,
                     container: None,
+                    default_export: false,
                 })
                 .collect(),
             namespace: None,

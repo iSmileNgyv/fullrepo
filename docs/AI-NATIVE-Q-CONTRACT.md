@@ -37,6 +37,21 @@ yaddaşı/keşi yoxdur. `EXTRACTOR_VERSION` 1 → 2, `GRAPH_VERSION` 2 → 3: k�
   qraf sıfırdan qurulur; hələ indekslənməmiş `.gitattributes` qrafı `partial` saxlayır. Default qayda yoxdur: atribut
   olmayan repoda davranış dəyişmir. `graph_dump` eyni qaydanı tətbiq edir.
 
+- **Java** (yeni analizator, `lang/java.rs`, `Lang::Java`, `.java`): `package` faylın namespace-idir; `import a.b.C`,
+  `import a.b.*`, `import static a.b.C.m` / `.*`, nested tip importu (`import a.Outer.Inner`); eyni paket, `java.lang`
+  adları, receiver-siz və `super.` çağırışları (öz class → base class), `Type.method()`, `Type::method`, annotasiyalar
+  (`@Inject`), `throws` tipləri, parametr və sahə tipləri, record, enum konstruktorları; `Class.forName`,
+  `getMethod`/`getDeclaredMethod` dinamikdir. Java üçün ada görə təxmin yoxdur: etibarlı Java hər tipi import, paket,
+  `java.lang` və ya tam adla yazır.
+- **TS/JS**: `export default` simvolu qeyd olunur (`SymbolFact.default_export`), `import X from` və
+  `export { default as X } from` ona bağlanır (Next.js komponentləri); constructor parametr property-lərinin tipləri
+  (`constructor(private readonly s: UserService)`, Angular DI) istinaddır.
+- **C#/Java nested tiplər** namespace üzvü sayılmır; `Outer.Inner` və nested import outer tipin içində axtarılır.
+  Generic bound-lar (`<T extends A>`, `<? extends A>`) `extends` edge deyil, tip istinadıdır.
+- **Config faylları**: linker-in config-dən oxuduğu hissə (`config_projection`: composer `autoload` PSR-4,
+  `package.json` `name`/`source`/`module`/`main`, tsconfig `extends`/`baseUrl`/`paths`, Cargo paket adı və lib/bin yolları,
+  `pyproject.toml` yalnız mövcudluq) dəyişməyibsə config edit-i (dependency versiya bump-ı) heç bir faylı relink etmir.
+
 ## Ölçmə (məqsədyönlü; tam benchmark bütün optimization mərhələlərindən sonra)
 Ölçmə flask, ripgrep, FullRepo `cli` və FullRepo TS üzərində aparılıb. M5-də "wrong" sayılan judged sətirlərdən heç biri
 qalmadı (flask 32, ripgrep 33, fullrepo-cli 20). "Correct" sətirlərdən 4-ü itdi: generic `S::Error::f` üzərində 3
@@ -63,3 +78,8 @@ Yeni unit testlər:
 - `generated`: git precedence qaydaları.
 
 İnteqrasiya testi: `graph_map::generated_files_stay_out_of_the_graph_and_of_code_search`.
+
+Java/Next.js/Angular və real commit relink ölçməsi: `summary.md`-nin sonu. gson importları 1 147/1 147, commerce
+210/210, angular 282/282 oracle ilə üst-üstə düşür; Slim (PHP) 20 real commit: Q-dan əvvəl 2 000 fayl linklənirdi,
+indi 66, hər addımda incremental = full. Əlavə testlər: Java golden fixture və `java` unit testi, default export,
+`config_edits_outside_what_linkers_read_relink_nothing`, `replay_git_history` (ignored, `REPLAY_REPO`).

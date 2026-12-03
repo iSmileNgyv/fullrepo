@@ -256,7 +256,7 @@ pub(super) fn namespace_target(
         .namespace(lang, &import.spec, &name.name)
         .into_iter()
         .filter(|(path, index)| {
-            lang != Lang::Csharp
+            !matches!(lang, Lang::Csharp | Lang::Java)
                 || l.facts(path, lang).is_some_and(|f| {
                     matches!(
                         f.symbols[*index as usize].kind.as_str(),
