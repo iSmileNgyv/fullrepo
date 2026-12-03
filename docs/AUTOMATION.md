@@ -100,7 +100,7 @@ steps:
 app.post('/hooks/fullrepo', rawBody, (req, res) => {
   if (!verify(req.body, req.header('X-FullRepo-Signature'), SECRET)) return res.sendStatus(401)
   const event = JSON.parse(req.body.toString())
-  if (event.event === 'automation.run.pending') startAgent({ repo: event.repository.key, runId: event.run.id })
+  if (event.event === 'automation.run.pending') startAgent({ repo: event.repository.key, runId: event.runId })
   res.sendStatus(202)
 })
 ```
