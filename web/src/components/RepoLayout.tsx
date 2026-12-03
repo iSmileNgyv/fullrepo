@@ -8,6 +8,7 @@ import {
   GitCommitHorizontal,
   GitPullRequest,
   Lock,
+  Search,
   Globe,
   Settings,
   ListTodo,
@@ -15,7 +16,8 @@ import {
 } from 'lucide-react'
 import type { EffectivePermission, Refs, RepositoryInfo } from '../lib/api'
 import { usePermissions, useRefs, useRepo } from '../lib/queries'
-import { commitsUrl, findingsUrl, repoPath, tasksUrl } from '../lib/refs'
+import { commitsUrl, findingsUrl, repoPath, searchUrl, tasksUrl } from '../lib/refs'
+import { QuickSearch } from './QuickSearch'
 import { Badge, ErrorBox, Spinner } from './ui'
 
 export interface RepoCtx {
@@ -50,6 +52,9 @@ export function RepoLayout() {
           { to: tasksUrl(repo), label: 'Tasks', icon: ListTodo, on: section === 'tasks' },
           { to: findingsUrl(repo), label: 'Findings', icon: ClipboardList, on: section === 'findings' },
         ]
+      : []),
+    ...(perms.data?.permissions.canRead
+      ? [{ to: searchUrl(repo, ''), label: 'Search', icon: Search, on: section === 'search' }]
       : []),
     ...(perms.data?.permissions.canRead
       ? [{ to: `${base}/docs`, label: 'Docs', icon: BookOpen, on: section === 'docs' }]
@@ -98,6 +103,7 @@ export function RepoLayout() {
               )}
               {info.data.privateRepo ? 'Private' : 'Public'}
             </Badge>
+            {perms.data?.permissions.canRead && <QuickSearch repo={repo} defaultBranch={info.data.defaultBranch} />}
           </div>
           {info.data.description && <p className="mb-3 text-muted">{info.data.description}</p>}
           <nav className="-mb-px flex gap-1 overflow-x-auto" aria-label="Repository">

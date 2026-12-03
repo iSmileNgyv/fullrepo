@@ -70,3 +70,26 @@ export function docsUrl(repo: string, id?: number | 'context' | 'new', query = '
   const base = `${repoPath(repo)}/docs`
   return `${id === undefined ? base : `${base}/${id}`}${query}`
 }
+
+export interface SearchUrlOpts {
+  type?: string
+  ref?: string
+  mode?: string
+  case?: boolean
+  exact?: boolean
+  path?: string
+  branch?: string
+}
+export function searchUrl(repo: string, q: string, o: SearchUrlOpts = {}): string {
+  const p = new URLSearchParams()
+  if (q) p.set('q', q)
+  if (o.type && o.type !== 'all') p.set('type', o.type)
+  if (o.ref) p.set('ref', o.ref)
+  if (o.mode === 'regex') p.set('mode', 'regex')
+  if (o.case) p.set('case', 'true')
+  if (o.exact) p.set('exact', 'true')
+  if (o.path) p.set('path', o.path)
+  if (o.branch) p.set('branch', o.branch)
+  const s = p.toString()
+  return `${repoPath(repo)}/search${s ? `?${s}` : ''}`
+}

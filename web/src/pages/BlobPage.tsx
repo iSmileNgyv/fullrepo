@@ -1,6 +1,7 @@
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { FileText, History, Lock, Users } from 'lucide-react'
+import { FileText, History, ListTree, Lock, Users } from 'lucide-react'
 import { api, pathAccess, rawUrl } from '../lib/api'
 import { baseName, formatBytes } from '../lib/format'
 import { useFindings } from '../lib/queries'
@@ -11,6 +12,50 @@ import { FindingSeverityBadge, FindingStatusBadge } from '../components/findingP
 import { useRepoCtx } from '../components/RepoLayout'
 import { RefSelector } from '../components/RefSelector'
 import { Box, btn, Empty, ErrorBox, Spinner } from '../components/ui'
+
+function jumpToLine(line: number) {
+  window.location.hash = `L${line}`
+  document.getElementById(`L${line}`)?.scrollIntoView({ block: 'center' })
+}
+
+function OutlinePanel({ repo, path, refName }: { repo: string; path: string; refName: string }) {
+  const outline = useQuery({
+    queryKey: ['outline', repo, refName, path],
+    queryFn: () => api.outline(repo, path, refName),
+    retry: false,
+    staleTime: 60_000,
+  })
+  if (outline.isPending) return <p className="p-3 text-xs text-muted">Loading outline…</p>
+  if (outline.isError) return <p className="p-3 text-xs text-muted">Outline is not available.</p>
+  if (outline.data.symbols.length === 0) {
+    return (
+      <p className="p-3 text-xs text-muted">
+        {outline.data.indexed ? 'No symbols found in this file.' : 'Not indexed yet. Try again in a moment.'}
+      </p>
+    )
+  }
+  return (
+    <ul className="max-h-[70vh] overflow-y-auto py-1 text-sm">
+      {outline.data.symbols.map((s) => (
+        <li key={`${s.line}:${s.name}`}>
+          <a
+            href={`#L${s.line}`}
+            onClick={(e) => {
+              e.preventDefault()
+              jumpToLine(s.line)
+            }}
+            className="flex items-baseline gap-2 px-3 py-0.5 text-fg hover:bg-subtle hover:no-underline"
+            title={`${s.kind} ${s.name}, line ${s.line}`}
+          >
+            <span className="w-14 shrink-0 text-[10px] uppercase text-muted">{s.kind}</span>
+            <span className="min-w-0 flex-1 truncate font-mono text-xs">{s.name}</span>
+            <span className="text-xs text-muted">{s.line}</span>
+          </a>
+        </li>
+      ))}
+    </ul>
+  )
+}
 
 const MAX_VIEW_BYTES = 2 * 1024 * 1024
 
@@ -65,6 +110,7 @@ export default function BlobPage() {
     retry: false,
     staleTime: 60_000,
   })
+  const [showOutline, setShowOutline] = useState(true)
   const locked = !!path && pathAccess(rules.data, path) === 'read'
 
   let body
@@ -105,6 +151,16 @@ export default function BlobPage() {
             </span>
           )}
           <span className="flex-1" />
+          <button
+            type="button"
+            className={btn}
+            onClick={() => setShowOutline((v) => !v)}
+            aria-expanded={showOutline}
+            disabled={!bytes || isBinary(bytes)}
+          >
+            <ListTree className="h-3.5 w-3.5" aria-hidden />
+            Outline
+          </button>
           <button type="button" className={btn} onClick={openRaw} disabled={!bytes}>
             Raw
           </button>
@@ -120,7 +176,16 @@ export default function BlobPage() {
             History
           </Link>
         </div>
-        {body}
+        {showOutline && bytes && !isBinary(bytes) ? (
+          <div className="grid md:grid-cols-[240px_minmax(0,1fr)]">
+            <aside className="border-b border-line md:border-b-0 md:border-r" aria-label="Outline">
+              <OutlinePanel repo={key} path={path} refName={ref} />
+            </aside>
+            <div className="min-w-0">{body}</div>
+          </div>
+        ) : (
+          body
+        )}
       </Box>
     </div>
   )

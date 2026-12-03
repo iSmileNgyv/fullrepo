@@ -911,6 +911,93 @@ export interface DocUpdate {
   position?: number
 }
 
+// ---------------------------------------------------------------- search
+
+export type SearchType =
+  | 'all' | 'code' | 'path' | 'symbol' | 'docs' | 'commits' | 'findings' | 'pulls' | 'tasks' | 'releases'
+
+export interface SearchParams {
+  q: string
+  type?: SearchType
+  ref?: string
+  mode?: 'text' | 'regex'
+  case?: boolean
+  exact?: boolean
+  path?: string
+  branch?: string
+  limit?: number
+  offset?: number
+}
+
+export interface SearchMatch {
+  line: number
+  text: string
+  before?: string[]
+  after?: string[]
+}
+
+export interface SearchPage<T> {
+  total: number
+  offset?: number
+  limit?: number
+  hasMore?: boolean
+  truncated?: boolean
+  items: T[]
+}
+
+export interface SearchResult {
+  query: string
+  type: SearchType
+  ref?: string
+  commit?: string
+  index: { pending: number }
+  code?: SearchPage<{ path: string; commit?: string; matchCount: number; matches: SearchMatch[] }>
+  path?: SearchPage<{ path: string; commit?: string }>
+  symbol?: SearchPage<{ name: string; kind: string; path: string; line: number; commit?: string }>
+  docs?: SearchPage<{ id: number; section: DocSection; slug: string; title: string; snippet: string; outdated: boolean }>
+  commits?: SearchPage<{ id: string; branch: string; message: string; createdAt: string }>
+  findings?: SearchPage<{
+    id: number
+    title: string
+    severity: FindingSeverity
+    status: FindingStatus
+    path: string | null
+    lineStart: number | null
+    commitId?: string | null
+  }>
+  pulls?: SearchPage<{
+    number: number
+    title: string
+    status: string
+    sourceBranch: string
+    targetBranch: string
+    createdAt: string
+  }>
+  tasks?: SearchPage<{
+    taskRef: string
+    branch: string | null
+    tokens: number
+    finished: boolean
+    finishStatus: string | null
+    lastActivityAt: string | null
+  }>
+  releases?: SearchPage<{
+    version: string
+    versionType: string
+    message: string
+    commitId: string
+    createdAt: string
+  }>
+}
+
+export interface FileOutline {
+  path: string
+  ref: string
+  commit: string
+  indexed: boolean
+  symbols: { name: string; kind: string; line: number }[]
+}
+
 function qs(params: Record<string, string | number | boolean | undefined | null>): string {
   const p = new URLSearchParams()
   for (const [k, v] of Object.entries(params)) {
@@ -954,6 +1041,23 @@ export const api = {
   getStats: (key: string, from?: string, to?: string) =>
     json<Stats>(`${repoBase(key)}/stats${qs({ from, to })}`),
   writeReport: (key: string, body: ReportCreate) => post<DocPage>(`${repoBase(key)}/reports`, body),
+  search: (key: string, p: SearchParams) =>
+    json<SearchResult>(
+      `${repoBase(key)}/search${qs({
+        q: p.q,
+        type: p.type,
+        ref: p.ref,
+        mode: p.mode === 'regex' ? 'regex' : undefined,
+        case: p.case ? true : undefined,
+        exact: p.exact ? true : undefined,
+        branch: p.branch,
+        path: p.path,
+        limit: p.limit,
+        offset: p.offset,
+      })}`,
+    ),
+  outline: (key: string, path: string, ref: string) =>
+    json<FileOutline>(`${repoBase(key)}/outline${qs({ path, ref })}`),
   releases: (key: string) => json<Release[]>(`${repoBase(key)}/releases`),
 
   pulls: (key: string, status?: PullStatus) =>
