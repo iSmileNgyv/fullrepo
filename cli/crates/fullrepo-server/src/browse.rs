@@ -238,7 +238,7 @@ async fn history(
         .branch
         .as_deref()
         .filter(|name| !name.is_empty())
-        .unwrap_or("main");
+        .unwrap_or(&repo.default_branch);
     branch_name(branch)?;
     let mut cursor = if let Some(from) = query.from_commit {
         commit_id(&from)?;

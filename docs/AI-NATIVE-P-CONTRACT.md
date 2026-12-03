@@ -16,7 +16,7 @@ məcburi deyil, ardıcıllıq əmri verilmir. Alət adları, arqumentləri, cava
   `get_dependencies`↔`find_references`↔`get_impact`, `get_changes_since`↔`compare`, `get_task_scope`↔`get_task`,
   `list_findings`/`list_docs`↔`search`), sonra məhdudiyyətlər. "Call this first" (`get_project_context`, `get_task_scope`),
   "Use it first, then …" (`get_repo_map`), "Use get_file_outline first" (`read_file`) çıxarıldı. Faktiki səhvlər düzəldi:
-  `get_tree` bir səviyyədir, outline yalnız başlanğıc sətri verir, `list_commits` `branch` default `main`-dir.
+  `get_tree` bir səviyyədir, outline yalnız başlanğıc sətri verir, `list_commits` `branch` default `main` idi — sonradan düzəldildi: indi repozitoriyanın default branch-ıdır.
 - **Parametr izahları**: `ref` (11 alət), `get_tree.path/offset`, `list_commits.branch/fromCommit`, `list_findings`
   filtrləri (vergüllə dəyərlər, `path/` qovluq, `blocking` mənası, `before` = `nextBefore`, `limit` default 50),
   `list_pulls.offset`, `search.limit` default-u, `read_doc.version`, `get_repo_stats` default dövrü (son 7 gün, ≤366).

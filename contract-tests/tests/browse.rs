@@ -90,6 +90,11 @@ fn commit_history_newest_first_with_paging() {
     let b = push1(&repo, "topic/one", None, "t1", &[("t.txt", b"t")]);
     let v = repo.get("/commits").query("branch", "topic/one").send().ok();
     assert_eq!(v["commits"][0]["id"], json!(b.id));
+
+    // without a branch the history follows the repository's default branch, not "main"
+    repo.put("", &json!({"defaultBranch": "topic/one"})).send().expect(200);
+    let v = repo.get("/commits").send().ok();
+    assert_eq!(v["commits"][0]["id"], json!(b.id));
 }
 
 #[test]

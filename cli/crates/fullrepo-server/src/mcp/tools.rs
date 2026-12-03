@@ -383,7 +383,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
             ),
             (
                 &["repo"],
-                json!({"repo":segment,"branch":{"type":"string","description":"Default main."},
+                json!({"repo":segment,"branch":{"type":"string","description":"Default branch if omitted."},
                     "fromCommit":{"type":"string","description":"Start at this commit, e.g. nextCursor of the previous page."},"limit":page_size,
                     "includeFiles":{"type":"boolean","default":false,"description":"Add each commit's path-to-hash map of the whole tree."}}),
             ),

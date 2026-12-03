@@ -17,8 +17,8 @@ Streamable HTTP (`POST /mcp`, hər sorğuya JSON cavab, sessiya və SSE yoxdur; 
 ## Alətlər
 
 Cəmi 39 alət. Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (`list_repositories`, `get_task_scope`,
-`finish_task` istisnadır); `repo` `list_repositories`-dəki `key`-dir. `ref` verilməsə default branch götürülür
-(`list_commits`-in `branch`-ı isə default `main`-dir). Yazma alətləri `readOnlyHint: false` ilə işarələnir və REST ilə eyni icazə/qayda yoxlamalarından keçir.
+`finish_task` istisnadır); `repo` `list_repositories`-dəki `key`-dir. `ref` (və `list_commits`-in `branch`-ı)
+verilməsə repozitoriyanın default branch-ı götürülür. Yazma alətləri `readOnlyHint: false` ilə işarələnir və REST ilə eyni icazə/qayda yoxlamalarından keçir.
 
 **Alət seçimi (P).** `initialize` cavabındakı `instructions` alətləri məqsəd üzrə qruplaşdırır (icmal, axtarış, kod oxuma,
 əlaqələr, tarixçə, "son baxışdan bəri", qaydalar və review-lar, findings, docs/hesabatlar, task token, automation). Bu seçimdir,

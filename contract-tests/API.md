@@ -296,7 +296,7 @@ routes record `failed`. Audit events store metadata only, including the prefix o
 | Method & path | Success |
 |---|---|
 | `GET /{repoKey}/tree?ref=&path=` | 200 Tree (default: default branch, root). Unknown path -> empty `entries`; a file path -> that single entry |
-| `GET /{repoKey}/commits?branch=&limit=100&fromCommit=` | 200 CommitHistory, newest first along `parent`; `fromCommit` inclusive |
+| `GET /{repoKey}/commits?branch=&limit=100&fromCommit=` | 200 CommitHistory, newest first along `parent`; `fromCommit` inclusive; `branch` defaults to the repository's default branch |
 | `GET /{repoKey}/commits/{ref}` | 200 CommitSnapshot (with `fileEntries`) |
 | `GET /{repoKey}/blobs/{hash}` | 200 raw bytes, `application/octet-stream` |
 | `GET /{repoKey}/content/{*path}?ref=&startLine=&endLine=&knownHash=` | 200 file bytes, headers `X-Fullrepo-Commit`, `X-Fullrepo-Blob` and `ETag: "<blob hash>"`; optional text line range. When `knownHash` (or `If-None-Match`) equals the blob hash: 304 without body, same headers |
