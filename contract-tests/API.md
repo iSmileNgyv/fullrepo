@@ -641,8 +641,10 @@ POSTs return 413. A call above the shared per-token or per-user quota returns 42
 `repo` is the repository key. Tools use the same permissions and task-token scope as the REST endpoints.
 The finding, docs and `finish_task` write tools have `readOnlyHint:false` and `destructiveHint:false`.
 An AI closing a blocking finding receives `isError:true` and `human_approval_required`.
-A task token should call `get_task_scope` first and `finish_task` at the end (the `initialize` instructions say so).
-Call `get_project_context` when starting work on a repository and `get_rules` before changing code, so commits are not
+The `initialize` instructions map every tool to its purpose (overview, find, read code, relations, history, changes since
+a known commit, rules and reviews, findings, docs and reports, task tokens, automations); they are options, not a required
+order. Under a task token `get_task_scope` shows the branch and writable paths and `finish_task` ends the task.
+`get_project_context` is a good start on an unfamiliar repository and `get_rules` before changing code, so commits are not
 rejected by repository rules. AI actors cannot approve pull requests. For `write_doc` updates, obtain the
 `baseVersion` from `read_doc`. A conflicting edit returns `doc_version_conflict` and `currentVersion`
 in `structuredContent`. Re-read the document and merge your changes before retrying.

@@ -17,15 +17,22 @@ Streamable HTTP (`POST /mcp`, hər sorğuya JSON cavab, sessiya və SSE yoxdur; 
 ## Alətlər
 
 Cəmi 39 alət. Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (`list_repositories`, `get_task_scope`,
-`finish_task` istisnadır). Yazma alətləri `readOnlyHint: false` ilə işarələnir və REST ilə eyni icazə/qayda yoxlamalarından keçir.
+`finish_task` istisnadır); `repo` `list_repositories`-dəki `key`-dir. `ref` verilməsə default branch götürülür
+(`list_commits`-in `branch`-ı isə default `main`-dir). Yazma alətləri `readOnlyHint: false` ilə işarələnir və REST ilə eyni icazə/qayda yoxlamalarından keçir.
+
+**Alət seçimi (P).** `initialize` cavabındakı `instructions` alətləri məqsəd üzrə qruplaşdırır (icmal, axtarış, kod oxuma,
+əlaqələr, tarixçə, "son baxışdan bəri", qaydalar və review-lar, findings, docs/hesabatlar, task token, automation). Bu seçimdir,
+məcburi ardıcıllıq yoxdur: AI tapşırığa uyğun aləti özü seçir. Alət təsvirləri əvvəlcə nə üçün olduğunu, sonra oxşar alətdən
+fərqini ("bütöv simvol üçün `read_files`", "patch üçün `compare`") və məhdudiyyətləri deyir. Səhifələmə kursorları, filtr
+dəyərləri və default-lar parametr təsvirlərindədir. Ayrıca discovery aləti yoxdur: `tools/list` + `instructions` kifayətdir.
 
 ### Repo
 
 | Alət | Arqumentlər | Nə edir |
 |---|---|---|
 | `list_repositories` | - | Əlçatan repozitoriyaların siyahısı. |
-| `get_tree` | `repo`, `ref?`, `path?`, `offset?` | Ref və path üzrə qovluq ağacı (bir çağırışda 1000 element; davamı `nextOffset` ilə). Elementlərdə `url` yoxdur (REST-də var), qovluqlarda `blobHash` yoxdur. |
-| `read_file` | `repo`, `path`, `ref?`, `startLine?`, `endLine?` | Faylın mətni (256 KiB-a qədər, binar fayl üçün yalnız ölçü). `startLine`/`endLine` (1-dən, hər ikisi daxil) yalnız lazım olan sətir aralığını oxuyur. `structuredContent`: `{path, ref, commit, size, truncated, binary, content, hash}`; aralıq verildikdə əlavə `startLine`, `endLine`, `totalLines`. Binar faylda `binary: true`, `content: null`. `knownHash?`: əvvəl alınmış `hash` eynidirsə məzmun qaytarılmır: `{path, ref, commit, hash, unchanged: true}`. |
+| `get_tree` | `repo`, `ref?`, `path?`, `offset?` | Bir qovluğun elementləri, bir səviyyə (bir çağırışda 1000 element; davamı `nextOffset` ilə). Elementlərdə `url` yoxdur (REST-də var), qovluqlarda `blobHash` yoxdur. |
+| `read_file` | `repo`, `path`, `ref?`, `startLine?`, `endLine?`, `knownHash?` | Faylın mətni (256 KiB-a qədər, binar fayl üçün yalnız ölçü). `startLine`/`endLine` (1-dən, hər ikisi daxil) yalnız lazım olan sətir aralığını oxuyur. `structuredContent`: `{path, ref, commit, size, truncated, binary, content, hash}`; aralıq verildikdə əlavə `startLine`, `endLine`, `totalLines`. Binar faylda `binary: true`, `content: null`. `knownHash?`: əvvəl alınmış `hash` eynidirsə məzmun qaytarılmır: `{path, ref, commit, hash, unchanged: true}`. |
 | `list_commits` | `repo`, `branch?`, `fromCommit?`, `limit?`, `includeFiles?` | Branch üzrə commit tarixçəsi (`limit` 1-100). Commit-lərin bütün ağac xəritəsi (`files`) yalnız `includeFiles: true` ilə gəlir; null sahələr atılır. |
 | `get_commit` | `repo`, `ref` (və ya köhnə alias `id`), `patch?`, `includeFiles?` (default `true`; `false` ağac xəritəsini atır) | Bir commit; `ref` branch, tag və ya commit ID ola bilər; `patch: true` ilə diff də. |
 | `compare` | `repo`, `base`, `head`, `patch?`, `paths?` | İki ref arasında fərq. `paths` (fayl və ya qovluq) yalnız onların dəyişikliyini və patch-ini qaytarır. |
@@ -39,7 +46,7 @@ Cəmi 39 alət. Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (
 | Alət | Arqumentlər | Nə edir |
 |---|---|---|
 | `report_finding` | `repo`, `ref`, `path`, `category`, `severity`, `title`, `lineStart?`, `lineEnd?`, `rule?`, `description?`, `pullId?` | Konkret problemi fayl və sətirlə bildirir. Təkrar bildiriş dublikat olmur, təsdiq sayılır. `high`/`critical` finding-i AI bağlaya bilməz. |
-| `list_findings` | `repo`, `status?`, `severity?`, `category?`, `path?`, `branch?`, `pullId?`, `blocking?`, `before?`, `limit?` (1-200) | Finding-lər, yenidən köhnəyə (`nextBefore` ilə səhifələmə). |
+| `list_findings` | `repo`, `status?`, `severity?`, `category?`, `path?`, `branch?`, `pullId?`, `blocking?`, `before?`, `limit?` (1-200) | Finding-lər, yenidən köhnəyə (`nextBefore` → `before` ilə səhifələmə). `status`, `severity`, `category` vergüllə bir neçə dəyər qəbul edir; `path` `/` ilə bitirsə qovluqdur. |
 | `get_finding` | `repo`, `id` | Bir finding, bildirənlər və status tarixçəsi ilə. |
 | `confirm_finding` | `repo`, `id` | Özünüz yoxladığınız finding-i təsdiqləyir (bildirən kimi əlavə olunursunuz). |
 | `update_finding_status` | `repo`, `id`, `status`, `reason` | Statusu dəyişir (`push` icazəsi). AI blocking finding-i bağlaya bilməz. |
@@ -48,7 +55,7 @@ Cəmi 39 alət. Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (
 
 | Alət | Arqumentlər | Nə edir |
 |---|---|---|
-| `get_project_context` | `repo` | İşə başlayanda ilk çağırılır: overview, architecture, business rules, coding standards, access rules, known issues. |
+| `get_project_context` | `repo` | Komandanın yazdığı layihə konteksti (tanış olmayan repozitoriyada yaxşı başlanğıcdır): overview, architecture, business rules, coding standards, access rules, known issues. |
 | `list_docs` | `repo`, `section?` (docs, context, reports) | Aktiv sənədlərin siyahısı. |
 | `read_doc` | `repo`, `id`, `version?` | Markdown sənəd, versiya və path bağlamaları ilə. |
 | `write_doc` | `repo`, `title`, `content`, `id?`, `section?`, `contextKind?`, `parentId?`, `baseVersion?`, `message?` | Sənəd yaradır və ya yeniləyir (`push`). Yeniləmə üçün `read_doc`-dan `baseVersion` verilir; 409 olarsa yenidən oxuyub birləşdirin. |
@@ -64,7 +71,7 @@ Cəmi 39 alət. Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (
 
 | Alət | Arqumentlər | Nə edir |
 |---|---|---|
-| `get_task_scope` | - | Task token ilə işləyəndə ilk çağırılır: repozitoriya, task referansı, dəyişə biləcəyiniz yeganə branch, yazıla bilən path-lər, merge icazəsi, bitmə vaxtı. Task token olmayanda xəta verir. |
+| `get_task_scope` | - | Task token üçün: repozitoriya, task referansı, dəyişə biləcəyiniz yeganə branch, yazıla bilən path-lər, merge icazəsi, bitmə vaxtı. Task token olmayanda xəta verir. |
 | `finish_task` | `status` (done, failed, cancelled), `summary` | Task-ı bitirir: xülasə hesabat səhifəsi kimi saxlanır, task token ləğv olunur, webhook-lar bildirilir. Yalnız task referansı olan task token üçün. |
 | `get_task` | `repo`, `taskRef` | Task-ın repozitoriya tərəfi: branch, token-lər, dəyişən fayllar, bloklanmış cəhdlər, finding-lər, PR-lər, hesabat səhifələri. |
 
@@ -88,7 +95,7 @@ Cəmi 39 alət. Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (
 | Alət | Arqumentlər | Nə edir |
 |---|---|---|
 | `search` | `repo`, `q`, `type?` (`all`, `code`, `path`, `symbol`, `docs`, `commits`, `findings`, `pulls`, `tasks`, `releases`), `ref?`, `mode?` (`text`/`regex`), `case?`, `exact?`, `path?`, `ext?`, `kind?`, `branch?`, `section?`, `limit?`, `offset?`, `context?` | Sürətli dəqiq axtarış. Nəticələr yalnız çağıranın oxuya bildiyi məzmundan ibarətdir və bir ref üçündür (kod/path/symbol üçün). `index.pending > 0` indeksləmənin hələ davam etdiyini və nəticələrin natamam ola biləcəyini bildirir. `index.skipped` üzrə faylların məzmunu axtarılmayıb. Lazım gəlsə, `read_file` istifadə edin. |
-| `get_file_outline` | `repo`, `path`, `ref?` | Bir faylın simvolları (ad, növ, sətir). `read_file`-dan əvvəl çağırın. Nəticədəki `status` faylın indeks vəziyyətini göstərir. |
+| `get_file_outline` | `repo`, `path`, `ref?` | Bir faylın simvolları (ad, növ, başlanğıc sətri) — `read_file` üçün sətir aralığı seçməyə kömək edir; bütöv simvolu `read_files` `symbol` ilə outline-sız oxumaq olar. Nəticədəki `status` faylın indeks vəziyyətini göstərir. |
 
 `search` parametrləri: `q` 1-200 simvol; `mode=regex` yalnız `code` üçün; `case=true` böyük/kiçik hərfi fərqləndirir; `exact=true` tam söz uyğunluğu (simvol və fayl adı üçün bərabərlik); `branch` `commits`, `findings`, `pulls` üçün branch filtri (kod/path/symbol üçün `ref` istifadə olunur); `section` `docs` üçün (docs, context, reports);
 `path` prefiks filtri (`src/payments/`); `ext` vergüllə uzantılar (`rs,ts`); `kind` simvol növü (function, method, class,
@@ -128,11 +135,12 @@ Symbol hash-i simvolun sətirlərindən hesablanır (sətir sonu boşluqları v�
 ## AI necə axtarmalıdır
 
 Server dəqiq və sürətli axtarır, "ağıllı" hissəni (nəyi axtarmaq, sorğunu dəyişmək, nəticələri birləşdirmək) AI edir.
+Aşağıdakılar tövsiyədir, məcburi ardıcıllıq deyil.
 
 1. Əvvəlcə `symbol` və `path` ilə axtarın (funksiya, sinif, fayl adı) - ən dəqiq və ucuzdur.
 2. Sonra `code` axtarışı. Bir uzun sorğu yerinə bir neçə qısa sorğu və sinonim yoxlayın (`charge`, `payment`, `invoice`).
 3. Nəticə çoxdursa `path`, `ext` və ya `ref` ilə daraldın; `search_timeout` alsanız sorğunu daraldın.
-4. Böyük faylı bütöv oxumazdan əvvəl `get_file_outline` çağırın.
+4. Böyük faylı bütöv oxumaq əvəzinə `get_file_outline`-dan sətir seçin və ya simvolu `read_files` `symbol` ilə oxuyun.
 5. `read_file`-ı `startLine`/`endLine` ilə yalnız lazım olan sətir aralığı üçün çağırın.
    Bütün repozitoriyanı oxumayın: `get_repo_map` → `get_impact`/`get_dependencies` → `read_file` (`startLine`/`endLine`). `candidate` təxmindir; `dynamic` və `notAnalyzed` siyahısındakı fayllarda qrafın görmədiyi asılılıqlar ola bilər.
 6. `index.pending > 0` olarsa bir az sonra təkrar yoxlayın; `docs`, `commits`, `findings` axtarışı ilə niyyəti və tarixçəni tapın.
@@ -142,7 +150,7 @@ Server dəqiq və sürətli axtarır, "ağıllı" hissəni (nəyi axtarmaq, sor�
 - `list_commits`: `limit` (1-100, default 30) və `fromCommit`; nəticədəki `nextCursor` növbəti çağırışda `fromCommit` kimi verilir (null = son səhifə).
 - `list_pulls`: `limit` (1-100, default 30) və `offset`; nəticədə `totalCount` və `nextOffset` (null = son səhifə).
 - `search`: `limit` (1-100) və `offset` (yalnız tək tip üçün); `code` axtarışı faylda ən çox 5 uyğunluq qaytarır (`matchCount` cəmi göstərir), `truncated` nəticənin kəsildiyini bildirir.
-- `get_tree`: ən çox 1000 element, kəsilibsə `truncated` bildirilir.
+- `get_tree`: ən çox 1000 element, kəsilibsə `truncated` və `nextOffset` (növbəti çağırışda `offset`).
 - `tools/list` bütün alətləri bir səhifədə qaytarır, `cursor` qəbul etmir.
 - Mətn UTF-8 simvolunun sərhədində kəsilir. Yer varsa, JSON mətninə kəsilmə xəbərdarlığı əlavə olunur.
   Kəsilmiş nəticənin `structuredContent` sahəsində `truncated: true`, limiti izah edən `message` və
