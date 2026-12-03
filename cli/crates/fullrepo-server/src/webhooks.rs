@@ -152,8 +152,8 @@ fn check_url(raw: &str, allow_private: bool) -> Result<Url> {
 
 /// Resolves the target and refuses non-public addresses at connect time, so a DNS name that
 /// points inside the network (or changes after the webhook was saved) is caught as well.
-struct Resolver {
-    allow_private: bool,
+pub(crate) struct Resolver {
+    pub(crate) allow_private: bool,
 }
 
 impl ureq::Resolver for Resolver {

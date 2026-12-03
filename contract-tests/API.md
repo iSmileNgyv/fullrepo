@@ -511,7 +511,10 @@ release mode is on, the default branch only changes through merges (direct pushe
 ### 4.8 Task integrations - `/api/task-integrations`
 
 `POST /`, `GET /`, `GET /{id}`, `PUT /{id}`, `DELETE /{id}`, `POST /{id}/fetch-tasks`: Jira/HTTP task-source configuration
-used by releases (not repository-scoped).
+used by releases (not repository-scoped). Integrations are server-wide and hold credentials: everything except `GET /`
+needs a platform admin (else 403 `permission_denied`); for others `GET /` returns header names with empty values.
+`fetch-tasks` follows the webhook outbound rule: no private, loopback or link-local targets unless
+`fullrepo.webhooks.allow_private`.
 
 ### 4.9 Webhooks - `/api/repositories/{repoKey}/webhooks` (perm `manage`)
 
