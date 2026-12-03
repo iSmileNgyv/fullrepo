@@ -64,7 +64,7 @@ pub(super) struct Tool {
     rest: Rest,
 }
 
-pub(super) static TOOLS: LazyLock<[Tool; 38]> = LazyLock::new(|| {
+pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
     let string = json!({"type":"string"});
     let segment = json!({"type":"string","minLength":1});
     let array = json!({"type":"array","items":{"type":"object"}});
@@ -152,6 +152,25 @@ pub(super) static TOOLS: LazyLock<[Tool; 38]> = LazyLock::new(|| {
         .unwrap()
         .push(json!({"required":["path","commit","hash","unchanged"],
             "properties":{"unchanged":{"const":true}}}));
+    let mut read_files = read(
+        "read_files",
+        "Read several files, line ranges or symbols of one ref in one call (up to 20). Per item give path and optionally startLine/endLine, or symbol (a name or Class.method: its whole range, no outline needed), and knownHash (an unchanged file returns unchanged=true without content). Content is cut at maxBytes in total, at whole lines: truncated items show their endLine, omitted lists items that did not fit. A failing item has error (file_not_found, symbol_not_found, ambiguous_symbol with matches, binary, too_large, not_analyzed) and does not fail the others.",
+        ("/context/read", None, &[], Shape::Json),
+        (
+            &["repo", "files"],
+            json!({"repo":segment,"ref":string,
+                "files":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","required":["path"],
+                    "additionalProperties":false,"properties":{"path":segment,"startLine":line_number,"endLine":line_number,
+                        "symbol":segment,"knownHash":segment}}},
+                "maxBytes":{"type":"integer","minimum":1000,"default":100000,"description":"Content bytes in total."}}),
+        ),
+        (
+            &["ref", "commit", "files"],
+            json!({"ref":string,"commit":string,"files":array,"truncated":{"type":"boolean"},"omitted":{"type":"array"}}),
+        ),
+    );
+    read_files.rest.method = Method::POST;
+    read_files.rest.body = &["ref", "files", "maxBytes"];
     let mut check_freshness = read(
         "check_freshness",
         "Check whether what you learned earlier still holds at a ref, without reading code: give file hashes (from read_file, get_code_context or get_changes_since) and symbol hashes (path, name as in get_code_context, hash). Each item comes back fresh, changed (with the current hash and, for symbols, the current line range to read), deleted, moved (same content at another path), missing (symbol gone) or not_analyzed. A fresh symbol also returns its current lines, which can move when other code changes.",
@@ -179,7 +198,8 @@ pub(super) static TOOLS: LazyLock<[Tool; 38]> = LazyLock::new(|| {
             json!({"repo":segment,
                 "ref":{"type":"string","minLength":1,"description":"Branch name, tag name, or commit ID."},
                 "id":{"type":"string","minLength":1,"description":"Legacy alias for ref."},
-                "patch":{"type":"boolean","default":false}}),
+                "patch":{"type":"boolean","default":false},
+                "includeFiles":{"type":"boolean","default":true,"description":"false leaves out files, the path-to-hash map of the whole tree."}}),
         ),
         (&["id"], json!({"id":string,"diff":{"type":"object"}})),
     );
@@ -226,18 +246,21 @@ pub(super) static TOOLS: LazyLock<[Tool; 38]> = LazyLock::new(|| {
         ),
         read(
             "get_tree",
-            "Browse entries at a ref and repository path.",
+            "Browse entries at a ref and repository path. Up to 1000 entries per call; nextOffset continues a longer directory.",
             ("/tree", None, &["ref", "path"], Shape::Tree),
             (
                 &["repo"],
-                json!({"repo":segment,"ref":string,"path":string}),
+                json!({"repo":segment,"ref":string,"path":string,
+                    "offset":{"type":"integer","minimum":0,"default":0}}),
             ),
             (
                 &["entries"],
-                json!({"entries":array,"truncated":{"type":"boolean"}}),
+                json!({"entries":array,"truncated":{"type":"boolean"},
+                    "nextOffset":{"anyOf":[{"type":"integer"},{"type":"null"}]}}),
             ),
         ),
         read_file,
+        read_files,
         read(
             "search",
             "Find code, paths, symbols, docs, commits, findings, pull requests, tasks, and releases the caller can read. Code, path, and symbol results are for one ref. Branch filters commits, findings, and pull requests. Docs covers docs, context, and reports. Use exact for whole words or equal file and symbol names. Each type returns a page. Use a single type to request later pages. index.pending > 0 means indexing is still running and results may be incomplete. Files in index.skipped were NOT searched by content; use read_file if needed. Try symbol and path first, then code, and use synonyms in several short queries.",
@@ -350,7 +373,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 38]> = LazyLock::new(|| {
         check_freshness,
         read(
             "list_commits",
-            "Walk commit history from a branch tip or commit.",
+            "Walk commit history from a branch tip or commit. Commits leave out their file map unless includeFiles is true; use get_changes_since or compare for what a commit changed.",
             (
                 "/commits",
                 None,
@@ -359,7 +382,8 @@ pub(super) static TOOLS: LazyLock<[Tool; 38]> = LazyLock::new(|| {
             ),
             (
                 &["repo"],
-                json!({"repo":segment,"branch":string,"fromCommit":string,"limit":page_size}),
+                json!({"repo":segment,"branch":string,"fromCommit":string,"limit":page_size,
+                    "includeFiles":{"type":"boolean","default":false,"description":"Add each commit's path-to-hash map of the whole tree."}}),
             ),
             (
                 &["commits", "hasMore", "nextCursor"],
@@ -371,11 +395,12 @@ pub(super) static TOOLS: LazyLock<[Tool; 38]> = LazyLock::new(|| {
         get_commit,
         read(
             "compare",
-            "Compare two refs and inspect their changes.",
-            ("/compare", None, &["base", "head", "patch"], Shape::Json),
+            "Compare two refs and inspect their changes. paths keeps only these files or folders, which keeps patches small.",
+            ("/compare", None, &["base", "head", "patch", "paths"], Shape::Json),
             (
                 &["repo", "base", "head"],
-                json!({"repo":segment,"base":string,"head":string,"patch":{"type":"boolean","default":true}}),
+                json!({"repo":segment,"base":string,"head":string,"patch":{"type":"boolean","default":true},
+                    "paths":{"type":"array","items":segment,"minItems":1,"maxItems":50,"description":"Files or folders."}}),
             ),
             (
                 &["headCommitId", "files", "stats"],
@@ -772,18 +797,31 @@ impl Tool {
                             && items
                                 .iter()
                                 .all(|item| match field["items"]["type"].as_str() {
-                                    // Objects of non-empty strings with exactly the declared keys.
-                                    Some("object") => item.as_object().is_some_and(|fields| {
-                                        let properties = &field["items"]["properties"];
-                                        fields.len()
-                                            == properties.as_object().map_or(0, |p| p.len())
-                                            && fields.iter().all(|(name, value)| {
-                                                properties.get(name).is_some()
-                                                    && value
+                                    // Objects with the required keys, no others, and typed values.
+                                    Some("object") => {
+                                        item.as_object().is_some_and(|fields| {
+                                            let items = &field["items"];
+                                            let required = items["required"].as_array();
+                                            required.into_iter().flatten().all(|key| {
+                                                fields.contains_key(key.as_str().unwrap())
+                                            }) && fields.iter().all(|(name, value)| {
+                                                let property = &items["properties"][name];
+                                                match property["type"].as_str() {
+                                                    Some("string") => value
                                                         .as_str()
-                                                        .is_some_and(|text| !text.is_empty())
+                                                        .is_some_and(|text| !text.is_empty()),
+                                                    Some("integer") => {
+                                                        value.as_i64().is_some_and(|n| {
+                                                            n >= property["minimum"]
+                                                                .as_i64()
+                                                                .unwrap_or(i64::MIN)
+                                                        })
+                                                    }
+                                                    _ => false,
+                                                }
                                             })
-                                    }),
+                                        })
+                                    }
                                     _ => item.as_str().is_some_and(|text| !text.is_empty()),
                                 })
                     }),
@@ -944,12 +982,17 @@ impl Tool {
                 .extend_pairs(self.rest.query.iter().filter_map(|&key| {
                     let value = argument(key);
                     (!value.is_null()).then(|| {
-                        (
-                            key,
-                            value
-                                .as_str()
-                                .map_or_else(|| value.to_string(), str::to_owned),
-                        )
+                        let text = match value {
+                            Value::String(text) => text.clone(),
+                            // Lists are comma-separated in REST queries.
+                            Value::Array(items) => items
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(","),
+                            other => other.to_string(),
+                        };
+                        (key, text)
                     })
                 }))
                 .finish()
@@ -982,14 +1025,41 @@ impl Tool {
         let mut value = response.json()?;
         match self.rest.shape {
             Shape::Tree => {
+                let offset = argument("offset").as_u64().unwrap_or(0) as usize;
                 let entries = value["entries"]
                     .as_array_mut()
                     .ok_or_else(|| Failure::internal("tree response has no entries"))?;
-                let truncated = entries.len() > TREE_LIMIT;
+                let total = entries.len();
+                entries.drain(..offset.min(total));
                 entries.truncate(TREE_LIMIT);
-                value["truncated"] = json!(truncated);
+                // The blob URL is derived from blobHash; directories have no hash.
+                for entry in entries.iter_mut().filter_map(Value::as_object_mut) {
+                    entry.remove("url");
+                    entry.retain(|_, field| !field.is_null());
+                }
+                let next = offset + TREE_LIMIT;
+                value["truncated"] = json!(total > next);
+                value["nextOffset"] = if total > next {
+                    json!(next)
+                } else {
+                    Value::Null
+                };
+                value.as_object_mut().unwrap().remove("repoKey");
             }
             Shape::History => {
+                let files = argument("includeFiles") == true;
+                for commit in value["commits"]
+                    .as_array_mut()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_object_mut)
+                {
+                    if !files {
+                        commit.remove("files");
+                    }
+                    commit.remove("fileEntries");
+                    commit.retain(|_, field| !field.is_null());
+                }
                 value["nextCursor"] = if value["hasMore"] == true {
                     value["commits"]
                         .as_array()
@@ -1013,6 +1083,7 @@ impl Tool {
                         _ => {}
                     }
                 }
+                compact_symbols(&mut value, None);
                 if value["status"] == "failed" {
                     let text = format!(
                         "The graph of commit {} could not be built ({}); it is retried later.",
@@ -1044,6 +1115,9 @@ impl Tool {
                     .as_object_mut()
                     .ok_or_else(|| Failure::internal("commit response is not an object"))?;
                 commit.remove("fileEntries");
+                if argument("includeFiles") == false {
+                    commit.remove("files");
+                }
                 if argument("patch") == true {
                     let id = commit
                         .get("id")
@@ -1056,9 +1130,113 @@ impl Tool {
                     );
                 }
             }
+            _ if self.name == "read_files" => {
+                // Content as plain text: no JSON escaping of every line.
+                let text = files_text(&value);
+                if text.len() <= limit {
+                    return Ok(success(&text, value));
+                }
+            }
+            _ if self.name == "search" => {
+                // Every result is at the commit given once at the top.
+                let commit = value["commit"].clone();
+                for section in value
+                    .as_object_mut()
+                    .into_iter()
+                    .flat_map(|v| v.values_mut())
+                {
+                    let items = section.get_mut("items").and_then(Value::as_array_mut);
+                    for item in items.into_iter().flatten() {
+                        if item.get("commit") == Some(&commit) {
+                            item.as_object_mut().unwrap().remove("commit");
+                        }
+                    }
+                }
+            }
             _ => {}
         }
         Ok(json_result(value, limit))
+    }
+}
+
+/// `read_files` as text: per item a header line `--- path lines a-b hash h` (or the error or
+/// `unchanged`), then its content.
+fn files_text(value: &Value) -> String {
+    let mut text = format!(
+        "ref {} commit {}\n",
+        value["ref"].as_str().unwrap_or_default(),
+        value["commit"].as_str().unwrap_or_default()
+    );
+    for item in value["files"].as_array().into_iter().flatten() {
+        let _ = write!(text, "--- {}", item["path"].as_str().unwrap_or_default());
+        if let Some(symbol) = item["symbol"].as_str() {
+            let _ = write!(text, " symbol {symbol}");
+        }
+        if let (Some(start), Some(end)) = (item["startLine"].as_u64(), item["endLine"].as_u64()) {
+            let _ = write!(text, " lines {start}-{end}");
+        }
+        if let Some(total) = item["totalLines"].as_u64() {
+            let _ = write!(text, " of {total}");
+        }
+        if let Some(hash) = item["hash"].as_str() {
+            let _ = write!(text, " hash {hash}");
+        }
+        for flag in ["unchanged", "truncated"] {
+            if item[flag] == true {
+                let _ = write!(text, " {flag}");
+            }
+        }
+        if let Some(error) = item["error"].as_str() {
+            let _ = write!(text, " error {error}");
+            if let Some(matches) = item.get("matches") {
+                let _ = write!(text, " {matches}");
+            }
+        }
+        text.push('\n');
+        if let Some(content) = item["content"].as_str() {
+            text.push_str(content);
+            if !content.is_empty() && !content.ends_with('\n') {
+                text.push('\n');
+            }
+        }
+    }
+    if let Some(omitted) = value["omitted"].as_array().filter(|list| !list.is_empty()) {
+        let _ = writeln!(text, "--- omitted (maxBytes reached): {}", json!(omitted));
+    }
+    text
+}
+
+/// Removes `path` from symbols listed under an object with the same `path` (graph answers repeat
+/// the file's path in each of its symbols).
+fn compact_symbols(value: &mut Value, parent: Option<&str>) {
+    match value {
+        Value::Object(object) => {
+            let path = object
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            for (key, field) in object.iter_mut() {
+                if key == "symbols" {
+                    for symbol in field.as_array_mut().into_iter().flatten() {
+                        if let Some(symbol) = symbol.as_object_mut() {
+                            if path.is_some()
+                                && symbol.get("path").and_then(Value::as_str) == path.as_deref()
+                            {
+                                symbol.remove("path");
+                            }
+                        }
+                    }
+                } else {
+                    compact_symbols(field, path.as_deref().or(parent));
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                compact_symbols(item, parent);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1424,6 +1602,11 @@ mod tests {
                 "get_changes_since",
                 json!({"repo":"r","since":"abc","paths":["src"]}),
                 json!({"since":"abc","asOf":"def","unchanged":false,"files":[]}),
+            ),
+            (
+                "read_files",
+                json!({"repo":"r","files":[{"path":"a.ts","symbol":"Foo.bar"},{"path":"b.ts","startLine":2,"endLine":4}]}),
+                json!({"ref":"main","commit":"abc","files":[],"truncated":false,"omitted":[]}),
             ),
             (
                 "check_freshness",

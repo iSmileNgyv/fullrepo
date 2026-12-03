@@ -302,7 +302,7 @@ async fn mcp_lists_and_dispatches_report_tools() {
         };
         let list = rpc("tools/list", json!({}));
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 38);
+        assert_eq!(tools.len(), 39);
         for (name, read_only, permission) in [
             ("get_repo_stats", true, "canRead"),
             ("write_report", false, "canPush"),

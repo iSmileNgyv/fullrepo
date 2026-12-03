@@ -153,6 +153,7 @@ fn action(route: &str, method: &Method, read: bool) -> &'static str {
         ("/context/files", &Method::GET | &Method::HEAD) => "context.files",
         ("/context/changes", &Method::GET | &Method::HEAD) => "context.changes",
         ("/context/freshness", &Method::POST) => "context.freshness",
+        ("/context/read", &Method::POST) => "context.read",
         ("/sync/push", &Method::POST) => "push",
         ("/commits", &Method::POST) => "commit.create",
         ("/branches", &Method::POST) => "branch.create",
@@ -193,9 +194,10 @@ pub async fn observe(State(state): State<AppState>, mut request: Request, next: 
         return next.run(request).await;
     }
     let method = request.method().clone();
-    // The freshness check is a read that takes its hash list as a body.
+    // The freshness check and batch reads are reads that take their lists as a body.
     let read = matches!(method, Method::GET | Method::HEAD)
-        || (repo_route == Some("/context/freshness") && method == Method::POST);
+        || (matches!(repo_route, Some("/context/freshness" | "/context/read"))
+            && method == Method::POST);
     let action = action(
         repo_route.or(token_route).unwrap_or_default(),
         &method,
