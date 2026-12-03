@@ -189,6 +189,10 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
 - [x] J2. Rust linker-i `Cargo.toml`-u hər istinadda yenidən parse edirdi (kvadratik CPU, J1-dəki yükün səbəbi) —
   parse nəticəsi məzmun hash-i ilə keşlənir (2026-12-03).
 
+- [ ] J3. PAT (`Bearer fr_`) autentifikasiyası hər sorğuya ~70 ms əlavə edir (M5 ölçməsi: `graph/map` p50 JWT ilə ~11 ms,
+  PAT ilə 72–79 ms) — MCP və CLI-nin hər çağırışına təsir edir. Səbəb və həll (məs. doğrulanmış token-in qısa müddətli keşi,
+  ləğvdə dərhal invalidasiya) ayrıca qiymətləndirilməlidir. Hələ düzəldilmir (sahib: əlavə scope yox).
+
 ### L — Installer (təxirə salınıb: hələ yerləşdirmə yeri yoxdur)
 
 ### M — Repository Map & Code Dependency Graph (plan: `docs/AI-NATIVE-MN-PLAN.md`)
