@@ -284,3 +284,40 @@ Footprint reduction attempt (`1a11678`, migration 0013: lz4 + `toast_tuple_targe
 own source tree 10.2 → 9.7 MB (−5%, all from fewer symbol rows); synthetic unchanged; the lz4/inline setting made the
 content table larger (1.5 → 1.8 MB). Not merged: the gain does not justify a new push-path dependency (owner's rule:
 no complexity without measured need). Migration number 0013 stays unused.
+
+## Snapshot cache memory limits (owner, 2026-12-03) — last H item
+
+Owner accepted the disk ratio (~2.95x on real code); **do not touch the index structure or anything else**. Only the
+commit snapshot cache in `src/search.rs` changes: from "16 entries, no byte limit" to a **weighted LRU**.
+
+- Config (`fullrepo.search.snapshot-cache.*`, env overrides like the other search keys):
+  `max-entries` (default 16), `max-bytes` (default 128 MiB), `max-concurrent-builds` (default 4).
+  `max-entries = 0` or `max-bytes = 0` disables caching (every search builds its snapshot, still single-flight-free).
+- **Weight** = estimated bytes of a `CachedSnapshot`, computed once when it is built: sum over files of path bytes +
+  hash bytes + a fixed per-entry overhead for the two maps and the `Arc`s (derive the constant from the struct layout,
+  document it next to the code; a test asserts the estimate is within a sane band of a measured value is not required —
+  keep it simple and conservative). Coverage data added later is small; add its weight when it is set.
+- **Admission:** a snapshot whose weight > `max-bytes` is never kept in the cache; the request (and the requests waiting
+  on the same single-flight slot) still get it and the search works. The slot is removed after the build.
+- **Eviction:** after each insert, evict least-recently-used entries until `entries <= max-entries` and
+  `cached bytes <= max-bytes`.
+- **Memory held outside the cache counts:** keep a process-wide `live bytes` gauge = bytes of every `CachedSnapshot`
+  alive (cached, evicted but still held by an active request, oversize, being returned). Increment on creation,
+  decrement on `Drop`. Eviction uses the budget `max-bytes` against **cached bytes + uncached live bytes**, i.e. when
+  active requests hold large uncached snapshots, the cache shrinks to make room (it never evicts something it cannot
+  free — evicting only drops the cache's reference).
+- **Parallel builds:** a semaphore with `max-concurrent-builds` permits around building a snapshot (loading + parsing the
+  commit files). Extra builds wait (cancellation-safe; the request's normal timeouts still apply). This bounds the
+  transient memory of concurrent builds; document that the byte limit is for the cache + live snapshots, not a hard
+  limit for the whole process.
+- **Keep:** single-flight (one build per (repository, commit) at a time, waiters share the result), key
+  `(repository_id, commit_id)`, permission checks on every request (nothing about authorization is cached).
+- **Metrics:** counters `hits`, `misses`, `evictions`, `oversize_rejections`, `builds_waiting` (gauge), gauges
+  `entries`, `cached_bytes`, `live_bytes`, plus the config limits. Expose them via
+  `GET /api/admin/search/snapshot-cache` — system admins only (`is_admin`), 403 otherwise; also log one `info` line
+  per eviction batch / oversize rejection (no paths, no repo names — ids only).
+- **Tests:** unit tests for the LRU (count limit, byte limit, oversize rejection, uncached live bytes shrinking the
+  cache, metrics); a concurrency test (many parallel searches on several commits with tiny limits: no deadlock, results
+  identical to an uncached run, `live_bytes` returns to the cached total when requests end, semaphore bound respected);
+  the existing search DB tests stay green; the ignored benchmark gets the cache metrics in its report, and a performance
+  regression run at 10k and 50k files must stay in the same range as the "after" numbers above.
