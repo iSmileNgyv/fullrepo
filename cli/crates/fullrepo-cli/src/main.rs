@@ -1,8 +1,11 @@
 // `fullrepo` — command-line front end. Thin: parse args, call `fullrepo-core`, print, map
 // errors to exit codes (0 ok, 1 failed, 2 usage, 128 not a repository / corrupted).
 
+mod doctor;
 mod remote;
 mod smart;
+mod sync;
+mod task;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
@@ -218,6 +221,15 @@ enum Cmd {
     Push,
     /// Check out a release snapshot (detached)
     Revert(remote::RevertArgs),
+    /// Pull the current branch, then push what the server does not have yet
+    Sync(sync::SyncArgs),
+    /// Show who the server thinks you are (user, token kind, task)
+    Whoami(doctor::JsonArgs),
+    /// Check the repository, credentials, server and task for problems
+    Doctor(doctor::JsonArgs),
+    /// Work on a task: task token + ai/<taskRef> branch (start, status, finish)
+    #[command(subcommand)]
+    Task(task::TaskCmd),
 }
 
 #[derive(Subcommand)]
@@ -793,6 +805,10 @@ fn run_cmd(cmd: Cmd, out: &mut impl Write) -> anyhow::Result<i32> {
         Cmd::Pull(a) => return remote::pull_cmd(out, &a),
         Cmd::Push => return remote::push_cmd(out),
         Cmd::Revert(a) => return remote::revert_cmd(out, &a),
+        Cmd::Sync(a) => return sync::sync_cmd(out, &a),
+        Cmd::Whoami(a) => return doctor::whoami_cmd(out, &a),
+        Cmd::Doctor(a) => return doctor::doctor_cmd(out, &a),
+        Cmd::Task(c) => return task::task_cmd(out, c),
     }
     Ok(0)
 }

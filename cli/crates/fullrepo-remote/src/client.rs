@@ -424,6 +424,37 @@ impl RemoteClient {
         }
     }
 
+    /// `GET {server}{path}` (not repository scoped, e.g. `/api/auth/self`). Returns the JSON
+    /// body and the `Date` response header.
+    pub fn server_get(
+        &self,
+        path: &str,
+    ) -> Result<(serde_json::Value, Option<String>), RemoteError> {
+        let url = format!("{}{}", self.base_url, path);
+        self.with_retry(true, || {
+            let resp = send(
+                self.request("GET", &url).set("Accept", "application/json"),
+                Body::Empty,
+            )?;
+            let date = resp.header("Date").map(str::to_string);
+            Ok((read_json(resp)?, date))
+        })
+    }
+
+    /// `GET /api/repositories/{repoKey}/{tail}` as JSON.
+    pub fn api_get(&self, tail: &str) -> Result<serde_json::Value, RemoteError> {
+        self.get_json(&self.api_url(tail))
+    }
+
+    /// `POST /api/repositories/{repoKey}/{tail}` with a JSON body (never retried).
+    pub fn api_post(
+        &self,
+        tail: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, RemoteError> {
+        self.post_json(&self.api_url(tail), body, false)
+    }
+
     pub fn repository_info(&self) -> Result<RepositoryInfo, RemoteError> {
         self.get_json(&self.api_url("info"))
     }
@@ -577,7 +608,37 @@ fn status_error(status: u16, resp: ureq::Response) -> RemoteError {
             }
         }
         (401, _) => RemoteError::Unauthorized { message },
-        (403, _) => RemoteError::Forbidden { message },
+        (403, _) => {
+            let strings = |v: &serde_json::Value| -> Vec<String> {
+                v.as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let mut detail: Vec<String> = Vec::new();
+            if let Some(j) = &json {
+                if let Some(vs) = j.get("violations").and_then(|v| v.as_array()) {
+                    for v in vs {
+                        if let Some(r) = v.get("rule").and_then(|r| r.as_str()) {
+                            if !detail.iter().any(|d| d == r) {
+                                detail.push(r.to_string());
+                            }
+                        }
+                    }
+                }
+                if let Some(p) = j.get("paths") {
+                    detail.extend(strings(p));
+                }
+            }
+            RemoteError::Forbidden {
+                message,
+                code,
+                detail,
+            }
+        }
         (404, _) => RemoteError::NotFound {
             message: if message.is_empty() { body } else { message },
         },

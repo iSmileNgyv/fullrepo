@@ -27,8 +27,14 @@ pub enum RemoteError {
     },
     #[error("authentication failed (401): check your token / run `fullrepo login`{}", fmt_msg(.message))]
     Unauthorized { message: String },
-    #[error("permission denied (403){}", fmt_msg(.message))]
-    Forbidden { message: String },
+    #[error("permission denied (403{}){}", fmt_code(.code, .detail), fmt_msg(.message))]
+    Forbidden {
+        message: String,
+        /// Server error code (`rule_violation`, `task_branch_only`, `path_forbidden`, ...).
+        code: Option<String>,
+        /// Rule names (`rule_violation`) or denied paths (`path_forbidden`) from the body.
+        detail: Vec<String>,
+    },
     #[error("not found (404){}", fmt_msg(.message))]
     NotFound { message: String },
     #[error("server error {status}: {body}")]
@@ -58,6 +64,17 @@ fn nff_message(head: &Option<CommitId>, local: bool) -> String {
         format!("rejected: remote branch has commits you do not have{at}; fetch/pull first")
     } else {
         format!("rejected (non-fast-forward): remote branch moved{at}; fetch/pull first")
+    }
+}
+
+fn fmt_code(code: &Option<String>, detail: &[String]) -> String {
+    let Some(code) = code else {
+        return String::new();
+    };
+    if detail.is_empty() {
+        format!(" {code}")
+    } else {
+        format!(" {code}: {}", detail.join(", "))
     }
 }
 
