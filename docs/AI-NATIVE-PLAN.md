@@ -165,10 +165,10 @@ auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
 - [x] H4. MCP: `search`, `get_file_outline` (icazə filtri məcburi)
 
 ### I — Smart Commands (CLI)
-- [ ] I1. `fr save "msg"` (add + commit), `fr sync` (pull + push)
-- [ ] I2. `fr changes`, `fr whoami`, `fr doctor`
-- [ ] I3. `fr task start <taskRef>` / `fr task finish` (xarici task üçün branch/token; FullRepo-da task yaratmır)
-- [ ] I4. `fr undo`: əvvəl əməliyyat jurnalı (reflog kimi) lazımdır, göründüyündən çətindir
+- [x] I1. `fr save "msg"` (add + commit), `fr sync` (pull + push)
+- [x] I2. `fr changes`, `fr whoami`, `fr doctor`
+- [x] I3. `fr task start <taskRef>` / `status` / `finish` (xarici task üçün branch/token; FullRepo-da task yaratmır)
+- [x] I4. `fr undo`: əməliyyat jurnalı `.fullrepo/oplog` (son 50), push olunmuş commit-i geri almır
 
 ### K — Automation & Scheduled Workflows (müqavilə: `docs/AI-NATIVE-K-CONTRACT.md`)
 FullRepo AI işlətmir: automation təyini, cədvəl/hadisə trigger-i, run növbəsi, status, retry, audit FullRepo-dadır;
@@ -267,7 +267,13 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
   Deploy-da yoxla: prod Postgres-də `pg_trgm` extension-u yaradıla bilir (postgres:15 image-də var).
   Qeyd: `cargo test --workspace`-də `merge_golden` və `server_known_pack_fixture_decodes` paylaşılan target-dakı
   köhnə binary səbəbindən düşür (paket səviyyəsində keçir) — H ilə əlaqəsi yoxdur.
-- Növbəti addım: **I1** (Smart Commands), sonra H-ı prod-a deploy.
+- 2026-12-03: **I bitdi.** Müqavilə: `docs/AI-NATIVE-I-CONTRACT.md`. Server dəyişmədi. Core: `oplog` (jurnal, index surəti,
+  undo-nun özü də jurnallanır), `fr save`, `fr changes`, `fr undo`. Remote: `fr sync`, `fr whoami`, `fr doctor`,
+  `fr task start|status|finish` (`.fullrepo/task.json` 0600, aktiv olanda bütün remote əmrlər task token-i istifadə edir).
+  Testlər: workspace 420/420 (təmiz debug target), contract 219/219 (`smart_remote` daxil), clippy təmiz.
+- H yoxlaması (sahibin tələbləri) davam edir: `feat/h2-server` + `feat/h2-web` (coverage, regresiya testləri, snapshot cache,
+  disk footprint) hələ merge olunmayıb; benchmark matrisi disk dolduğu üçün yarımçıq qaldı, yenidən işə salınmalıdır.
+- Növbəti addım: **K** (Automation), müqavilə hazırdır.
 
 ## 9. İş qaydası
 

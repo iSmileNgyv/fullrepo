@@ -267,7 +267,7 @@ async fn editing_cached_token_policy_still_leaves_push_denied() {
             &CommitId::new(commit.id).unwrap(),
             None,
         );
-        let RemoteError::Forbidden { message } = result.unwrap_err() else {
+        let RemoteError::Forbidden { message, .. } = result.unwrap_err() else {
             panic!("expected server path rejection");
         };
         assert!(message.contains("infra/config"), "{message}");
