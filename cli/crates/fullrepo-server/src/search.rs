@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use sqlx::{PgConnection, Postgres, QueryBuilder, Transaction};
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap},
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
@@ -47,6 +47,7 @@ const KINDS: [&str; 10] = [
     "module",
 ];
 const CODE_FILE_LIMIT: usize = 1000;
+const SKIPPED_PATH_LIMIT: usize = 20;
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
@@ -122,11 +123,16 @@ struct IndexedBlob {
 
 /// Index one batch. Reading and scanning files happens before taking any database row locks.
 pub async fn index_pending(state: &AppState) -> anyhow::Result<usize> {
+    index_pending_batch(state, 200).await
+}
+
+pub async fn index_pending_batch(state: &AppState, limit: u32) -> anyhow::Result<usize> {
     let blobs: Vec<Blob> = sqlx::query_as(
         "SELECT b.id,b.storage_path,b.content_size FROM fullrepo_blobs b
          LEFT JOIN fullrepo_search_blobs s ON s.blob_id=b.id
-         WHERE s.blob_id IS NULL ORDER BY b.id LIMIT 200",
+         WHERE s.blob_id IS NULL ORDER BY b.id LIMIT $1",
     )
+    .bind(i64::from(limit))
     .fetch_all(&state.pool)
     .await?;
     let mut batch = Vec::with_capacity(blobs.len());
@@ -458,7 +464,12 @@ fn query_error(error: sqlx::Error) -> ApiError {
 }
 
 async fn search_transaction(state: &AppState) -> Result<Transaction<'_, Postgres>> {
-    let mut tx = state.pool.begin().await.map_err(query_error)?;
+    // Coverage and matches must see the same state of the index during a backfill.
+    let mut tx = state
+        .pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .await
+        .map_err(query_error)?;
     sqlx::query("SELECT set_config('statement_timeout', $1, true)")
         .bind(state.config.fullrepo.search.timeout_ms.to_string())
         .execute(&mut *tx)
@@ -522,6 +533,75 @@ pub(crate) fn audit_details(raw: Option<&str>) -> Value {
     result
 }
 
+#[derive(Default)]
+struct IndexCoverage<'a> {
+    pending: usize,
+    binary: usize,
+    too_large: usize,
+    error: usize,
+    skipped_paths: Vec<(&'a str, &'static str)>,
+}
+
+impl<'a> IndexCoverage<'a> {
+    fn record(&mut self, status: &str, count: usize, paths: impl IntoIterator<Item = &'a str>) {
+        self.pending -= count;
+        let (counter, reason) = match status {
+            "binary" => (&mut self.binary, "binary"),
+            "too_large" => (&mut self.too_large, "too_large"),
+            "error" => (&mut self.error, "error"),
+            _ => return,
+        };
+        *counter += count;
+        self.skipped_paths
+            .extend(paths.into_iter().map(|path| (path, reason)));
+    }
+
+    fn json(mut self, max_file_bytes: usize) -> Value {
+        self.skipped_paths.sort_unstable();
+        let skipped_paths: Vec<_> = self
+            .skipped_paths
+            .into_iter()
+            .take(SKIPPED_PATH_LIMIT)
+            .map(|(path, reason)| json!({"path":path,"reason":reason}))
+            .collect();
+        json!({"pending":self.pending,
+            "skipped":{"binary":self.binary,"tooLarge":self.too_large,"error":self.error},
+            "skippedPaths":skipped_paths,"maxFileBytes":max_file_bytes})
+    }
+}
+
+async fn index_coverage<'a>(
+    conn: &mut PgConnection,
+    repo: i64,
+    paths: &BTreeMap<&str, Vec<&'a str>>,
+) -> Result<IndexCoverage<'a>> {
+    let mut coverage = IndexCoverage {
+        pending: paths.len(),
+        ..Default::default()
+    };
+    if paths.is_empty() {
+        return Ok(coverage);
+    }
+    let hashes: Vec<_> = paths.keys().copied().collect();
+    let rows: Vec<(String, i64, Option<Vec<String>>)> = sqlx::query_as(
+        "SELECT status, count(*), array_agg(hash::text) FILTER (WHERE status <> 'text')
+         FROM fullrepo_search_blobs WHERE repository_id=$1 AND hash=ANY($2) GROUP BY status",
+    )
+    .bind(repo)
+    .bind(&hashes)
+    .fetch_all(conn)
+    .await
+    .map_err(query_error)?;
+    for (status, count, skipped) in rows {
+        let skipped = skipped
+            .iter()
+            .flatten()
+            .flat_map(|hash| paths[hash.as_str()].iter().copied());
+        coverage.record(&status, count as usize, skipped);
+    }
+    Ok(coverage)
+}
+
 async fn search(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
@@ -530,41 +610,29 @@ async fn search(
 ) -> Result<Response> {
     let repo = authorized(&state.pool, &user, &key, Access::Read).await?;
     let options = Options::parse(raw.as_deref())?;
-    let reference = if options.snapshot_scope() {
+    let snapshot_scope = options.snapshot_scope();
+    let reference = if snapshot_scope {
         options.reference.as_deref().unwrap_or(&repo.default_branch)
     } else {
         &repo.default_branch
     };
     let mut tx = search_transaction(&state).await?;
     let commit = snapshot(&mut tx, &repo, reference).await?;
-    let mut hashes = BTreeSet::new();
     let mut paths = BTreeMap::<&str, Vec<&str>>::new();
     for (path, hash) in commit.iter().flat_map(|commit| &commit.files) {
-        if let Some(hash) = hash.as_deref().filter(|_| visible(&repo, path)) {
-            hashes.insert(hash);
-            if options.filter_path(path) {
-                paths.entry(hash).or_default().push(path);
-            }
+        if let Some(hash) = hash
+            .as_deref()
+            .filter(|_| visible(&repo, path) && (!snapshot_scope || options.filter_path(path)))
+        {
+            paths.entry(hash).or_default().push(path);
         }
     }
-    let hashes: Vec<_> = hashes.into_iter().collect();
-    let indexed: i64 = if hashes.is_empty() {
-        0
-    } else {
-        sqlx::query_scalar(
-            "SELECT count(*) FROM fullrepo_search_blobs WHERE repository_id=$1 AND hash=ANY($2)",
-        )
-        .bind(repo.id)
-        .bind(&hashes)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(query_error)?
-    };
+    let coverage = index_coverage(&mut tx, repo.id, &paths).await?;
     let commit_id = commit.as_ref().map(|commit| commit.id.as_str());
     let mut response = json!({
         "query":options.query,"type":options.result_type,"ref":reference,
         "commit":commit_id,
-        "index":{"pending":hashes.len() as i64 - indexed}
+        "index":coverage.json(state.config.fullrepo.search.max_file_bytes)
     });
 
     if options.includes("code") {
@@ -1004,8 +1072,8 @@ async fn outline(
         .and_then(Option::as_deref)
         .filter(|_| visible(&repo, path))
         .ok_or_else(|| missing_file(path, reference))?;
-    let indexed: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT content FROM fullrepo_search_blobs WHERE repository_id=$1 AND hash=$2",
+    let row: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT status,content FROM fullrepo_search_blobs WHERE repository_id=$1 AND hash=$2",
     )
     .bind(repo.id)
     .bind(hash)
@@ -1013,19 +1081,43 @@ async fn outline(
     .await
     .map_err(query_error)?;
     tx.commit().await.map_err(query_error)?;
-    let symbols = indexed
-        .as_ref()
-        .and_then(Option::as_deref)
-        .map_or_else(Vec::new, |content| {
+    let mut coverage = IndexCoverage {
+        pending: 1,
+        ..Default::default()
+    };
+    let (status, symbols) = if let Some((status, content)) = row.as_ref() {
+        coverage.record(status, 1, [path.as_str()]);
+        let symbols = content.as_deref().map_or_else(Vec::new, |content| {
             symbols(&extension(path).to_ascii_lowercase(), content)
         });
+        (status.as_str(), symbols)
+    } else {
+        ("pending", Vec::new())
+    };
     Ok(Json(json!({"path":path,"ref":reference,"commit":commit.id,
-        "indexed":indexed.is_some(),"symbols":symbols})))
+        "indexed":coverage.json(state.config.fullrepo.search.max_file_bytes),"status":status,"symbols":symbols})))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coverage_caps_and_orders_skipped_paths_without_capping_blob_counts() {
+        let paths: Vec<_> = (0..25).rev().map(|i| format!("file_{i:02}")).collect();
+        let mut coverage = IndexCoverage {
+            pending: 26,
+            ..Default::default()
+        };
+        coverage.record("binary", 25, paths.iter().map(String::as_str));
+        let result = coverage.json(512);
+        assert_eq!(result["pending"], 1);
+        assert_eq!(result["skipped"]["binary"], 25);
+        let skipped = result["skippedPaths"].as_array().unwrap();
+        assert_eq!(skipped.len(), 20);
+        assert_eq!(skipped[0], json!({"path":"file_00","reason":"binary"}));
+        assert_eq!(skipped[19], json!({"path":"file_19","reason":"binary"}));
+    }
 
     #[test]
     fn matches_once_per_line_and_caps_snippets() {

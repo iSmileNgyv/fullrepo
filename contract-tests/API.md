@@ -337,9 +337,15 @@ and `X-Fullrepo-Total-Lines`. The raw `/blobs/{hash}` endpoint ignores line-rang
 | `offset` | Nonnegative, defaults to 0. Supply only with a single type. |
 | `context` | 0–5 lines before and after a code match, default 2. |
 
-The response includes `{query, type, ref, commit, index: {pending}}` and the requested type sections.
+The response includes `{query, type, ref, commit, index}` and the requested type sections.
 `all` includes all nine sections. `commit` is the resolved snapshot commit ID, or null for an empty
-repository. `index.pending` counts unindexed snapshot blobs. Every section contains
+repository. `index` has `{pending, skipped: {binary, tooLarge, error}, skippedPaths, maxFileBytes}`.
+Counts are over distinct blobs in visible snapshot paths after `path` and `ext` filters for
+`code`, `path`, `symbol`, and `all`. Other types report coverage for the whole default-branch
+snapshot. `pending` counts blobs awaiting indexing. `skippedPaths` has up to 20 entries ordered
+by path, each with `{path, reason}` and a reason of `binary`, `too_large`, or `error`. Several
+paths can refer to the same blob. `maxFileBytes` is the configured indexing size limit in bytes.
+Path search still lists skipped files. Code and symbol search omit them. Every section contains
 `{total, offset, limit, hasMore, items}`. Code also includes `truncated`. When true, its total is a
 lower bound and pages cover at most 1,000 matching files. Follow up an `all` request with a single type
 to paginate that section.
@@ -363,8 +369,9 @@ read access. Task tokens are scoped to their own repository.
 #### File outline
 
 `path` is required and `ref` defaults to the repository's default branch. The response is
-`{path, ref, commit, indexed, symbols: [{name, kind, line}]}` with symbols ordered by 1-based line.
-`indexed: false` means the file is still pending indexing. A missing file returns 404 `file_not_found`.
+`{path, ref, commit, indexed, status, symbols: [{name, kind, line}]}` with symbols ordered by
+1-based line. `indexed` has the same coverage shape as search's `index` for this one file.
+`status` is `text`, `binary`, `too_large`, `error`, or `pending`. A missing file returns 404 `file_not_found`.
 
 ### 4.4 Sync protocol - `/api/repositories/{repoKey}/sync`
 

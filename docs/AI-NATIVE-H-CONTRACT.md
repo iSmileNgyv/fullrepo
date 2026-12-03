@@ -51,8 +51,8 @@ CREATE INDEX commits_msg_trgm  ON fullrepo_commits   USING gin (message gin_trgm
 `webhooks::run` (same `stop` handling):
 - Loop: select up to 200 `fullrepo_blobs` rows with no `fullrepo_search_blobs` row (`LEFT JOIN … IS NULL`,
   `ORDER BY id`), read each with the existing blob reader (handles storage/compression like `files::read_blob`),
-  classify: size > `fullrepo.search.max-file-bytes` (default 1 MiB) → `too_large`; contains NUL in the first
-  8 KiB or not valid UTF-8 → `binary`; read error → `error` (logged without content); else `text` + `lines`
+  classify: size > `fullrepo.search.max-file-bytes` (default 1 MiB) → `too_large`; contains NUL in the
+  blob or not valid UTF-8 → `binary`; read error → `error` (logged without content); else `text` + `lines`
   + symbols (H2). Insert in one transaction per batch. Sleep `fullrepo.search.interval-ms` (default 2000) when
   nothing to do. Config `fullrepo.search.enabled` (default true; env `FULLREPO_SEARCH_ENABLED`).
 - Indexer never blocks push. Nothing in push/commit code changes.
@@ -97,7 +97,8 @@ Matching:
 Response:
 ```json
 {"query": "charge", "type": "all", "ref": "main", "commit": "<id>",
- "index": {"pending": 0},
+ "index": {"pending": 0, "skipped": {"binary": 1, "tooLarge": 0, "error": 0},
+           "skippedPaths": [{"path": "assets/logo.bin", "reason": "binary"}], "maxFileBytes": 1048576},
  "code":     {"total": 7, "truncated": false, "items": [
    {"path": "src/payments/charge.rs", "matchCount": 3,
     "matches": [{"line": 42, "text": "fn charge(amount: i64) {", "before": ["…"], "after": ["…"]}]}]},
@@ -109,8 +110,14 @@ Response:
 ```
 - Only the requested type keys are present (all six for `all`). `total` may be a lower bound when
   `truncated: true` (code search stops scanning after 1000 matching files).
-- `index.pending` = number of snapshot hashes not yet in `fullrepo_search_blobs` (so the AI/UI knows results
-  may be incomplete). `commit` = resolved commit ID.
+- `index.pending` counts blobs awaiting indexing. `index.skipped` counts blobs classified as `binary`,
+  `too_large` (the JSON count is `tooLarge`), or `error`. These are distinct blob counts after applying
+  `path` and `ext` to visible paths in the resolved snapshot for code, path, symbol, and all searches.
+  Other search types report coverage for the whole default-branch snapshot. The search term, symbol kind,
+  and pagination do not affect coverage. `skippedPaths` lists up to 20 paths in the same scope, sorted by path,
+  with their classification as `reason`. Multiple paths may point to the same skipped blob. `maxFileBytes`
+  is the configured byte limit. Skipped blobs are excluded from code and symbol results. Path search still
+  lists their paths. `commit` is the resolved commit ID.
 - Audit: one event `search` per request (details `{type, ref}` only — **never the query text**, it can
   contain secrets). MCP calls are already audited as `mcp.call`; do not add a second event for them.
 
@@ -132,8 +139,9 @@ function `symbols(ext, content) -> Vec<(name, kind, line)>`, max 2000 per file, 
 `ext`; only blobs in the snapshot. Each symbol hash may appear at many paths → one item per path.
 
 `GET /api/repositories/{key}/outline?ref=&path=` — permission **read**: symbols of one file, ordered by line:
-`{"path","ref","commit","indexed": true|false,"symbols":[{"name","kind","line"}]}`. 404 `file_not_found` like
-the file API.
+`{"path","ref","commit","indexed": {…},"status","symbols":[{"name","kind","line"}]}`.
+`indexed` has the same coverage shape as search's `index`, for this file alone. `status` is `text`,
+`binary`, `too_large`, `error`, or `pending`. A missing file returns 404 `file_not_found`.
 
 ## H3. "Semantic" search = AI-driven
 
@@ -155,7 +163,8 @@ No server-side semantic model. H3 is delivered as:
 | `read_file` (changed) | + `startLine?`, `endLine?` | as before | read-only |
 
 Tool count becomes **28**. Descriptions must say: results are limited to what the caller can read; results
-are for one ref; `index.pending > 0` means indexing is still running. Update `initialize` instructions with
+are for one ref; `index.pending > 0` means indexing is still running. Files counted in `index.skipped`
+were not searched by content. Use `read_file` if needed. Update `initialize` instructions with
 2–3 sentences on the search strategy above.
 
 ## Web UI
@@ -182,6 +191,10 @@ are for one ref; `index.pending > 0` means indexing is still running. Update `in
   branch shows only that branch's files, symbol exact/prefix + kind, outline, docs/commits/findings,
   `all` shape, user without read → 404/403 like other endpoints, binary and too-large files not returned,
   audit event has no query text, `read_file` line range, MCP `tools/list` has 28 tools.
+- Verify deletion, rename, and changed lines against the current branch, the previous commit ID, and a
+  different branch. Resume a partial backfill with a fresh app state on the same database, and verify
+  rollback of a failed batch. For the same caller, compare search to tree and file reads with a read-only
+  path rule and a task token with a write scope. Verify skipped counts, path samples, and outline status.
 
 ## Addendum (owner's spec, 2026-12-03) — overrides anything above that conflicts
 
@@ -228,4 +241,8 @@ as the AI-driven approach, no model). No extra services (no Elasticsearch, Redis
 2026-12-03, local PostgreSQL 15 (test container), 3000 indexed text files (~2 MB):
 code text search 37 ms, code regex 32 ms, symbol search 29 ms (full HTTP request). `EXPLAIN (ANALYZE)` shows
 Bitmap Index Scans on `search_blobs_content_trgm` and `search_symbols_name_trgm`. Run:
-`cargo test -p fullrepo-server --test search -- --include-ignored --nocapture`.
+`cargo test -p fullrepo-server --test search search_benchmark -- --ignored --nocapture` from `cli/`.
+Set `FULLREPO_SEARCH_BENCH_FILES` (default 3000) and `FULLREPO_SEARCH_BENCH_USERS` (default 1) to
+change the dataset and concurrent client count. Each client runs 10 rounds of code text, code regex,
+symbol, and path queries. The benchmark prints p50, p95, and max latency for each query type and
+total requests per second. The timings above are from the original single-request benchmark.
