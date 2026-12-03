@@ -965,7 +965,12 @@ export interface SearchResult {
   type: SearchType
   ref?: string
   commit?: string
-  index: { pending: number }
+  index: {
+    pending: number
+    skipped?: { binary?: number; tooLarge?: number; error?: number }
+    skippedPaths?: { path: string; reason: 'binary' | 'too_large' | 'error' }[]
+    maxFileBytes?: number
+  }
   code?: SearchPage<{ path: string; commit?: string; matchCount: number; matches: SearchMatch[] }>
   path?: SearchPage<{ path: string; commit?: string }>
   symbol?: SearchPage<{ name: string; kind: string; path: string; line: number; commit?: string }>
@@ -1010,6 +1015,7 @@ export interface FileOutline {
   ref: string
   commit: string
   indexed: boolean
+  status?: 'text' | 'binary' | 'too_large' | 'error' | 'pending'
   symbols: { name: string; kind: string; line: number }[]
 }
 

@@ -64,6 +64,9 @@ export function QuickSearch({ repo, defaultBranch }: { repo: string; defaultBran
     staleTime: 10_000,
   })
 
+  const sk = result.data?.index.skipped
+  const skippedTotal = (sk?.binary ?? 0) + (sk?.tooLarge ?? 0) + (sk?.error ?? 0)
+
   const items = useMemo<Item[]>(() => {
     const d = result.data
     if (!d) return []
@@ -180,6 +183,12 @@ export function QuickSearch({ repo, defaultBranch }: { repo: string; defaultBran
                   </button>
                 </li>
               ))}
+              {debounced && result.isSuccess && (result.data.index.pending > 0 || skippedTotal > 0) && (
+                <li className="px-3 py-1.5 text-xs text-muted">
+                  {result.data.index.pending > 0 ? 'Indexing in progress. ' : ''}
+                  {skippedTotal > 0 ? `${skippedTotal} file${skippedTotal === 1 ? '' : 's'} not searched by content.` : ''}
+                </li>
+              )}
               {all && (
                 <li role="option" aria-selected={current === items.length} className="border-t border-line">
                   <button
