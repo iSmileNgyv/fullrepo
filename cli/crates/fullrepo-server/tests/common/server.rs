@@ -78,6 +78,17 @@ impl Server {
         tweak: impl FnOnce(&mut Config),
     ) -> Self {
         let admin = PgPoolOptions::new().connect(DATABASE).await.unwrap();
+        // Keep extension objects shared across isolated test schemas and test binaries.
+        let mut extensions = admin.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(12100312)")
+            .execute(&mut *extensions)
+            .await
+            .unwrap();
+        sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public")
+            .execute(&mut *extensions)
+            .await
+            .unwrap();
+        extensions.commit().await.unwrap();
         let schema = format!("fullrepo_tests_{}", uuid::Uuid::new_v4().simple());
         sqlx::query(&format!("CREATE SCHEMA {schema}"))
             .execute(&admin)
@@ -86,7 +97,7 @@ impl Server {
         let mut options = DATABASE
             .parse::<PgConnectOptions>()
             .unwrap()
-            .options([("search_path", schema.as_str())]);
+            .options([("search_path", format!("{schema},public"))]);
         if subscriber.is_some() {
             options = options
                 .log_statements("info".parse().unwrap())

@@ -23,6 +23,7 @@ mod pulls;
 mod releases;
 mod repositories;
 mod rules;
+pub mod search;
 mod security;
 mod stats;
 mod storage;
@@ -101,6 +102,14 @@ impl AppState {
             !config::duration(&gc.interval)?.is_zero(),
             "GC interval must be positive"
         );
+        let search = &config.fullrepo.search;
+        ensure!(
+            search.max_file_bytes > 0
+                && search.max_file_bytes <= i32::MAX as usize
+                && search.interval_ms > 0
+                && search.timeout_ms > 0,
+            "Search limits must be positive and max-file-bytes must fit in an integer"
+        );
         let master_key = Arc::new(integrations::MasterKey::new(
             &config.fullrepo.security.master_key,
         )?);
@@ -145,6 +154,7 @@ impl AppState {
             .merge(findings::routes())
             .merge(docs::routes())
             .merge(stats::routes())
+            .merge(search::routes())
             .merge(diff::routes())
             .merge(integrations::routes())
             .merge(mcp::routes(&self.config.fullrepo.mcp))

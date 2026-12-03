@@ -16,6 +16,7 @@ pub struct ApiError {
     code: &'static str,
     message: String,
     extra: Option<Value>,
+    query_cancelled: bool,
 }
 
 impl ApiError {
@@ -25,6 +26,7 @@ impl ApiError {
             code,
             message: message.into(),
             extra: None,
+            query_cancelled: false,
         }
     }
 
@@ -70,6 +72,10 @@ impl ApiError {
         self.code
     }
 
+    pub(crate) fn query_cancelled(&self) -> bool {
+        self.query_cancelled
+    }
+
     pub fn extra(&self) -> Option<&Value> {
         self.extra.as_ref()
     }
@@ -82,6 +88,16 @@ impl ApiError {
 
 impl From<sqlx::Error> for ApiError {
     fn from(error: sqlx::Error) -> Self {
+        if error
+            .as_database_error()
+            .and_then(|error| error.code())
+            .as_deref()
+            == Some("57014")
+        {
+            let mut error = Self::new(500, "internal_error", "Internal server error");
+            error.query_cancelled = true;
+            return error;
+        }
         Self::internal(error)
     }
 }

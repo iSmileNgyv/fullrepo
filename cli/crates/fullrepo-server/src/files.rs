@@ -25,6 +25,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::HashSet;
+use tokio::io::AsyncReadExt;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -66,7 +67,7 @@ fn missing_ref(name: &str) -> ApiError {
     ApiError::new(404, "ref_not_found", format!("Reference not found: {name}"))
 }
 
-fn missing_file(path: &str, reference: &str) -> ApiError {
+pub(crate) fn missing_file(path: &str, reference: &str) -> ApiError {
     ApiError::new(
         404,
         "file_not_found",
@@ -83,10 +84,24 @@ pub async fn read_blob(state: &AppState, repo: i64, hash: &str) -> Result<Vec<u8
             format!("Blob missing from storage: {hash}"),
         )
     })?;
-    let path = storage_path(
-        &state.config.fullrepo.storage.local.base_path,
-        &object.storage_path,
-    )?;
+    read_stored_blob(state, &object.storage_path, None).await
+}
+
+pub(crate) async fn read_stored_blob(
+    state: &AppState,
+    relative: &str,
+    max_bytes: Option<usize>,
+) -> Result<Vec<u8>> {
+    let path = storage_path(&state.config.fullrepo.storage.local.base_path, relative)?;
+    if let Some(max_bytes) = max_bytes {
+        let mut bytes = Vec::new();
+        tokio::fs::File::open(path)
+            .await?
+            .take(max_bytes as u64 + 1)
+            .read_to_end(&mut bytes)
+            .await?;
+        return Ok(bytes);
+    }
     Ok(tokio::fs::read(path).await?)
 }
 
@@ -125,6 +140,88 @@ struct Options {
     limit: Option<i32>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ContentOptions {
+    #[serde(rename = "ref")]
+    reference: Option<String>,
+    start_line: Option<String>,
+    end_line: Option<String>,
+}
+
+#[derive(Clone)]
+pub(crate) struct ContentRange {
+    pub start_line: usize,
+    pub end_line: usize,
+    pub total_lines: usize,
+    pub size: usize,
+}
+
+fn select_lines(
+    bytes: &[u8],
+    start_line: Option<&str>,
+    end_line: Option<&str>,
+) -> Result<(std::ops::Range<usize>, ContentRange)> {
+    use crate::stats::invalid_field;
+
+    let line_number = |value: &str, field| {
+        value
+            .parse::<usize>()
+            .ok()
+            .filter(|&n| n > 0)
+            .ok_or_else(|| invalid_field(field, "Use a positive line number"))
+    };
+    let start = start_line.map_or(Ok(1), |value| line_number(value, "startLine"))?;
+    let end = end_line
+        .map(|value| line_number(value, "endLine"))
+        .transpose()?;
+    if end.is_some_and(|end| end < start) {
+        return Err(invalid_field("endLine", "Must be on or after startLine"));
+    }
+    let text = std::str::from_utf8(bytes)
+        .ok()
+        .filter(|text| !text.contains('\0'))
+        .ok_or_else(|| {
+            invalid_field(
+                if start_line.is_some() {
+                    "startLine"
+                } else {
+                    "endLine"
+                },
+                "Line ranges require a text file",
+            )
+        })?;
+    let mut total = 0;
+    let mut offset = 0;
+    let mut from = 0;
+    let mut to = text.len();
+    for line in text.split_inclusive('\n') {
+        total += 1;
+        if total == start {
+            from = offset;
+        }
+        offset += line.len();
+        if Some(total) == end {
+            to = offset;
+        }
+    }
+    if start > total && (total != 0 || start_line.is_some()) {
+        return Err(invalid_field(
+            "startLine",
+            "Line is past the end of the file",
+        ));
+    }
+    Ok((
+        from..to,
+        ContentRange {
+            start_line: if total == 0 { 0 } else { start },
+            end_line: end.unwrap_or(total).min(total),
+            total_lines: total,
+            size: bytes.len(),
+        },
+    ))
+}
+
 #[derive(Clone)]
 pub(crate) struct ContentRef(pub String);
 
@@ -132,14 +229,38 @@ async fn content(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Path((key, path)): Path<(String, String)>,
-    Params(query): Params<Options>,
+    Params(query): Params<ContentOptions>,
 ) -> Result<Response> {
     check_key(&key)?;
     let repo = authorized(&state.pool, &user, &key, Access::Read).await?;
     let reference = query.reference.as_deref().unwrap_or(&repo.default_branch);
     let (commit, hash, bytes) = open(&state, &repo, &path, reference, true).await?;
-    let mut response =
-        ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response();
+    let bytes = axum::body::Bytes::from(bytes);
+    let range = (query.start_line.is_some() || query.end_line.is_some())
+        .then(|| {
+            select_lines(
+                &bytes,
+                query.start_line.as_deref(),
+                query.end_line.as_deref(),
+            )
+        })
+        .transpose()?;
+    let body = range
+        .as_ref()
+        .map_or_else(|| bytes.clone(), |(span, _)| bytes.slice(span.clone()));
+    let mut response = ([(header::CONTENT_TYPE, "application/octet-stream")], body).into_response();
+    if let Some((_, range)) = range {
+        for (name, number) in [
+            ("x-fullrepo-start-line", range.start_line),
+            ("x-fullrepo-end-line", range.end_line),
+            ("x-fullrepo-total-lines", range.total_lines),
+        ] {
+            response
+                .headers_mut()
+                .insert(name, HeaderValue::from(number));
+        }
+        response.extensions_mut().insert(range);
+    }
     response
         .extensions_mut()
         .insert(ContentRef(reference.to_owned()));

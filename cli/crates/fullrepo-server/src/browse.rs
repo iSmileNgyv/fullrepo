@@ -182,19 +182,27 @@ async fn commit(
 }
 
 pub async fn load_commit_ref(pool: &PgPool, repo: i64, reference: &str) -> Result<Snapshot> {
+    load_commit_ref_on(&mut *pool.acquire().await?, repo, reference).await
+}
+
+pub(crate) async fn load_commit_ref_on(
+    conn: &mut sqlx::PgConnection,
+    repo: i64,
+    reference: &str,
+) -> Result<Snapshot> {
     let validation = commit_id(reference);
     if validation.is_ok() {
-        if let Some(commit) = load_commit(pool, repo, reference).await? {
+        if let Some(commit) = load_commit(&mut *conn, repo, reference).await? {
             return Ok(commit);
         }
     }
     if remote_branch_error(reference).is_none() {
-        let target = match crate::tags::resolve(pool, repo, reference).await? {
+        let target = match crate::tags::resolve(&mut *conn, repo, reference).await? {
             Some(id) => Some(id),
-            None => branch_tip(pool, repo, reference).await?.flatten(),
+            None => branch_tip(&mut *conn, repo, reference).await?.flatten(),
         };
         if let Some(id) = target {
-            return load_commit(pool, repo, &id)
+            return load_commit(&mut *conn, repo, &id)
                 .await?
                 .ok_or_else(|| commit_not_found(&id));
         }
@@ -275,13 +283,17 @@ async fn blob(
     Ok(([(header::CONTENT_TYPE, content_type)], content).into_response())
 }
 
-pub async fn branch_tip(pool: &PgPool, repo: i64, branch: &str) -> Result<Option<Option<String>>> {
+pub async fn branch_tip<'a>(
+    db: impl sqlx::PgExecutor<'a>,
+    repo: i64,
+    branch: &str,
+) -> Result<Option<Option<String>>> {
     Ok(sqlx::query_scalar(
         "SELECT head_commit_id FROM fullrepo_branch_heads WHERE repository_id=$1 AND branch=$2",
     )
     .bind(repo)
     .bind(branch)
-    .fetch_optional(pool)
+    .fetch_optional(db)
     .await?)
 }
 

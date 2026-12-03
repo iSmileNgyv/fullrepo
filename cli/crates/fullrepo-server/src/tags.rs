@@ -47,14 +47,18 @@ pub async fn refs(pool: &PgPool, repo: i64) -> Result<BTreeMap<String, String>> 
     .collect())
 }
 
-pub async fn resolve(pool: &PgPool, repo: i64, name: &str) -> Result<Option<String>> {
+pub async fn resolve<'a>(
+    db: impl sqlx::PgExecutor<'a>,
+    repo: i64,
+    name: &str,
+) -> Result<Option<String>> {
     Ok(
         sqlx::query_scalar(
             "SELECT commit_id FROM fullrepo_tags WHERE repository_id=$1 AND name=$2",
         )
         .bind(repo)
         .bind(name)
-        .fetch_optional(pool)
+        .fetch_optional(db)
         .await?,
     )
 }

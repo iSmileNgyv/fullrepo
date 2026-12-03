@@ -144,6 +144,7 @@ fn suffix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
 
 fn action(route: &str, method: &Method, read: bool) -> &'static str {
     match (route, method) {
+        ("/search", &Method::GET | &Method::HEAD) => "search",
         ("/sync/push", &Method::POST) => "push",
         ("/commits", &Method::POST) => "commit.create",
         ("/branches", &Method::POST) => "branch.create",
@@ -202,6 +203,7 @@ pub async fn observe(State(state): State<AppState>, mut request: Request, next: 
         .as_ref()
         .and_then(|params| params.iter().find(|(name, _)| *name == "key"))
         .map(|(_, key)| key);
+    let search = (action == "search").then(|| crate::search::audit_details(request.uri().query()));
     let response = next.run(request).await;
     let status = response.status();
     let error = response.extensions().get::<ErrorMetadata>();
@@ -210,7 +212,7 @@ pub async fn observe(State(state): State<AppState>, mut request: Request, next: 
             "blocked",
             Some(error.map_or("forbidden", |error| error.code)),
         )
-    } else if user.actor_kind == ActorKind::Ai && repo_route.is_some() {
+    } else if search.is_some() || (user.actor_kind == ActorKind::Ai && repo_route.is_some()) {
         if status.is_client_error() || status.is_server_error() {
             (
                 "failed",
@@ -224,7 +226,12 @@ pub async fn observe(State(state): State<AppState>, mut request: Request, next: 
     } else {
         return response;
     };
-    let details = if reason == Some("path_forbidden") {
+    let details = if let Some(search) = search {
+        response
+            .extensions()
+            .get::<crate::search::SearchAudit>()
+            .map_or(search, |details| details.0.clone())
+    } else if reason == Some("path_forbidden") {
         json!({"paths": error.map(|error| error.denied_paths.as_slice()).unwrap_or_default()})
     } else if reason == Some("rule_violation") {
         json!({"rules": error.map(|error| error.rules.as_slice()).unwrap_or_default()})
