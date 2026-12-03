@@ -75,8 +75,9 @@ async fn repositoryless_calls_and_invalid_arguments_are_audited_once() {
     assert_eq!(rows[1].4, json!({"tool":"get_tree"}));
 }
 
+/// Both tokens are used first, so a verification already made for them must not outlive revocation or expiry.
 #[tokio::test]
-async fn expired_pat_and_task_tokens_are_rejected() {
+async fn used_tokens_are_rejected_once_revoked_or_expired() {
     let server = Server::start().await;
     let http = Http::new(&server);
     let (pat, task) = tokio::task::spawn_blocking({
@@ -91,13 +92,26 @@ async fn expired_pat_and_task_tokens_are_rejected() {
                 .send()
                 .expect(201)
                 .json();
+            for token in [&repo.pat.raw, task["token"].as_str().unwrap()] {
+                for _ in 0..2 {
+                    http.req("POST", "/mcp")
+                        .bearer(token)
+                        .json(&json!({"jsonrpc":"2.0","id":1,"method":"ping"}))
+                        .send()
+                        .expect(200);
+                }
+            }
             (repo.pat, task)
         }
     })
     .await
     .unwrap();
-    sqlx::query("UPDATE fullrepo_user_tokens SET expires_at=timezone('UTC', now()) - interval '1 hour' WHERE id=$1 OR id=$2")
+    sqlx::query("UPDATE fullrepo_user_tokens SET is_revoked=true WHERE id=$1")
         .bind(pat.id)
+        .execute(&server.state.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE fullrepo_user_tokens SET expires_at=timezone('UTC', now()) - interval '1 hour' WHERE id=$1")
         .bind(task["id"].as_i64().unwrap())
         .execute(&server.state.pool)
         .await

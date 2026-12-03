@@ -251,7 +251,7 @@ async fn authenticate_token(
            AND t.token_prefix = $2 AND NOT t.is_revoked AND (t.expires_at IS NULL OR t.expires_at > $3)",
     ).bind(identifier).bind(token_prefix(token)).bind(now()).fetch_all(&state.pool).await?;
     for candidate in candidates {
-        if verify_token(token.to_owned(), candidate.token_hash).await? {
+        if verify_token(token.to_owned(), &candidate.token_hash).await? {
             let updated = sqlx::query(
                 "UPDATE fullrepo_user_tokens t SET last_used_at = $2
                  WHERE id = $1 AND NOT is_revoked AND (expires_at IS NULL OR expires_at > $2)
@@ -452,14 +452,39 @@ async fn bind_pending_invites(pool: &PgPool, user_id: i64, email: &str) -> Resul
     Ok(())
 }
 
-async fn verify_token(raw: String, hash: String) -> Result<bool> {
+/// Tokens whose bcrypt check already succeeded: SHA-256 of the raw token → the stored bcrypt hash it
+/// matched. Only the bcrypt comparison is skipped; the stored hash must still be identical, and the
+/// database query decides revocation, expiry and lineage on every request. A raw token is 256 random
+/// bits, so its SHA-256 cannot be reversed. Process-local and bounded.
+static VERIFIED: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<[u8; 32], String>>,
+> = std::sync::LazyLock::new(Default::default);
+const VERIFIED_LIMIT: usize = 10_000;
+
+async fn verify_token(raw: String, hash: &str) -> Result<bool> {
     if raw.len() > 72 {
         return Ok(false);
     }
-    tokio::task::spawn_blocking(move || bcrypt::verify(raw, &hash))
+    let digest: [u8; 32] = Sha256::digest(raw.as_bytes()).into();
+    let cached = |verified: &std::collections::HashMap<[u8; 32], String>| {
+        verified.get(&digest).is_some_and(|known| known == hash)
+    };
+    if cached(&VERIFIED.lock().unwrap_or_else(|e| e.into_inner())) {
+        return Ok(true);
+    }
+    let stored = hash.to_owned();
+    let valid = tokio::task::spawn_blocking(move || bcrypt::verify(raw, &stored))
         .await
         .map_err(ApiError::internal)?
-        .map_err(ApiError::internal)
+        .map_err(ApiError::internal)?;
+    if valid {
+        let mut verified = VERIFIED.lock().unwrap_or_else(|e| e.into_inner());
+        if verified.len() >= VERIFIED_LIMIT {
+            verified.clear();
+        }
+        verified.insert(digest, hash.to_owned());
+    }
+    Ok(valid)
 }
 
 async fn hash_token(raw: String) -> Result<String> {
