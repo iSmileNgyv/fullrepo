@@ -72,6 +72,10 @@ impl ApiError {
         self.code
     }
 
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
     pub(crate) fn query_cancelled(&self) -> bool {
         self.query_cancelled
     }

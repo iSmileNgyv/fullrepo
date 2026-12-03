@@ -16,7 +16,7 @@ Streamable HTTP (`POST /mcp`, hər sorğuya JSON cavab, sessiya və SSE yoxdur; 
 
 ## Alətlər
 
-Cəmi 31 alət. Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (`list_repositories`, `get_task_scope`,
+Cəmi 35 alət. Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (`list_repositories`, `get_task_scope`,
 `finish_task` istisnadır). Yazma alətləri `readOnlyHint: false` ilə işarələnir və REST ilə eyni icazə/qayda yoxlamalarından keçir.
 
 ### Repo
@@ -95,6 +95,21 @@ Cəmi 31 alət. Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (
 struct, interface, trait, enum, type, const, module); `limit` 1-100 (`all` üçün hər tip 5); `offset` yalnız tək tip üçün (hər bölmə `{total, offset, limit, hasMore, items}` qaytarır; `all` yalnız ilk səhifəni verir, davamı üçün tək `type` ilə çağırın);
 `context` 0-5 sətir. Xətalar: `invalid_regex`, `search_timeout` ("sorğunu daraldın").
 
+### Xəritə və asılılıqlar
+
+Server repozitoriyanın kod xəritəsini və asılılıq qrafını (PHP, TypeScript/JavaScript, Rust, Python, C#) özü qurur; AI model və ya xarici servis istifadə olunmur. Qraf commit üçün qurulur, default branch-ın tip-i üçün arxa planda, digər ref-lər üçün ilk sorğuda. Dörd alət də yalnız oxuyur və limitlərə daxildir.
+
+| Alət | Arqumentlər | Nə edir |
+|---|---|---|
+| `get_repo_map` | `repo`, `ref?`, `path?`, `depth?` (1-4, default 2) | Qovluqlar üzrə icmal: fayl sayı, dillər, simvollar, əsas ixrac olunan adlar, giriş nöqtələri (heç kimin asılı olmadığı fayllar) və qovluqlar arası asılılıqlar. Fayl oxumadan başlamaq üçün. |
+| `get_dependencies` | `repo`, `path`, `ref?`, `direction?` (`imports`, `dependents`, `both`; default `both`), `includeCandidates?` | Faylın nəyi import etdiyi və istifadə etdiyi (`imports`, `uses`) və kimin onu istifadə etdiyi (`usedBy`). `direction` istifadə olunmayan yarını atır. |
+| `find_references` | `repo`, `path`, `symbol` (ad və ya `Class.method`), `ref?`, `includeCandidates?` | Bir simvolun istifadə yerləri. Faylda eyni adlı bir neçə simvol varsa siyahı ilə rədd edilir (`Class.method` yazın). |
+| `get_impact` | `repo`, `ref?`, `paths?` (massiv), `symbol?` (`path#ad`), `base?`, `head?`, `depth?` (1-5, default 2), `includeCandidates?` | Dəyişiklik nəyi poza bilər: `paths`, `symbol` və ya `base`+`head` (commit aralığı; dəyişən sətirlər simvollara uyğunlaşdırılır) verin, tam olaraq birini. `impacted` məsafə, ən zəif əlaqənin `confidence`-i və `via` zənciri ilə. |
+
+**Etibar səviyyələri.** `exact`: statik import mövcud fayla həll olunub. `resolved`: ad import ilə mövcud təyinata bağlanıb (və ya eyni fayl/namespace). `candidate`: adın dildə yeganə təyinatıdır, lakin import ilə bağlanmayıb: **təxmindir, fakt deyil**, yalnız `includeCandidates: true` ilə və `get_impact`-də ayrı `candidates` siyahısında gəlir. Bir neçə təyinat olduqda `ambiguous` (əlaqə yaradılmır), icra zamanı hesablanan import/çağırışlar `dynamic` (əlaqə yaradılmır).
+
+**Əhatə (`coverage`).** Hər cavabda `commit` və `coverage` var: `files`, `analyzed`, `pending` (blob hələ indeksləməyib), `skipped` (binar/çox böyük), `unsupported` (analizatoru olmayan dil), `truncated`, `languages`, `graph` (`ready`/`partial`). Təhlil olunmayan fayl "asılılığı yoxdur" kimi göstərilmir (`analyzed: false`, `reason`). `dynamic` və `notAnalyzed` siyahıları qrafın görmədiyi yerləri göstərir. Qraf qurulanda alət `status: "building"` və bir sətirlik mətn qaytarır: bir neçə saniyə sonra təkrar çağırın (nəticə qismən verilmir). Siyahılar `limit` ilə (default 100) kəsilir, kəsilibsə `truncated` bunu bildirir.
+
 ## AI necə axtarmalıdır
 
 Server dəqiq və sürətli axtarır, "ağıllı" hissəni (nəyi axtarmaq, sorğunu dəyişmək, nəticələri birləşdirmək) AI edir.
@@ -104,6 +119,7 @@ Server dəqiq və sürətli axtarır, "ağıllı" hissəni (nəyi axtarmaq, sor�
 3. Nəticə çoxdursa `path`, `ext` və ya `ref` ilə daraldın; `search_timeout` alsanız sorğunu daraldın.
 4. Böyük faylı bütöv oxumazdan əvvəl `get_file_outline` çağırın.
 5. `read_file`-ı `startLine`/`endLine` ilə yalnız lazım olan sətir aralığı üçün çağırın.
+   Bütün repozitoriyanı oxumayın: `get_repo_map` → `get_impact`/`get_dependencies` → `read_file` (`startLine`/`endLine`). `candidate` təxmindir; `dynamic` və `notAnalyzed` siyahısındakı fayllarda qrafın görmədiyi asılılıqlar ola bilər.
 6. `index.pending > 0` olarsa bir az sonra təkrar yoxlayın; `docs`, `commits`, `findings` axtarışı ilə niyyəti və tarixçəni tapın.
 
 ### Səhifələmə və kəsilmə

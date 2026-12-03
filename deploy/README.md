@@ -55,6 +55,22 @@ database. The first admins come from `bootstrap-admins` (matched against the **v
 The byte limit covers the snapshot cache and snapshots held by active requests, not the whole process. Platform admins
 can read the cache metrics at `GET /api/admin/search/snapshot-cache`.
 
+### Repository map and dependency graph (optional tuning)
+
+| Variable | Default / meaning |
+|---|---|
+| `FULLREPO_GRAPH_ENABLED` | `true`. Background worker that builds the dependency graph of every default-branch tip (after the search indexer). Other refs are built on the first request. |
+| `FULLREPO_GRAPH_INTERVAL_MS` | `2000`. Pause between worker passes. |
+| `FULLREPO_GRAPH_MAX_STORED_PER_REPO` | `8`. Stored graphs per repository: the default-branch tip plus the most recently used. |
+| `FULLREPO_GRAPH_REQUEST_BUILD_TIMEOUT_MS` | `3000`. How long a request waits for a build; then it answers `status: building` and the build continues. |
+| `FULLREPO_GRAPH_MAX_IMPACT_DEPTH` | `5`. Upper bound of the `depth` parameter of impact queries. |
+| `FULLREPO_GRAPH_CACHE_MAX_ENTRIES` | `8`. Loaded graphs kept in memory (LRU). `0` disables the cache. |
+| `FULLREPO_GRAPH_CACHE_MAX_BYTES` | `67108864` (64 MiB). Estimated bytes of cached and in-use graphs; larger graphs are served but not cached. |
+
+Graphs and per-blob analysis facts are stored in PostgreSQL (`fullrepo_graph_snapshots`, `fullrepo_graph_facts`),
+per repository, compressed; facts are deleted with their blobs by GC. Platform admins can read the cache metrics at
+`GET /api/admin/graph/cache`. Config keys live under `fullrepo.graph` (`cache.max-entries`, `cache.max-bytes`).
+
 Config-file keys accept kebab-case (`web-client-id`) and snake_case (`web_client_id`). Terminate TLS in front of the server
 and forward `X-Forwarded-For`; the browser cookie is `HttpOnly; SameSite=Lax; Secure`.
 

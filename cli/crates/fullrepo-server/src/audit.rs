@@ -145,6 +145,11 @@ fn suffix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
 fn action(route: &str, method: &Method, read: bool) -> &'static str {
     match (route, method) {
         ("/search", &Method::GET | &Method::HEAD) => "search",
+        ("/graph/status", &Method::GET | &Method::HEAD) => "graph.status",
+        ("/graph/map", &Method::GET | &Method::HEAD) => "graph.map",
+        ("/graph/file", &Method::GET | &Method::HEAD) => "graph.file",
+        ("/graph/symbol", &Method::GET | &Method::HEAD) => "graph.symbol",
+        ("/graph/impact", &Method::GET | &Method::HEAD) => "graph.impact",
         ("/sync/push", &Method::POST) => "push",
         ("/commits", &Method::POST) => "commit.create",
         ("/branches", &Method::POST) => "branch.create",

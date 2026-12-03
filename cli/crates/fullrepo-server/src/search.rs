@@ -238,7 +238,7 @@ pub(crate) fn visible(_policy: &Repository, _path: &str) -> bool {
     true
 }
 
-fn query_params(raw: Option<&str>) -> Result<HashMap<String, String>> {
+pub(crate) fn query_params(raw: Option<&str>) -> Result<HashMap<String, String>> {
     let mut params = HashMap::new();
     for (key, value) in url::form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
         if value.contains('\0') {
@@ -251,7 +251,7 @@ fn query_params(raw: Option<&str>) -> Result<HashMap<String, String>> {
     Ok(params)
 }
 
-fn number(
+pub(crate) fn number(
     params: &HashMap<String, String>,
     field: &str,
     range: std::ops::RangeInclusive<i64>,
@@ -265,7 +265,7 @@ fn number(
     })
 }
 
-fn boolean(params: &HashMap<String, String>, field: &str) -> Result<bool> {
+pub(crate) fn boolean(params: &HashMap<String, String>, field: &str) -> Result<bool> {
     match params.get(field).map(String::as_str) {
         None | Some("false") => Ok(false),
         Some("true") => Ok(true),
@@ -466,7 +466,7 @@ fn extension(path: &str) -> &str {
         .map_or("", |(_, ext)| ext)
 }
 
-fn validate_ref(reference: &str) -> Result<()> {
+pub(crate) fn validate_ref(reference: &str) -> Result<()> {
     commit_id(reference)
         .or_else(|_| valid_ref(reference))
         .map_err(|_| invalid_field("ref", "Invalid reference"))
