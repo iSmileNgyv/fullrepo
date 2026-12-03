@@ -1,11 +1,12 @@
 import { Link } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
 import { GitBranch, Tag } from 'lucide-react'
 import { api } from '../lib/api'
 import { firstLine, shortId, timeAgo } from '../lib/format'
 import { commitUrl, compareUrl, repoPath, treeUrl } from '../lib/refs'
 import { useRepoCtx } from '../components/RepoLayout'
-import { Badge, Box, Empty, ErrorBox, Spinner } from '../components/ui'
+import { Badge, Box, btn, Empty, ErrorBox, Spinner } from '../components/ui'
 
 function Switch({ repo, active }: { repo: string; active: 'branches' | 'tags' }) {
   const cls = (on: boolean) =>
@@ -23,14 +24,29 @@ function Switch({ repo, active }: { repo: string; active: 'branches' | 'tags' })
 }
 
 export function BranchesPage() {
-  const { key, info } = useRepoCtx()
+  const { key, info, perms } = useRepoCtx()
+  const client = useQueryClient()
+  const canDelete = perms?.permissions.canDeleteBranch === true
   const q = useQuery({ queryKey: ['branches', key], queryFn: () => api.branches(key) })
+  const [deleting, setDeleting] = useState<string | null>(null)
+  const del = useMutation({
+    mutationFn: (name: string) => api.deleteBranch(key, name),
+    onMutate: (name) => setDeleting(name),
+    onSettled: () => setDeleting(null),
+    onSuccess: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['branches', key] }),
+        client.invalidateQueries({ queryKey: ['refs', key] }),
+      ])
+    },
+  })
   if (q.isPending) return <Spinner />
   if (q.isError) return <ErrorBox error={q.error} />
   const list = [...q.data.branches].sort((a, b) => Number(b.default) - Number(a.default) || a.branchName.localeCompare(b.branchName))
   return (
     <div>
       <Switch repo={key} active="branches" />
+      {del.isError && <ErrorBox error={del.error} repo={key} />}
       <Box>
         {list.length === 0 ? (
           <Empty>No branches yet.</Empty>
@@ -59,6 +75,18 @@ export function BranchesPage() {
                   <Link to={compareUrl(key, info.defaultBranch, b.branchName)} className="text-xs">
                     Compare
                   </Link>
+                )}
+                {canDelete && !b.default && (
+                  <button
+                    type="button"
+                    className={btn}
+                    disabled={del.isPending}
+                    onClick={() => {
+                      if (window.confirm(`Delete branch "${b.branchName}"? This cannot be undone.`)) del.mutate(b.branchName)
+                    }}
+                  >
+                    {deleting === b.branchName ? 'Deleting…' : 'Delete'}
+                  </button>
                 )}
               </li>
             ))}
