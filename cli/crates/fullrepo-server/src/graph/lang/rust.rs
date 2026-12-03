@@ -1,4 +1,10 @@
 use super::*;
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    hash::{Hash, Hasher},
+    rc::Rc,
+};
 use toml::Value;
 
 fn use_tree(c: &Code<'_>, mut i: usize, end: usize) -> Option<Vec<(String, ImportedName, bool)>> {
@@ -226,8 +232,25 @@ pub(super) fn impl_kind(c: &Code<'_>, start: usize) -> Option<RefKind> {
     None
 }
 
-fn manifest(l: &mut Linker<'_>, config: &str) -> Option<Value> {
-    l.config(config)?.parse().ok()
+thread_local! {
+    // Parsing is far more expensive than hashing: linking looks manifests up once per reference.
+    static MANIFESTS: RefCell<HashMap<u64, Option<Rc<Value>>>> = RefCell::default();
+}
+
+fn manifest(l: &mut Linker<'_>, config: &str) -> Option<Rc<Value>> {
+    let text = l.config(config)?;
+    let mut hasher = std::hash::DefaultHasher::new();
+    text.hash(&mut hasher);
+    let key = hasher.finish();
+    MANIFESTS.with_borrow_mut(|cache| {
+        if cache.len() >= 1024 && !cache.contains_key(&key) {
+            cache.clear();
+        }
+        cache
+            .entry(key)
+            .or_insert_with(|| text.parse().ok().map(Rc::new))
+            .clone()
+    })
 }
 
 fn roots(l: &mut Linker<'_>, dir: &str, data: Option<&Value>) -> Vec<String> {
@@ -280,7 +303,7 @@ fn crate_root(l: &mut Linker<'_>, path: &str) -> Option<String> {
     for base in ancestors(path) {
         let config = join(base, "Cargo.toml")?;
         let data = manifest(l, &config);
-        let roots = roots(l, base, data.as_ref());
+        let roots = roots(l, base, data.as_deref());
         if let Some(root) = roots.iter().find(|r| *r == path) {
             return Some(root.clone());
         }
@@ -338,7 +361,7 @@ fn workspace_root(l: &mut Linker<'_>, name: &str) -> Option<String> {
             .and_then(Value::as_str)
             .is_some_and(|n| n.replace('-', "_") == name)
         {
-            let crate_roots = roots(l, dir(config), Some(&data));
+            let crate_roots = roots(l, dir(config), Some(&*data));
             if let Some(root) = crate_roots.first() {
                 matches.push(root.clone());
             }
