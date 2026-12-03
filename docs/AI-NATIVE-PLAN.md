@@ -199,6 +199,18 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
 - [x] M1 lexer + blob faktları, M2 resolver + incremental qraf, M3 REST, M4 MCP (35 tool)
 - [ ] M4 web panellər, M5 dəqiqlik (real PHP/TS/Rust/Python/C# layihələr) + benchmark
 
+### M backlog (M5 ölçmələrindən; sahib qərar verənə qədər edilmir)
+- Recall: `exact`/`resolved` recall 4–54% (M5 judging). Səbəblər: TSX elementləri atributla çıxarılmır (TS buraxılmaların ~56%-i),
+  dəyər istinadları (`P.x`, `request.form`) və parametr tipləri (PHP/Rust/C#), PHP `use Trait;`, glob/eyni namespace istinadları.
+- Precision (yalnız gizli səviyyələr): `candidate` 52.6%, `ambiguous` 3.4%, dinamik 42.9%. Səbəblər: builtin/std/global helper-lər
+  (`config()`, `app()`, `current_dir`) ad üzrə bağlanır, lexical scope (parametr, closure, lokal dəyişən) nəzərə alınmır, öz class-ın
+  metodu üstün tutulmur, PHP `$f = fn..; $f()` dinamik sayılır (PHP dinamik işarələrin 82%-i).
+- Incremental performans: PHP replay-də hər commit 2295 faylın ~2082-ni yenidən bağlayır (namespace dəyişəndə dilin bütün namespace-li
+  faylları relink olunur); default-tip builder search indeksini gözləmədən partial qraf saxlayır (30 build-dən 8-i incremental).
+- Generated/build fayllarının indeksdən çıxarılması — universal, konfiqurasiya edilə bilən qayda kimi (sahib: sonra).
+- Web: PR Impact paneli çox dəyişikliklə uzun siyahı göstərir (yığmaq/limit).
+- PAT latency → J3.
+
 ### N — Incremental AI Context (plan: `docs/AI-NATIVE-MN-PLAN.md`)
 - [ ] N1 entry sxemi, N2 freshness, N3 `knownHash` + changes, N4 budget paketi, N5 MCP, N6 web, N7 ölçmə
 
