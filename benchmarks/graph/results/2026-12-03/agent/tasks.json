@@ -1,0 +1,478 @@
+[
+  {
+    "id": "php-1",
+    "repo": "php",
+    "root": "/Users/ismile/PhpStormProjects/LifeHub",
+    "target": "App\\Contracts\\SupportRequesterProvider::resolve",
+    "question": "The signature of `SupportRequesterProvider::resolve(Request $request): array` (in app/Contracts/SupportRequesterProvider.php) changes: it gets a new required second parameter `string $type` (the requester type from the `X-Support-Requester` header). List every place in the repository that must be updated: file path + enclosing function/method + line.",
+    "groundTruth": [
+      {
+        "path": "app/Contracts/SupportRequesterProvider.php",
+        "enclosingSymbol": "SupportRequesterProvider::resolve",
+        "line": 22,
+        "kind": "definition",
+        "note": "interface method declaration"
+      },
+      {
+        "path": "app/Modules/ProcuraX/Shared/Services/ProcuraXSupportRequester.php",
+        "enclosingSymbol": "ProcuraXSupportRequester::resolve",
+        "line": 13,
+        "kind": "implementation"
+      },
+      {
+        "path": "tests/Feature/SupportDeskTest.php",
+        "enclosingSymbol": "FakePortalRequester::resolve",
+        "line": 277,
+        "kind": "implementation",
+        "note": "test double declared at bottom of the file"
+      },
+      {
+        "path": "app/Modules/Support/Shared/Services/SupportRequesters.php",
+        "enclosingSymbol": "SupportRequesters::resolve",
+        "line": 27,
+        "kind": "call",
+        "note": "`app($class)->resolve($request)` - dynamic receiver resolved from config, but the only caller of the interface method"
+      }
+    ],
+    "must_not_include": [
+      {
+        "path": "app/Modules/Support/Shared/Services/SupportRequesters.php",
+        "symbol": "SupportRequesters::resolve (declaration, line 20)",
+        "reason": "Different class with a same-named method (resolve(Request)); it is a consumer, not an implementation of the interface. Its own signature does not change."
+      },
+      {
+        "path": "app/Modules/Support/v1_0_0/Controllers/SupportChatController.php",
+        "symbol": "lines 29,38,59,69,103,111,119,180",
+        "reason": "They call SupportRequesters::resolve (`$this->requesters->resolve($request)`), not SupportRequesterProvider::resolve."
+      },
+      {
+        "path": "config/support.php",
+        "symbol": "requesters.procurax_staff (line 11)",
+        "reason": "String class registration; needs no edit for a signature change."
+      }
+    ],
+    "uncertain": [
+      {
+        "path": "app/Modules/Support/Shared/Services/SupportRequesters.php",
+        "line": 27,
+        "reason": "Call receiver is `app($class)` where $class comes from config('support.requesters.*'): a dynamic dispatch, resolved here by reading config. A static analyzer may miss it or may attribute it to SupportRequesters::resolve."
+      },
+      {
+        "path": "config/support.php",
+        "line": 11,
+        "reason": "Class names as strings, i.e. string-based wiring of implementations."
+      }
+    ],
+    "verification": [
+      "grep -rn --include='*.php' 'SupportRequesterProvider' app routes tests config database",
+      "grep -rn 'implements SupportRequesterProvider' (2 hits: ProcuraXSupportRequester, FakePortalRequester)",
+      "grep -rn 'function resolve' tests/Feature/SupportDeskTest.php app/Modules/ProcuraX app/Contracts app/Modules/Support/Shared",
+      "grep -rn 'support.requesters\\|ProcuraXSupportRequester\\|FakePortalRequester' app routes tests config database docs resources",
+      "read SupportRequesters.php fully and SupportChatController callers to confirm they use SupportRequesters"
+    ]
+  },
+  {
+    "id": "php-2",
+    "repo": "php",
+    "root": "/Users/ismile/PhpStormProjects/LifeHub",
+    "target": "App\\Services\\AiWalletService::topUp",
+    "question": "The signature of `AiWalletService::topUp(string $userUid, float $amount, string $reference, array $metadata = [])` (in app/Services/AiWalletService.php) changes: a new required parameter `string $currency` is inserted after `$amount` (so `topUp($userUid, $amount, $currency, $reference, $metadata)`). List every place in the repository that must be updated: file path + enclosing function/method + line.",
+    "groundTruth": [
+      {
+        "path": "app/Services/AiWalletService.php",
+        "enclosingSymbol": "AiWalletService::topUp",
+        "line": 19,
+        "kind": "definition"
+      },
+      {
+        "path": "app/Http/Controllers/Api/V1/Admin/AiBillingController.php",
+        "enclosingSymbol": "AiBillingController::topUp",
+        "line": 98,
+        "kind": "call",
+        "note": "`$wallets->topUp(...)` with injected AiWalletService"
+      },
+      {
+        "path": "tests/Feature/AiBillingTest.php",
+        "enclosingSymbol": "AiBillingTest::test_wallet_package_purchase_and_real_token_charge_are_kept_in_azn",
+        "line": 105,
+        "kind": "call",
+        "note": "`$wallets = app(AiWalletService::class); $wallets->topUp(...)`"
+      },
+      {
+        "path": "tests/Feature/AiBillingTest.php",
+        "enclosingSymbol": "AiBillingTest::test_token_charge_uses_the_model_price_snapshot",
+        "line": 201,
+        "kind": "call"
+      },
+      {
+        "path": "tests/Feature/AiBillingTest.php",
+        "enclosingSymbol": "AiBillingTest::test_actual_model_charge_can_exceed_the_temporary_reservation",
+        "line": 217,
+        "kind": "call"
+      },
+      {
+        "path": "tests/Feature/AiBillingTest.php",
+        "enclosingSymbol": "AiBillingTest::test_failed_call_releases_reservation_and_insufficient_balance_does_not_create_usage",
+        "line": 232,
+        "kind": "call"
+      },
+      {
+        "path": "tests/Feature/AiBillingTest.php",
+        "enclosingSymbol": "AiBillingTest::test_package_operation_limit_falls_back_to_wallet",
+        "line": 268,
+        "kind": "call",
+        "note": "via `$wallets = app(AiWalletService::class)` at line 267"
+      },
+      {
+        "path": "tests/Feature/AiModelSelectionTest.php",
+        "enclosingSymbol": "AiModelSelectionTest::test_deck_generation_uses_the_selected_active_model_for_provider_and_billing",
+        "line": 44,
+        "kind": "call"
+      }
+    ],
+    "must_not_include": [
+      {
+        "path": "app/Http/Controllers/Api/V1/Admin/AiBillingController.php",
+        "symbol": "AiBillingController::topUp (declaration, line 94)",
+        "reason": "Controller action with the same method name but different class and HTTP-facing signature; it is the enclosing method of a required call site but its own signature does not change (its call at line 98 is what must be updated)."
+      },
+      {
+        "path": "routes/api.php",
+        "symbol": "line 1281 [AiBillingController::class, 'topUp']",
+        "reason": "Routes the controller action, not AiWalletService::topUp."
+      },
+      {
+        "path": "app/Services/AiWalletService.php",
+        "symbol": "AiWalletService::purchase / wallet",
+        "reason": "Other methods of the same class are unaffected."
+      },
+      {
+        "path": "app/Http/Controllers/Api/V1/AiWalletController.php",
+        "symbol": "show/purchase/updateSettings",
+        "reason": "Inject AiWalletService but call wallet()/purchase()/settings, not topUp."
+      },
+      {
+        "path": "tests/Feature/AiBillingTest.php",
+        "symbol": "line 78 test_admin_with_manage_permission_can_top_up... and line 158 'top_up' string",
+        "reason": "Name/literal matches only; the HTTP test posts to the route, it does not call the service method."
+      },
+      {
+        "path": "tests/Feature/FinanceMultiCurrencyTest.php",
+        "symbol": "test_usd_top_up_accepts_a_rate_or_a_manat_amount line 77",
+        "reason": "Name match only, unrelated finance feature."
+      }
+    ],
+    "uncertain": [
+      {
+        "path": "routes/api.php",
+        "line": 1281,
+        "reason": "HTTP entry point 'ai-billing/users/{user}/top-up' reaches the changed service indirectly via the controller's request validation; the API payload may need a `currency` field. Not a direct call site."
+      },
+      {
+        "path": "app/Modules/AiHub/Shared/Services/HubSubscriptions.php",
+        "line": 108,
+        "reason": "Docblock mentions AiWalletService::purchase only; no topUp usage."
+      }
+    ],
+    "verification": [
+      "grep -rn --include='*.php' --include='*.md' --include='*.json' -E 'topUp|top_up|TopUp' app routes tests config database docs resources integrations ops",
+      "grep -rnw --include='*.php' AiWalletService app routes tests config database (users: AiWalletController, AiBillingController, HubSubscriptions comment, 2 tests)",
+      "grep -rn 'wallets' app (to find injected variable names)",
+      "manually read AiBillingTest lines 98-108, 195-270 and AiModelSelectionTest.php; enclosing methods via nearest preceding `function` declaration"
+    ]
+  },
+  {
+    "id": "ts-1",
+    "repo": "ts",
+    "root": "/Users/ismile/IdeaProjects/LifeHub/aihub/web",
+    "target": "readSse (src/lib/api/sse.ts)",
+    "question": "The signature of `readSse(url, headers, onEvent, signal)` (in src/lib/api/sse.ts) changes: a new required fifth parameter `options: { reconnectMs: number }` is added at the end. List every place in the repository that must be updated: file path + enclosing function/method + line.",
+    "groundTruth": [
+      {
+        "path": "src/lib/api/sse.ts",
+        "enclosingSymbol": "readSse",
+        "line": 9,
+        "kind": "definition"
+      },
+      {
+        "path": "src/components/workspace/use-runtime.ts",
+        "enclosingSymbol": "useRuntimeLogs > connect (useEffect)",
+        "line": 79,
+        "kind": "call"
+      },
+      {
+        "path": "src/components/workspace/use-deploy-logs.ts",
+        "enclosingSymbol": "useDeployLogs > connect (useEffect)",
+        "line": 29,
+        "kind": "call"
+      },
+      {
+        "path": "src/components/workspace/server/ProjectContainers.tsx",
+        "enclosingSymbol": "LogsDialog (useEffect)",
+        "line": 151,
+        "kind": "call"
+      },
+      {
+        "path": "src/components/workspace/use-runtime.ts",
+        "enclosingSymbol": "(module imports)",
+        "line": 6,
+        "kind": "import",
+        "note": "import line itself needs no change; listed for completeness (required=false)"
+      },
+      {
+        "path": "src/components/workspace/use-deploy-logs.ts",
+        "enclosingSymbol": "(module imports)",
+        "line": 5,
+        "kind": "import",
+        "note": "required=false"
+      },
+      {
+        "path": "src/components/workspace/server/ProjectContainers.tsx",
+        "enclosingSymbol": "(module imports)",
+        "line": 8,
+        "kind": "import",
+        "note": "required=false"
+      }
+    ],
+    "must_not_include": [
+      {
+        "path": "src/lib/realtime/sse.ts",
+        "symbol": "readSse (line 12) and call at line 71 (createSseTransport)",
+        "reason": "Different function with the same name `readSse(body: ReadableStream)`; different module (realtime/sse)."
+      },
+      {
+        "path": "src/lib/api/agent-accounts.ts",
+        "symbol": "accountLoginEvents line 58",
+        "reason": "Imports readSse from @/lib/realtime/sse, not api/sse."
+      },
+      {
+        "path": "scripts/task-sse.test.mjs",
+        "symbol": "line 40",
+        "reason": "Tests realtime/sse readSse."
+      },
+      {
+        "path": "src/lib/api/sse.ts",
+        "symbol": "parseBlock / SseEvent",
+        "reason": "Other exports of the same file, unaffected."
+      }
+    ],
+    "uncertain": [],
+    "notes": "Import lines are marked required=false in the groundTruth notes: score recall/precision on definition + call entries; imports optional.",
+    "verification": [
+      "grep -rnE \"(api|\\.)/sse['\\\"]|realtime/sse\" src e2e scripts",
+      "grep -rnE 'readSse|parseBlock|SseEvent' src e2e scripts",
+      "read src/lib/api/sse.ts, src/lib/realtime/sse.ts, three call sites and agent-accounts.ts",
+      "also grep for dynamic import()/require of sse: none"
+    ]
+  },
+  {
+    "id": "rust-1",
+    "repo": "rust",
+    "root": "/Users/ismile/IdeaProjects/FullRepo-bench/src/ripgrep",
+    "target": "grep_matcher::Matcher::find_candidate_line",
+    "question": "The signature of the trait method `Matcher::find_candidate_line(&self, haystack: &[u8])` (in crates/matcher/src/lib.rs) changes: it gets a new required parameter `at: usize` (search start offset), i.e. `find_candidate_line(&self, haystack: &[u8], at: usize)`. List every place in the repository that must be updated: file path + enclosing function/method + line.",
+    "groundTruth": [
+      {
+        "path": "crates/matcher/src/lib.rs",
+        "enclosingSymbol": "trait Matcher::find_candidate_line (default method)",
+        "line": 1125,
+        "kind": "definition"
+      },
+      {
+        "path": "crates/matcher/src/lib.rs",
+        "enclosingSymbol": "impl Matcher for &M :: find_candidate_line",
+        "line": 1373,
+        "kind": "override",
+        "note": "forwards to (*self).find_candidate_line(haystack) at line 1377 which must also pass the new arg"
+      },
+      {
+        "path": "crates/regex/src/matcher.rs",
+        "enclosingSymbol": "impl Matcher for RegexMatcher :: find_candidate_line",
+        "line": 491,
+        "kind": "override"
+      },
+      {
+        "path": "crates/searcher/src/testutil.rs",
+        "enclosingSymbol": "impl Matcher for RegexMatcher (test util) :: find_candidate_line",
+        "line": 86,
+        "kind": "override"
+      },
+      {
+        "path": "crates/searcher/src/searcher/core.rs",
+        "enclosingSymbol": "Core::find_by_line_fast",
+        "line": 475,
+        "kind": "call"
+      },
+      {
+        "path": "crates/regex/src/matcher.rs",
+        "enclosingSymbol": "tests::candidate_lines",
+        "line": 679,
+        "kind": "call",
+        "note": "in mod tests"
+      },
+      {
+        "path": "crates/regex/src/matcher.rs",
+        "enclosingSymbol": "tests::candidate_lines",
+        "line": 689,
+        "kind": "call",
+        "note": "in mod tests"
+      },
+      {
+        "path": "crates/pcre2/src/matcher.rs",
+        "enclosingSymbol": "tests::candidate_lines",
+        "line": 502,
+        "kind": "call",
+        "note": "PCRE2 RegexMatcher uses the default method; only this test call needs updating"
+      },
+      {
+        "path": "crates/matcher/src/lib.rs",
+        "enclosingSymbol": "impl Matcher for &M :: find_candidate_line",
+        "line": 1377,
+        "kind": "call",
+        "note": "forwarding call inside the &M override; added after M5 review (found by agents in both modes)"
+      }
+    ],
+    "must_not_include": [
+      {
+        "path": "crates/pcre2/src/matcher.rs",
+        "symbol": "impl Matcher for RegexMatcher (line 315)",
+        "reason": "Does not override find_candidate_line (inherits default), so no impl-side edit."
+      },
+      {
+        "path": "crates/matcher/tests/util.rs",
+        "symbol": "impl Matcher for RegexMatcher / RegexMatcherNoCaps",
+        "reason": "Matcher impls that do not override find_candidate_line."
+      },
+      {
+        "path": "crates/matcher/src/lib.rs",
+        "symbol": "LineMatchKind::Candidate / Confirmed usage",
+        "reason": "Return-type enum, unchanged."
+      },
+      {
+        "path": "crates/globset/src/lib.rs",
+        "symbol": "Candidate (type) and *_candidate methods",
+        "reason": "Unrelated `Candidate` name from globset."
+      },
+      {
+        "path": "crates/regex/src/matcher.rs",
+        "symbol": "is_candidate/is_confirmed helper fns (lines 663,669)",
+        "reason": "Helpers that take LineMatchKind; they are not call sites."
+      }
+    ],
+    "uncertain": [
+      {
+        "path": "crates/matcher/src/lib.rs",
+        "line": 1125,
+        "reason": "The default body calls self.shortest_match, so adding a parameter might be unused; line 1377 forwarding call is inside the 1373 override already listed."
+      }
+    ],
+    "verification": [
+      "grep -rn --include='*.rs' find_candidate_line . (all hits: matcher/lib.rs 1125,1373,1377; regex/matcher.rs 491,679,689; searcher/testutil.rs 86; searcher/core.rs 475; pcre2/matcher.rs 502)",
+      "grep -rn --include='*.rs' 'impl.*Matcher for' . (6 impls; only 3 override + the blanket &M)",
+      "grep -rn -I find_candidate_line . excluding .rs (none)",
+      "grep for aliases `Matcher as`: none; read each site"
+    ]
+  },
+  {
+    "id": "cs-1",
+    "repo": "csharp",
+    "root": "/Users/ismile/IdeaProjects/LifeHub/aihub",
+    "target": "Iso.Access.IStepUpVerifier.CheckAsync",
+    "question": "The signature of `IStepUpVerifier.CheckAsync(HttpContext http, string? code, CancellationToken ct)` (in shared/dotnet/Iso.Access/StepUp.cs) changes: a new required parameter `string operation` is added after `code`. List every place in the repository that must be updated: file path + enclosing function/method + line.",
+    "groundTruth": [
+      {
+        "path": "shared/dotnet/Iso.Access/StepUp.cs",
+        "enclosingSymbol": "IStepUpVerifier.CheckAsync",
+        "line": 14,
+        "kind": "definition",
+        "note": "interface member"
+      },
+      {
+        "path": "src/AiHub.BuildingBlocks/Identity/KeycloakStepUpVerifier.cs",
+        "enclosingSymbol": "KeycloakStepUpVerifier.CheckAsync",
+        "line": 16,
+        "kind": "implementation"
+      },
+      {
+        "path": "tests/AiHub.Modules.Tenancy.Tests/AiHubApiFactory.cs",
+        "enclosingSymbol": "TestStepUpVerifier.CheckAsync",
+        "line": 110,
+        "kind": "implementation",
+        "note": "class TestStepUpVerifier (line 105)"
+      },
+      {
+        "path": "tests/AiHub.Modules.Resources.Tests/ResourceTests.cs",
+        "enclosingSymbol": "TestStepUpVerifier.CheckAsync",
+        "line": 280,
+        "kind": "implementation",
+        "note": "second, distinct class with the same name TestStepUpVerifier (line 275) in another test assembly"
+      },
+      {
+        "path": "tests/AiHub.BuildingBlocks.Tests/RequestBoundAccessTests.cs",
+        "enclosingSymbol": "RequestBoundAccessTests.Verifier.CheckAsync",
+        "line": 120,
+        "kind": "implementation",
+        "note": "private nested class Verifier"
+      },
+      {
+        "path": "shared/dotnet/Iso.Access/StepUp.cs",
+        "enclosingSymbol": "StepUp.RequireAsync",
+        "line": 67,
+        "kind": "call",
+        "note": "`verifier.CheckAsync(http, value, ct)` in switch"
+      },
+      {
+        "path": "shared/dotnet/Iso.Access/StepUp.cs",
+        "enclosingSymbol": "StepUp.RequireAsync",
+        "line": 82,
+        "kind": "call",
+        "note": "`verifier.CheckAsync(http, null, ct)`"
+      }
+    ],
+    "must_not_include": [
+      {
+        "path": "tests/AiHub.Modules.Deploy.Tests/LocalProductionTests.cs",
+        "symbol": "StartAndCheckAsync (lines 50,63,122)",
+        "reason": "Name contains CheckAsync but unrelated method."
+      },
+      {
+        "path": "shared/dotnet/Iso.Access/StepUp.cs",
+        "symbol": "IStepUpChallenges.IssueAsync/ConsumeAsync (lines 20-21)",
+        "reason": "Sibling interface in same file, unaffected."
+      },
+      {
+        "path": "src/AiHub.BuildingBlocks/BuildingBlocksExtensions.cs",
+        "symbol": "line 47 AddHttpClient<IStepUpVerifier, KeycloakStepUpVerifier>",
+        "reason": "DI registration, no signature dependence."
+      },
+      {
+        "path": "tests/AiHub.Modules.Tenancy.Tests/AiHubApiFactory.cs",
+        "symbol": "line 62 AddSingleton<IStepUpVerifier, TestStepUpVerifier>",
+        "reason": "DI registration only."
+      },
+      {
+        "path": "tests/AiHub.Modules.Resources.Tests/ResourceTests.cs",
+        "symbol": "line 244 AddSingleton registration, TestStepUpHandler",
+        "reason": "Registration / unrelated handler."
+      },
+      {
+        "path": "tests/AiHub.BuildingBlocks.Tests/RequestBoundAccessTests.cs",
+        "symbol": "line 74 new StepUp(..., new Verifier(), clock)",
+        "reason": "Constructor wiring, not a CheckAsync call."
+      }
+    ],
+    "uncertain": [
+      {
+        "path": "src/AiHub.BuildingBlocks/BuildingBlocksExtensions.cs",
+        "line": 47,
+        "reason": "DI registration resolves the implementation by interface; no direct call, no edit expected."
+      }
+    ],
+    "verification": [
+      "grep -rnw --include='*.cs' CheckAsync . --exclude-dir=obj --exclude-dir=bin (7 hits)",
+      "grep -rn --include='*.cs' 'CheckAsync' . (adds StartAndCheckAsync decoys)",
+      "grep -rnE '(class|record|struct) .*:.*IStepUpVerifier' . (4 implementers)",
+      "grep -rn IStepUpVerifier . -I excluding obj/bin/node_modules (6 files); read each site"
+    ]
+  }
+]

@@ -197,7 +197,7 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
 
 ### M — Repository Map & Code Dependency Graph (plan: `docs/AI-NATIVE-MN-PLAN.md`)
 - [x] M1 lexer + blob faktları, M2 resolver + incremental qraf, M3 REST, M4 MCP (35 tool)
-- [ ] M4 web panellər, M5 dəqiqlik (real PHP/TS/Rust/Python/C# layihələr) + benchmark
+- [x] M4 web panellər (brauzerdə yoxlanıb), M5 dəqiqlik + resurs + AI agent benchmark (`benchmarks/graph/results/2026-12-03/FINAL.md`)
 
 ### M backlog (M5 ölçmələrindən; sahib qərar verənə qədər edilmir)
 - Recall: `exact`/`resolved` recall 4–54% (M5 judging). Səbəblər: TSX elementləri atributla çıxarılmır (TS buraxılmaların ~56%-i),
@@ -334,7 +334,10 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
   4 MCP tool (cəmi 35). Review zamanı düzəldildi: xarici import-un adı guess almır, Rust multi-bin / auto-target root-lar,
   tanınmayan receiver-ə guess yoxdur, candidate layihə root-undan çıxmır. Testlər: server hamısı keçir (graph_map 16,
   lang 43), contract 233/233, clippy təmiz.
-- Növbəti addım: M4 web + M5 dəqiqlik/benchmark, sonra N.
+- 2026-12-03: **M4 + M5 + J1 bitdi** (`main`, deploy olunmayıb). Yekun: `benchmarks/graph/results/2026-12-03/FINAL.md`.
+  `resolved` precision 100% (6 layihə), recall 4–54%; incremental == full (real replay); agent: graph 5/5 vs search 4/5, xərc eyni.
+  Testlər: workspace 508/508, contract 233/233. Backlog: "M backlog", J3.
+- Növbəti addım: sahib M deploy-unu təsdiqləyir, sonra N.
 
 ## 9. İş qaydası
 
