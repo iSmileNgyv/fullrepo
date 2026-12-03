@@ -173,13 +173,13 @@ auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
 ### K — Automation & Scheduled Workflows (müqavilə: `docs/AI-NATIVE-K-CONTRACT.md`)
 FullRepo AI işlətmir: automation təyini, cədvəl/hadisə trigger-i, run növbəsi, status, retry, audit FullRepo-dadır;
 işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pending → running → completed | failed | cancelled`.
-- [ ] K1. Sxem: automations + runs
-- [ ] K2. Scheduler (cron + timezone), event trigger-ləri (PR açıldı/yeniləndi, push), lease/timeout/retry
-- [ ] K3. Növ üzrə server konteksti + default təlimat şablonları
-- [ ] K4. REST API (admin idarə edir, AI token automation yarada bilməz), claim/heartbeat/complete, nəticələrin Findings/Reports/Docs-a bağlanması
-- [ ] K5. MCP: `list_automation_runs`, `claim_automation_run`, `complete_automation_run`
-- [ ] K6. Web UI: Automations (yarat, redaktə, aktiv/deaktiv, manual run) + Run history
-- [ ] K7. `docs/AUTOMATION.md` (icraçı qoşmaq)
+- [x] K1. Sxem: automations + runs
+- [x] K2. Scheduler (cron + timezone), event trigger-ləri (PR açıldı/yeniləndi, push), lease/timeout/retry
+- [x] K3. Növ üzrə server konteksti + default təlimat şablonları
+- [x] K4. REST API (admin idarə edir, AI token automation yarada bilməz), claim/heartbeat/complete, nəticələrin Findings/Reports/Docs-a bağlanması
+- [x] K5. MCP: `list_automation_runs`, `claim_automation_run`, `complete_automation_run`
+- [x] K6. Web UI: Automations (yarat, redaktə, aktiv/deaktiv, manual run) + Run history
+- [x] K7. `docs/AUTOMATION.md` (icraçı qoşmaq)
 
 ### Sonra / bəlkə heç vaxt
 - [ ] Full Project Snapshots (DB schema, seed, storage, env)
@@ -273,7 +273,16 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
   Testlər: workspace 420/420 (təmiz debug target), contract 219/219 (`smart_remote` daxil), clippy təmiz.
 - H yoxlaması (sahibin tələbləri) davam edir: `feat/h2-server` + `feat/h2-web` (coverage, regresiya testləri, snapshot cache,
   disk footprint) hələ merge olunmayıb; benchmark matrisi disk dolduğu üçün yarımçıq qaldı, yenidən işə salınmalıdır.
-- Növbəti addım: **K** (Automation), müqavilə hazırdır.
+- 2026-12-03: **K bitdi.** Müqavilə: `docs/AI-NATIVE-K-CONTRACT.md`. Migrasiya `0014_automations` (0013 H footprint üçün
+  ayrılıb), `src/automations.rs` (+ `automations/`): öz cron parser-i (5 sahə), timezone PostgreSQL-in IANA datası ilə
+  (yeni asılılıq yoxdur), scheduler (`tick`, downtime-dan sonra backlog yoxdur, açıq run varsa `skipped_runs`), PR
+  açıldı/yeniləndi və push trigger-ləri (dedup), atomik claim, lease + heartbeat, timeout/retry (3 cəhd → `failed`),
+  queue TTL (`no_agent`), nəticələrin yoxlanması (yalnız eyni token-in run zamanı yaratdığı findings/docs/reports),
+  webhook `automation.run.pending|finished`, 3 MCP tool (31 tool). Web: Settings → Automations, Automations tab (run
+  history), PR-da "Automated reviews". `docs/AUTOMATION.md`, `docs/MCP.md` yeniləndi.
+  Testlər: workspace 424/424, contract 226/226, clippy təmiz, web build/lint təmiz. Brauzerdə yoxlanmayıb.
+  Məlum məhdudiyyət: PR/push trigger-i commit-dən sonra yazılır; server tam o anda çöksə həmin trigger itə bilər.
+- Növbəti addım: H yoxlamasını bitirmək (h2 branch-ləri, benchmark), sonra H+I+K prod deploy.
 
 ## 9. İş qaydası
 
