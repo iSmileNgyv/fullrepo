@@ -138,6 +138,9 @@ struct Automation {
     #[serde(serialize_with = "api_date::optional")]
     last_run_at: Option<NaiveDateTime>,
     skipped_runs: i32,
+    // Only the list query selects it; single-row reads leave it null.
+    #[sqlx(default)]
+    last_run_status: Option<String>,
     created_by: Option<i64>,
     #[serde(serialize_with = "api_date::required")]
     created_at: NaiveDateTime,
@@ -217,6 +220,7 @@ impl Automation {
             next_run_at: None,
             last_run_at: None,
             skipped_runs: 0,
+            last_run_status: None,
             created_by: Some(user_id),
             created_at: at,
             updated_at: at,
@@ -335,7 +339,9 @@ async fn list(
 ) -> Result<Json<Value>> {
     let repo = authorized(&state.pool, &user, &key, Access::Read).await?;
     let rows = sqlx::query_as::<_, Automation>(
-        "SELECT * FROM fullrepo_automations WHERE repository_id=$1 ORDER BY id",
+        "SELECT a.*, (SELECT r.status FROM fullrepo_automation_runs r WHERE r.automation_id=a.id
+                      ORDER BY r.id DESC LIMIT 1) AS last_run_status
+         FROM fullrepo_automations a WHERE a.repository_id=$1 ORDER BY a.id",
     )
     .bind(repo.id)
     .fetch_all(&state.pool)

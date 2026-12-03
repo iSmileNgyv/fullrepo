@@ -66,7 +66,11 @@ fn definitions_validate_templates_permissions_and_quota() {
     ] {
         expect_error(req(method, &repo.api(&path)).auth(&ai).json(&body).send(), 403, "permission_denied");
     }
-    assert_eq!(repo.get(&path).auth(&ai).send().ok(), edited);
+    // The manual run above set lastRunAt; everything else is unchanged.
+    let mut read = repo.get(&path).auth(&ai).send().ok();
+    assert!(read["lastRunAt"].is_string());
+    read["lastRunAt"] = edited["lastRunAt"].clone();
+    assert_eq!(read, edited);
     for _ in 1..20 {
         automation(&repo, &json!({"kind":"custom"}));
     }
