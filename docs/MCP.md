@@ -87,8 +87,8 @@ Cəmi 31 alət. Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (
 
 | Alət | Arqumentlər | Nə edir |
 |---|---|---|
-| `search` | `repo`, `q`, `type?` (`all`, `code`, `path`, `symbol`, `docs`, `commits`, `findings`, `pulls`, `tasks`, `releases`), `ref?`, `mode?` (`text`/`regex`), `case?`, `exact?`, `path?`, `ext?`, `kind?`, `branch?`, `section?`, `limit?`, `offset?`, `context?` | Sürətli dəqiq axtarış. Nəticələr yalnız çağıranın oxuya bildiyi məzmundan ibarətdir və bir ref üçündür (kod/path/symbol üçün). `index.pending > 0` indeksləmənin hələ davam etdiyini və nəticələrin natamam ola biləcəyini bildirir. |
-| `get_file_outline` | `repo`, `path`, `ref?` | Bir faylın simvolları (ad, növ, sətir). `read_file`-dan əvvəl çağırın. |
+| `search` | `repo`, `q`, `type?` (`all`, `code`, `path`, `symbol`, `docs`, `commits`, `findings`, `pulls`, `tasks`, `releases`), `ref?`, `mode?` (`text`/`regex`), `case?`, `exact?`, `path?`, `ext?`, `kind?`, `branch?`, `section?`, `limit?`, `offset?`, `context?` | Sürətli dəqiq axtarış. Nəticələr yalnız çağıranın oxuya bildiyi məzmundan ibarətdir və bir ref üçündür (kod/path/symbol üçün). `index.pending > 0` indeksləmənin hələ davam etdiyini və nəticələrin natamam ola biləcəyini bildirir. `index.skipped` üzrə faylların məzmunu axtarılmayıb. Lazım gəlsə, `read_file` istifadə edin. |
+| `get_file_outline` | `repo`, `path`, `ref?` | Bir faylın simvolları (ad, növ, sətir). `read_file`-dan əvvəl çağırın. Nəticədəki `status` faylın indeks vəziyyətini göstərir. |
 
 `search` parametrləri: `q` 1-200 simvol; `mode=regex` yalnız `code` üçün; `case=true` böyük/kiçik hərfi fərqləndirir; `exact=true` tam söz uyğunluğu (simvol və fayl adı üçün bərabərlik); `branch` `commits`, `findings`, `pulls` üçün branch filtri (kod/path/symbol üçün `ref` istifadə olunur); `section` `docs` üçün (docs, context, reports);
 `path` prefiks filtri (`src/payments/`); `ext` vergüllə uzantılar (`rs,ts`); `kind` simvol növü (function, method, class,

@@ -69,6 +69,13 @@ pub(super) static TOOLS: LazyLock<[Tool; 31]> = LazyLock::new(|| {
     let integer = json!({"type":"integer"});
     let line_number = json!({"type":"integer","minimum":1});
     let object = json!({"type":"object"});
+    let skip_reason = json!({"type":"string","enum":["binary","too_large","error"]});
+    let coverage = json!({"type":"object","required":["pending","skipped","skippedPaths","maxFileBytes"],
+        "properties":{"pending":integer,"maxFileBytes":integer,
+            "skipped":{"type":"object","required":["binary","tooLarge","error"],
+                "properties":{"binary":integer,"tooLarge":integer,"error":integer}},
+            "skippedPaths":{"type":"array","maxItems":20,"items":{"type":"object",
+                "required":["path","reason"],"properties":{"path":string,"reason":skip_reason}}}}});
     let page_size = json!({"type":"integer","minimum":1,"maximum":100,"default":30});
     let mut get_commit = read(
         "get_commit",
@@ -164,7 +171,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 31]> = LazyLock::new(|| {
         ),
         read(
             "search",
-            "Find code, paths, symbols, docs, commits, findings, pull requests, tasks, and releases the caller can read. Code, path, and symbol results are for one ref. Branch filters commits, findings, and pull requests. Docs covers docs, context, and reports. Use exact for whole words or equal file and symbol names. Each type returns a page. Use a single type to request later pages. index.pending > 0 means indexing is still running and results may be incomplete. Try symbol and path first, then code, and use synonyms in several short queries.",
+            "Find code, paths, symbols, docs, commits, findings, pull requests, tasks, and releases the caller can read. Code, path, and symbol results are for one ref. Branch filters commits, findings, and pull requests. Docs covers docs, context, and reports. Use exact for whole words or equal file and symbol names. Each type returns a page. Use a single type to request later pages. index.pending > 0 means indexing is still running and results may be incomplete. Files in index.skipped were NOT searched by content; use read_file if needed. Try symbol and path first, then code, and use synonyms in several short queries.",
             ("/search", None, &["q", "type", "ref", "mode", "case", "exact", "path", "ext", "kind", "section", "branch", "limit", "offset", "context"], Shape::Json),
             (
                 &["repo", "q"],
@@ -184,19 +191,20 @@ pub(super) static TOOLS: LazyLock<[Tool; 31]> = LazyLock::new(|| {
             ),
             (
                 &["query", "type", "ref", "commit", "index"],
-                json!({"query":string,"type":string,"ref":string,"commit":nullable_string,"index":object,
+                json!({"query":string,"type":string,"ref":string,"commit":nullable_string,"index":coverage,
                     "code":object,"path":object,"symbol":object,"docs":object,"commits":object,"findings":object,
                     "pulls":object,"tasks":object,"releases":object}),
             ),
         ),
         read(
             "get_file_outline",
-            "List symbols and line numbers for one file the caller can read at one ref. Use this before read_file to select a line range.              If indexed is false, the file has yet to be indexed.",
+            "List symbols and line numbers for one file the caller can read at one ref. Use this before read_file to select a line range. A pending status means the file is awaiting indexing. A binary, too_large, or error status explains why the file has no symbols.",
             ("/outline", None, &["path", "ref"], Shape::Json),
             (&["repo", "path"], json!({"repo":segment,"path":segment,"ref":string})),
             (
-                &["path", "ref", "commit", "indexed", "symbols"],
-                json!({"path":string,"ref":string,"commit":string,"indexed":{"type":"boolean"},"symbols":array}),
+                &["path", "ref", "commit", "indexed", "status", "symbols"],
+                json!({"path":string,"ref":string,"commit":string,"indexed":coverage,"symbols":array,
+                    "status":{"type":"string","enum":["text","binary","too_large","error","pending"]}}),
             ),
         ),
         read(
@@ -1115,6 +1123,8 @@ mod tests {
             task_repository_id: None,
             auth_method: crate::auth::Via::Bearer,
         };
+        let coverage = json!({"pending":0,"skipped":{"binary":0,"tooLarge":0,"error":0},
+            "skippedPaths":[],"maxFileBytes":1048576});
         let cases = [
             ("list_repositories", json!({}), json!([])),
             ("get_tree", json!({"repo":"r"}), json!({"entries":[]})),
@@ -1126,13 +1136,13 @@ mod tests {
             (
                 "search",
                 json!({"repo":"r","q":"demo","type":"pulls","exact":true,"branch":"feature/x","section":"reports"}),
-                json!({"query":"demo","type":"pulls","ref":"main","commit":null,"index":{"pending":0},
+                json!({"query":"demo","type":"pulls","ref":"main","commit":null,"index":coverage,
                     "pulls":{"total":0,"offset":0,"limit":20,"hasMore":false,"items":[]}}),
             ),
             (
                 "get_file_outline",
                 json!({"repo":"r","path":"file.txt"}),
-                json!({"path":"file.txt","ref":"main","commit":"abc","indexed":true,"symbols":[]}),
+                json!({"path":"file.txt","ref":"main","commit":"abc","indexed":coverage,"status":"text","symbols":[]}),
             ),
             (
                 "list_commits",

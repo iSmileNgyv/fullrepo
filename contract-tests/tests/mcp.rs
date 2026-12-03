@@ -597,7 +597,12 @@ fn search_tools_use_rest_permissions_and_read_a_line_range() {
     let result = data(call(&owner, "get_file_outline", outline.clone()));
     assert_eq!(result["path"], path);
     assert_eq!(result["commit"], head.id);
-    assert!(result["indexed"].is_boolean());
+    let status = result["status"].as_str().unwrap();
+    assert!(matches!(status, "pending" | "text"));
+    assert_eq!(result["indexed"]["pending"], usize::from(status == "pending"));
+    assert_eq!(result["indexed"]["skipped"], json!({"binary":0,"tooLarge":0,"error":0}));
+    assert_eq!(result["indexed"]["skippedPaths"], json!([]));
+    assert!(result["indexed"]["maxFileBytes"].is_u64());
     let file = call(&owner, "read_file", json!({"repo":repo.key,"path":path,"startLine":2,"endLine":2}));
     assert_eq!(file["isError"], false);
     assert_eq!(text(&file), "fn find_fixture() {}\n");
