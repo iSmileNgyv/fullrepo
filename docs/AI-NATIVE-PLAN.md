@@ -290,7 +290,11 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
   `GET /api/admin/search/snapshot-cache` (yalnız platform admin). Regression yoxdur; ən pis ssenaridə (50k fayl × 32 commit,
   16 istifadəçi) cache 128 MiB-da qaldı, RSS pik 326 MiB. Testlər: workspace 436/436, contract 226/226, clippy təmiz.
   Konfiqurasiya: `deploy/README.md` → Smart Search.
-- Növbəti addım: H+I+K prod deploy (migrasiyalar 0012, 0014; backup əvvəl).
+- 2026-12-03: **H + I + K prod-a deploy olundu** (image `d61943a`, rollback `fullrepo:prev` = `0b0c6cc`). Migrasiyalar 0012,
+  0014 tətbiq olundu, `pg_trgm` 1.6. Backup: yalnız `backups/*-pre-search-automation.sql.gz` saxlanılır (köhnələr silindi,
+  sahibin istəyi: backup/image zibili yığılmasın — hər deploy-da yalnız sonuncu backup və bir `prev` image qalsın).
+  İndeksator prod-da mövcud 9 768 blob-u fonda indeksləyir (xəta yoxdur, server RAM ~40 MiB).
+- Növbəti addım: sahib qərar verəcək.
 
 ## 9. İş qaydası
 
