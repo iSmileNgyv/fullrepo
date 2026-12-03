@@ -14,7 +14,10 @@ measurement is repeated. Project paths are arguments of the tools, never constan
 | Python | `/Users/ismile/IdeaProjects/FullRepo-bench/src/flask` | public clone |
 | Rust (secondary) | `/Users/ismile/IdeaProjects/FullRepo/cli` | analyzer was reviewed on it — report separately |
 
-Excluded everywhere: `.git`, `vendor`, `node_modules`, `dist`, `build`, `bin`, `obj`, `target`, `storage`, `.venv`,
+**File set (rule added after the first run found `.next/` build output and `.env` in the TS/C#/PHP copies):** if the
+project is a git repository, take exactly `git ls-files -co --exclude-standard` (tracked + untracked-not-ignored);
+otherwise walk the tree. In both cases also drop VCS metadata dirs (`.git`, `.vcs`, `.fullrepo`, `.hg`, `.svn`).
+Report per project: files taken, files dropped by the ignore rule (count + top directories). Additionally excluded everywhere: `.git`, `vendor`, `node_modules`, `dist`, `build`, `bin`, `obj`, `target`, `storage`, `.venv`,
 `venv`, files > 1 MiB, binary files (same rules as the search indexer).
 
 Output: `benchmarks/graph/results/<date>/` (JSON + one `summary.md`). Tools live in `benchmarks/graph/`.
