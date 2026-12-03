@@ -68,10 +68,11 @@ impl Symbol {
         json!({"name":self.name,"kind":self.kind,"line":self.line,"endLine":self.end_line,"hash":self.hash})
     }
 
-    /// Same matching as the graph: `Class.method` names the method, a plain name any symbol.
+    /// Same matching as the graph: `Class.method` names the method, a plain name any symbol. A Rust
+    /// method, named `impl Type.method`, also answers to `Type.method`.
     fn named(&self, name: &str) -> bool {
         if name.contains('.') {
-            self.name == name
+            self.name == name || self.name.strip_prefix("impl ") == Some(name)
         } else {
             self.plain == name
         }
@@ -522,7 +523,9 @@ async fn read(
     Input(reads): Input<Reads>,
 ) -> Result<Json<Value>> {
     let repo = authorized(&state.pool, &user, &key, Access::Read).await?;
-    let mut budget = check_reads(&reads, state.config.fullrepo.mcp.max_response_bytes)?;
+    // Room for the per-item header lines of the MCP text.
+    let max = state.config.fullrepo.mcp.max_response_bytes;
+    let mut budget = check_reads(&reads, max.saturating_sub(4096).max(1000))?;
     let reference = reads
         .reference
         .clone()
@@ -603,15 +606,22 @@ async fn read(
         let (mut content, start, mut end) = slice_lines(text, start, end);
         result["totalLines"] = json!(analysis.lines);
         if content.len() > budget {
-            // Cut at the last whole line that fits; the caller continues from endLine + 1.
+            // Cut at the last whole line that fits; the caller continues from endLine + 1. Later
+            // items are omitted so that the answer stays in request order.
             let cut = content[..content.floor_char_boundary(budget)]
                 .rfind('\n')
                 .map_or(0, |at| at + 1);
+            budget = 0;
+            if cut == 0 {
+                omitted.push(item.path.clone());
+                continue;
+            }
             end = start + content[..cut].matches('\n').count() as u32 - 1;
             content.truncate(cut);
             result["truncated"] = json!(true);
+        } else {
+            budget -= content.len();
         }
-        budget -= content.len();
         result["startLine"] = json!(start);
         result["endLine"] = json!(end);
         result["content"] = json!(content);

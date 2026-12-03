@@ -312,3 +312,74 @@ async fn mcp_answers_leave_out_repeated_and_derived_fields() {
     .unwrap();
     server.close().await;
 }
+
+#[tokio::test]
+async fn read_files_handles_same_named_symbols_and_the_byte_limit_in_order() {
+    run(|http| {
+        let repo = http.new_repo();
+        let long_line = format!("{}\n", "x".repeat(1500));
+        let small: String = (1..=30).map(|n| format!("row {n:02}\n")).collect();
+        push1(
+            &repo,
+            "main",
+            None,
+            "one",
+            &[
+                (
+                    "a.cs",
+                    b"class A {\n  int F(int x) {\n    return x;\n  }\n  int F(string s) {\n    return 1;\n  }\n}\n",
+                ),
+                (
+                    "a.rs",
+                    b"struct A;\nstruct B;\nimpl A {\n    fn new() -> Self { A }\n}\nimpl B {\n    fn new() -> Self { B }\n}\n",
+                ),
+                ("long.txt", long_line.as_bytes()),
+                ("small.txt", small.as_bytes()),
+                ("tiny.txt", b"t\n"),
+            ],
+        );
+        let read = |body: Value| repo.post("/context/read", &body).send().ok();
+
+        // Overloads share Class.method: refused with each range, which can then be read by lines.
+        let overloads = read(json!({"files":[{"path":"a.cs","symbol":"A.F"}]}));
+        assert_eq!(overloads["files"][0]["error"], "ambiguous_symbol");
+        assert_eq!(
+            overloads["files"][0]["matches"],
+            json!([{"name":"A.F","line":2,"endLine":4},{"name":"A.F","line":5,"endLine":7}])
+        );
+        // Rust methods answer to Type.method as well as to their graph name.
+        let rust = read(json!({"files":[
+            {"path":"a.rs","symbol":"B.new"},{"path":"a.rs","symbol":"impl A.new"},{"path":"a.rs","symbol":"new"}]}));
+        assert_eq!(rust["files"][0]["content"], "    fn new() -> Self { B }\n");
+        assert_eq!(rust["files"][1]["content"], "    fn new() -> Self { A }\n");
+        assert_eq!(rust["files"][2]["error"], "ambiguous_symbol");
+
+        // A cut item ends the content: later items are omitted even if they would fit.
+        let cut = read(json!({"files":[{"path":"small.txt"},{"path":"tiny.txt"},{"path":"a.cs","symbol":"A"}],"maxBytes":1000}));
+        assert_eq!(cut["files"][0]["content"], small, "fits whole");
+        let cut = read(json!({"files":[{"path":"small.txt"},{"path":"long.txt"},{"path":"tiny.txt"}],"maxBytes":1000}));
+        assert_eq!(cut["files"].as_array().unwrap().len(), 1, "{cut}");
+        assert_eq!(cut["omitted"], json!(["long.txt", "tiny.txt"]));
+        // A first line longer than the budget is omitted, never returned empty.
+        let long = read(json!({"files":[{"path":"long.txt"},{"path":"tiny.txt"}],"maxBytes":1000}));
+        assert_eq!(long["files"], json!([]));
+        assert_eq!(long["omitted"], json!(["long.txt", "tiny.txt"]));
+        assert_eq!(long["truncated"], true);
+        let partial = read(json!({"files":[{"path":"small.txt"},{"path":"tiny.txt"}],"maxBytes":1000}));
+        assert_eq!(partial["omitted"], json!([]));
+        // Errors and unchanged files cost no content and are still answered after the limit.
+        let after = read(json!({"files":[{"path":"long.txt"},{"path":"missing.txt"},
+            {"path":"tiny.txt","knownHash":sha256_hex(b"t\n")}],"maxBytes":1000}));
+        assert_eq!(after["omitted"], json!(["long.txt"]));
+        assert_eq!(after["files"][0]["error"], "file_not_found");
+        assert_eq!(after["files"][1]["unchanged"], true);
+
+        // The ceiling leaves room for the MCP text headers.
+        expect_error(
+            repo.post("/context/read", &json!({"files":[{"path":"tiny.txt"}],"maxBytes":262144})).send(),
+            400,
+            "invalid_request",
+        );
+    })
+    .await;
+}

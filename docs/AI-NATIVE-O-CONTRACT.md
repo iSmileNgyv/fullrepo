@@ -16,6 +16,14 @@ limitləri client verir). Hansı alətin işlədiləcəyinə AI qərar verir.
   MCP mətni: başlıq sətri + xam məzmun.
 - MCP alət sayı 39. Təlimatda `read_files` seçim kimi qeyd olunur.
 
+## Qəbuldan sonra (2026-12-03)
+- Kompakt format default qalır, legacy rejim yoxdur: repo daxilindəki client-lər (web, VS Code, CLI, benchmark skriptləri)
+  çıxarılan sahələri oxumur; AI Hub inteqrasiyası REST + webhook-dur. Dəyişikliklər `docs/MCP.md` → "Cavab formatı
+  dəyişiklikləri" və `contract-tests/API.md` 4.10-da.
+- `read_files`: kəsilən elementdən sonrakılar `omitted` (sıra qorunur), ilk sətri sığmayan element boş qaytarılmır,
+  `maxBytes` ≤ cavab limiti − 4096 (MCP mətn başlıqları üçün). Rust method-u `Type.method` ilə də tapılır; overload-lar
+  `ambiguous_symbol` + aralıqlar.
+
 ## Təhlükəsizlik və izolyasiya
 `/context/read`: `authorized(.., Read)`, ref və blob yalnız həmin repository-də; başqa repo-nun commit-i 404, faylı
 `file_not_found`; icazəsiz istifadəçi 403/404 (testdə). Audit-də `context.read` oxuma kimi, məzmun yazılmır.

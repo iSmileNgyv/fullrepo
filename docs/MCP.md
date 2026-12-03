@@ -261,6 +261,23 @@ curl -s "$URL" "${H[@]}" -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","para
 Etibarsız və ya yoxdur token 401 və `WWW-Authenticate: Bearer resource_metadata=...` qaytarır.
 `initialize`-dan sonra `MCP-Protocol-Version` header-i göndərmək tövsiyə olunur (yoxdursa 2025-03-26 rejimi).
 
+## Cavab formatı dəyişiklikləri
+
+**O (2026-12-03) — kompakt cavablar (default).** Yalnız MCP cavabları; REST cavabları dəyişməyib. Çıxarılan sahələr ya təkrardır,
+ya başqa sahədən alınır, ya da parametrlə qaytarılır:
+
+| Alət | Çıxarılan sahə | Haradan alınır |
+|---|---|---|
+| `list_commits` | hər commit-də `files` (bütün ağacın path → hash xəritəsi), null sahələr (`mergeParent`, kök commit-in `parent`, `authorUid`) | `includeFiles: true`; və ya `get_commit`, `get_tree` |
+| `get_tree` | `repoKey`, hər elementdə `url`, qovluqlarda `blobHash: null` | `repo` arqumenti; `url` = `/api/repositories/{repo}/blobs/{blobHash}` |
+| `search` | hər nəticədə `commit` | cavabın yuxarısındakı `commit` (eyni dəyər) |
+| `get_dependencies`, `find_references`, `get_impact`, `get_changes_since`, `get_code_context` | simvol obyektlərində faylın öz `path`-ı | simvolun aid olduğu obyektin `path`-ı |
+
+Yeni: `get_tree` `offset`/`nextOffset`, `get_commit` `includeFiles` (default `true`, əvvəlki kimi), `compare` `paths`, `read_files`.
+Repo daxilindəki client-lər yoxlanıb: web (yalnız qoşulma konfiqurasiyası), VS Code extension və CLI (REST), benchmark skriptləri
+(cavabı olduğu kimi modelə ötürür) çıxarılan sahələrdən asılı deyil; AI Hub inteqrasiyası REST + webhook üzərindədir. Ona görə
+köhnə formanı qaytaran rejim yoxdur.
+
 ## Status
 
 Yoxlanılıb:

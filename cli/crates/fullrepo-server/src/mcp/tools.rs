@@ -154,7 +154,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
             "properties":{"unchanged":{"const":true}}}));
     let mut read_files = read(
         "read_files",
-        "Read several files, line ranges or symbols of one ref in one call (up to 20). Per item give path and optionally startLine/endLine, or symbol (a name or Class.method: its whole range, no outline needed), and knownHash (an unchanged file returns unchanged=true without content). Content is cut at maxBytes in total, at whole lines: truncated items show their endLine, omitted lists items that did not fit. A failing item has error (file_not_found, symbol_not_found, ambiguous_symbol with matches, binary, too_large, not_analyzed) and does not fail the others.",
+        "Read several files, line ranges or symbols of one ref in one call (up to 20). Per item give path and optionally startLine/endLine, or symbol (a name or Class.method, Rust also Type.method: its whole range, no outline needed; several definitions with that name give ambiguous_symbol with their line ranges), and knownHash (an unchanged file returns unchanged=true without content). Content is cut at maxBytes in total, at whole lines: a truncated item shows its endLine and every later item is listed in omitted (in request order). A failing item has error (file_not_found, symbol_not_found, ambiguous_symbol with matches, binary, too_large, not_analyzed) and does not fail the others.",
         ("/context/read", None, &[], Shape::Json),
         (
             &["repo", "files"],
@@ -162,7 +162,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
                 "files":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","required":["path"],
                     "additionalProperties":false,"properties":{"path":segment,"startLine":line_number,"endLine":line_number,
                         "symbol":segment,"knownHash":segment}}},
-                "maxBytes":{"type":"integer","minimum":1000,"default":100000,"description":"Content bytes in total."}}),
+                "maxBytes":{"type":"integer","minimum":1000,"default":100000,"description":"Content bytes in total, at most the response limit minus 4096."}}),
         ),
         (
             &["ref", "commit", "files"],
