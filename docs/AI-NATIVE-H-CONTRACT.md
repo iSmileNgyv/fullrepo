@@ -1,0 +1,184 @@
+# Phase H contract — Smart Search
+
+Shared contract for H1–H4 of `docs/AI-NATIVE-PLAN.md`. Goal: an AI (ChatGPT, Claude via MCP) finds the
+right file/symbol/doc/commit/finding **without reading the whole repository**. The server does fast,
+exact search; the *semantic* part (understanding what to look for, rephrasing, combining results) is done
+by the connected AI — decision 2 ("the brain is the AI"). No embeddings, no pgvector, no external services.
+The web UI uses the same REST API.
+
+**Permission rule (decision 5, mandatory):** a search result may only contain what the same caller could
+already read through the existing API (`read_file`, `read_doc`, `get_finding`, `get_commit`). Every search
+endpoint checks repo **read** permission via `authorized(..., Access::Read)`, exactly like the other read
+handlers. If read restrictions per path are added later, search must filter through the same function —
+put the per-path check behind one helper `search::visible(policy, path) -> bool` (today: always true after
+the repo read check) so there is one place to change.
+
+## H1. Index + full-text
+
+Migration `0012_search.sql`:
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+
+-- One row per text blob. Filled by a background indexer; deleted together with the blob (gc).
+CREATE TABLE fullrepo_search_blobs (
+    blob_id       bigint PRIMARY KEY REFERENCES fullrepo_blobs(id) ON DELETE CASCADE,
+    repository_id bigint NOT NULL,
+    hash          varchar(128) NOT NULL,
+    status        varchar(16) NOT NULL CHECK (status IN ('text','binary','too_large','error')),
+    content       text,              -- only for status 'text'
+    lines         integer,
+    indexed_at    timestamp NOT NULL
+);
+CREATE INDEX search_blobs_repo_hash_idx ON fullrepo_search_blobs (repository_id, hash);
+CREATE INDEX search_blobs_content_trgm ON fullrepo_search_blobs USING gin (content gin_trgm_ops);
+
+CREATE TABLE fullrepo_search_symbols (
+    blob_id bigint NOT NULL REFERENCES fullrepo_search_blobs(blob_id) ON DELETE CASCADE,
+    name    varchar(255) NOT NULL,
+    kind    varchar(16) NOT NULL,   -- function|method|class|struct|interface|trait|enum|type|const|module
+    line    integer NOT NULL
+);
+CREATE INDEX search_symbols_blob_idx ON fullrepo_search_symbols (blob_id);
+CREATE INDEX search_symbols_name_trgm ON fullrepo_search_symbols USING gin (lower(name) gin_trgm_ops);
+
+CREATE INDEX docs_title_trgm   ON fullrepo_doc_pages USING gin (title gin_trgm_ops);
+CREATE INDEX commits_msg_trgm  ON fullrepo_commits   USING gin (message gin_trgm_ops);
+```
+(Docs content: index whatever column holds the current page content; if content lives only in
+`fullrepo_doc_versions`, add a trgm index there. Findings: trgm on `title` is enough; description via ILIKE.)
+
+**Indexer** — new module `src/search.rs`, background task spawned in `main.rs` like `gc::run` /
+`webhooks::run` (same `stop` handling):
+- Loop: select up to 200 `fullrepo_blobs` rows with no `fullrepo_search_blobs` row (`LEFT JOIN … IS NULL`,
+  `ORDER BY id`), read each with the existing blob reader (handles storage/compression like `files::read_blob`),
+  classify: size > `fullrepo.search.max-file-bytes` (default 1 MiB) → `too_large`; contains NUL in the first
+  8 KiB or not valid UTF-8 → `binary`; read error → `error` (logged without content); else `text` + `lines`
+  + symbols (H2). Insert in one transaction per batch. Sleep `fullrepo.search.interval-ms` (default 2000) when
+  nothing to do. Config `fullrepo.search.enabled` (default true; env `FULLREPO_SEARCH_ENABLED`).
+- Indexer never blocks push. Nothing in push/commit code changes.
+- Existing blobs on prod get indexed by the same loop after deploy (backfill is automatic).
+
+**Search scope = one snapshot.** Code/path/symbol search runs over the files of one ref (`ref` param, default
+= repo default branch), resolved with `load_commit_ref`; the snapshot's `files` map (path → hash) is the
+universe. Only hashes in that map are considered; results are reported by **path**, never by hash alone.
+
+`GET /api/repositories/{key}/search` — permission **read**.
+
+| param | values | default |
+|---|---|---|
+| `q` | 1–200 chars (required, trimmed) | — |
+| `type` | `code`, `path`, `symbol`, `docs`, `commits`, `findings`, `all` | `all` |
+| `ref` | branch / tag / commit (code, path, symbol only) | default branch |
+| `mode` | `text` (literal) or `regex` (code only) | `text` |
+| `case` | `true` = case-sensitive | `false` |
+| `path` | path prefix filter, e.g. `src/payments/` (code, path, symbol, findings) | — |
+| `ext` | comma list of extensions, e.g. `rs,ts` (code, path, symbol) | — |
+| `kind` | symbol kind filter (symbol only) | — |
+| `limit` | 1–100 per type | 20 (`all`: 5 per type) |
+| `offset` | ≥ 0 (single type only; 400 for `all`) | 0 |
+| `context` | 0–5 lines around each code match | 2 |
+
+Errors: 400 `invalid_request` with `field` for bad params; invalid regex → 400 `invalid_regex`. Each query
+runs with `SET LOCAL statement_timeout` = `fullrepo.search.timeout-ms` (default 3000); timeout → 400
+`search_timeout` ("narrow the query").
+
+Matching:
+- `code`: Postgres `strpos`/`ILIKE` (text) or `~` / `~*` (regex, validated first with the Rust `regex` crate,
+  max 200 chars) on `content`, limited to the snapshot hashes. Line numbers and snippets computed in Rust.
+  Per file at most 5 matches returned (`matchCount` = total in file). Order: files with more matches first,
+  then path. Snippet lines are cut to 300 chars.
+- `path`: case-insensitive substring on snapshot paths (in Rust, no DB). Exact file name match first, then
+  shorter paths.
+- `symbol`: H2.
+- `docs`: non-archived pages, title or current content ILIKE; snippet = first matching line. Fields from Docs.
+- `commits`: `message` ILIKE in this repo (all branches), newest first.
+- `findings`: title/description/path ILIKE, all statuses, newest first.
+
+Response:
+```json
+{"query": "charge", "type": "all", "ref": "main", "commit": "<id>",
+ "index": {"pending": 0},
+ "code":     {"total": 7, "truncated": false, "items": [
+   {"path": "src/payments/charge.rs", "matchCount": 3,
+    "matches": [{"line": 42, "text": "fn charge(amount: i64) {", "before": ["…"], "after": ["…"]}]}]},
+ "path":     {"total": 1, "items": [{"path": "src/payments/charge.rs"}]},
+ "symbol":   {"total": 1, "items": [{"name": "charge", "kind": "function", "path": "src/payments/charge.rs", "line": 42}]},
+ "docs":     {"total": 1, "items": [{"id": 3, "section": "docs", "slug": "payments", "title": "Payments", "snippet": "…", "outdated": false}]},
+ "commits":  {"total": 2, "items": [{"id": "<commit>", "branch": "main", "message": "…", "createdAt": "…"}]},
+ "findings": {"total": 1, "items": [{"id": 5, "title": "…", "severity": "high", "status": "open", "path": "…", "lineStart": 40}]}}
+```
+- Only the requested type keys are present (all six for `all`). `total` may be a lower bound when
+  `truncated: true` (code search stops scanning after 1000 matching files).
+- `index.pending` = number of snapshot hashes not yet in `fullrepo_search_blobs` (so the AI/UI knows results
+  may be incomplete). `commit` = resolved commit ID.
+- Audit: one event `search` per request (details `{type, ref}` only — **never the query text**, it can
+  contain secrets). MCP calls are already audited as `mcp.call`; do not add a second event for them.
+
+## H2. Symbols
+
+Extracted at index time by line-based regexes per extension (no tree-sitter). Keep it in one table-driven
+function `symbols(ext, content) -> Vec<(name, kind, line)>`, max 2000 per file, names ≤ 255 chars:
+- `rs`: `fn`, `struct`, `enum`, `trait`, `type`, `const`/`static`, `mod` (`impl` blocks are skipped)
+- `ts`,`tsx`,`js`,`jsx`,`mjs`: `function`, `class`, `interface`, `type X =`, `enum`, exported `const X =`
+  (arrow functions `const x = (...) =>` → `function`)
+- `py`: `def` (indented → `method`), `class`
+- `go`: `func` (with receiver → `method`), `type X struct|interface`
+- `java`,`kt`,`cs`: `class`, `interface`, `enum`, methods (best effort)
+- `php`: `function`, `class`, `interface`, `trait`; `rb`: `def`, `class`, `module`
+- `c`,`h`,`cpp`,`hpp`: function definitions at column 0 (best effort), `struct`, `class`
+- others: none.
+
+`type=symbol`: match on `lower(name)`: exact match first, then prefix, then substring; filter `kind`, `path`,
+`ext`; only blobs in the snapshot. Each symbol hash may appear at many paths → one item per path.
+
+`GET /api/repositories/{key}/outline?ref=&path=` — permission **read**: symbols of one file, ordered by line:
+`{"path","ref","commit","indexed": true|false,"symbols":[{"name","kind","line"}]}`. 404 `file_not_found` like
+the file API.
+
+## H3. "Semantic" search = AI-driven
+
+No server-side semantic model. H3 is delivered as:
+- MCP tool descriptions + `initialize` instructions that tell the AI how to search well: search `symbol`
+  and `path` first, then `code`, try synonyms/several short queries, use `outline` before `read_file`,
+  read only the lines it needs.
+- `read_file` gets optional `startLine`/`endLine` (1-based, inclusive; `structuredContent` adds
+  `startLine`, `endLine`, `totalLines`) so the AI can read just the matched region. Existing behaviour
+  without these args is unchanged. Implement on the REST side the read_file tool already uses (query
+  params, ignored by raw downloads).
+
+## H4. MCP tools
+
+| tool | input | REST | flags |
+|---|---|---|---|
+| `search` | `{repo, q, type?, ref?, mode?, case?, path?, ext?, kind?, limit?, offset?, context?}` | GET /search | read-only |
+| `get_file_outline` | `{repo, path, ref?}` | GET /outline | read-only |
+| `read_file` (changed) | + `startLine?`, `endLine?` | as before | read-only |
+
+Tool count becomes **28**. Descriptions must say: results are limited to what the caller can read; results
+are for one ref; `index.pending > 0` means indexing is still running. Update `initialize` instructions with
+2–3 sentences on the search strategy above.
+
+## Web UI
+
+- Repo tab **"Search"** (`:repo/search?q=&type=&ref=`): search box, type tabs with counts (All, Code, Files,
+  Symbols, Docs, Commits, Findings), ref selector (branches), options (regex, case, path prefix). Code results:
+  path link → file view at the line (`#L42` if the blob view supports it, else just the file), snippet with
+  the match highlighted. Docs/commits/findings link to their existing pages. Notice when `index.pending > 0`
+  ("Indexing in progress, results may be incomplete").
+- Global: pressing `/` on any repo page focuses a small search box in the repo header that opens the Search tab.
+- File view: optional "Outline" side panel from `/outline` (collapsible); click → scroll to line.
+
+## Docs
+
+- `docs/MCP.md` is outdated (lists 11 tools, status section from phase B). Rewrite the tool table with **all
+  28 tools** grouped (Repo / Findings / Docs / Rules / Tasks / Reports / Search), short "how an AI should
+  search" section, and update Status (ChatGPT OAuth tested on prod 2026-12-02; claude.ai client exists,
+  not tested). Keep the auth/limits/audit/curl sections, fix only what is wrong.
+
+## Tests
+
+- Server/contract tests: index a small repo (wait for indexer or call an internal `index_pending(pool)` once
+  in tests), then: code text + regex + case, invalid regex 400, path, ext and prefix filters, ref = other
+  branch shows only that branch's files, symbol exact/prefix + kind, outline, docs/commits/findings,
+  `all` shape, user without read → 404/403 like other endpoints, binary and too-large files not returned,
+  audit event has no query text, `read_file` line range, MCP `tools/list` has 28 tools.
