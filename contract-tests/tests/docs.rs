@@ -16,6 +16,7 @@ fn page(full: bool) -> T {
         ("parentId", T::OptInt),
         ("slug", T::Str),
         ("title", T::Str),
+        ("stats", T::Any),
         ("position", T::Int),
         ("version", T::Int),
         ("outdated", T::Bool),
@@ -43,6 +44,7 @@ fn page_history_markers_and_archive_wire_shapes() {
     assert_shape(&created, &page(true));
     assert_eq!(created["slug"], "how-things-work");
     assert_eq!(created["position"], 2);
+    assert!(created["stats"].is_null());
     assert_eq!(created["version"], 1);
     assert_eq!(created["paths"], json!([]));
     let path = format!("/docs/{}", created["id"]);
