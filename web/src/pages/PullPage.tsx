@@ -12,6 +12,8 @@ import { DiffView } from '../components/DiffView'
 import { FindingSeverityBadge, FindingStatusBadge } from '../components/findingParts'
 import { BranchFlow, PullStatusBadge } from '../components/pullParts'
 import { useRepoCtx } from '../components/RepoLayout'
+import { runName, RunOutputs } from '../components/automationRuns'
+import { RunStatusBadge } from '../components/automationParts'
 import { RuleDetailList, ruleLabels } from '../components/ruleParts'
 import { Badge, Box, btn, btnPrimary, CommitLink, Empty, ErrorBox, input, Spinner } from '../components/ui'
 
@@ -146,6 +148,35 @@ function FindingsPanel({ repo, pr }: { repo: string; pr: PullRequest }) {
         )}
       </Box>
     </div>
+  )
+}
+
+function ReviewRuns({ repo, pr }: { repo: string; pr: PullRequest }) {
+  const runs = useQuery({
+    queryKey: ['automation-runs', repo, 'pull', pr.id],
+    queryFn: async () => (await api.automationRuns(repo, { limit: 100 })).filter((r) => r.context?.pull?.id === pr.id),
+    refetchInterval: 20_000,
+  })
+  const names = useQuery({ queryKey: ['automations', repo], queryFn: () => api.automations(repo) })
+  if (runs.isPending || runs.isError || runs.data.length === 0) return null
+  const map = new Map((names.data ?? []).map((a) => [a.id, a]))
+  const reviews = runs.data.filter((r) => (r.automationKind ?? map.get(r.automationId)?.kind) === 'pr_review')
+  if (reviews.length === 0) return null
+  return (
+    <Box title="Automated reviews">
+      <ul>
+        {reviews.map((run) => (
+          <li key={run.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-3 py-2 text-sm last:border-b-0">
+            <span className="font-medium">{runName(run, new Map([...map].map(([id, a]) => [id, a.name])))}</span>
+            <RunStatusBadge status={run.status} />
+            <time className="text-xs text-muted" dateTime={run.createdAt} title={fullDate(run.createdAt)}>{timeAgo(run.createdAt)}</time>
+            {run.status === 'pending' && <span className="text-xs text-muted">Waiting for an agent</span>}
+            {run.error && <span className="text-xs text-bad wrap-anywhere">{run.error}</span>}
+            <RunOutputs repo={repo} outputs={run.outputs} />
+          </li>
+        ))}
+      </ul>
+    </Box>
   )
 }
 
@@ -442,6 +473,7 @@ export default function PullPage() {
       )}
       {setStatus.isError && <ErrorBox error={setStatus.error} />}
 
+      <ReviewRuns repo={key} pr={pr} />
       <ReviewControls key={`${key}/${pr.id}`} repo={key} pr={pr} canPush={p?.canPush === true} canMerge={p?.canMerge === true} onDone={refresh} />
       {open && perms && !p?.canMerge && <p className="text-sm text-muted">You do not have permission to merge this pull request.</p>}
 

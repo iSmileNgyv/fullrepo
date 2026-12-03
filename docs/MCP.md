@@ -16,7 +16,7 @@ Streamable HTTP (`POST /mcp`, hər sorğuya JSON cavab, sessiya və SSE yoxdur; 
 
 ## Alətlər
 
-Cəmi 28 alət. Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (`list_repositories`, `get_task_scope`,
+Cəmi 31 alət. Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (`list_repositories`, `get_task_scope`,
 `finish_task` istisnadır). Yazma alətləri `readOnlyHint: false` ilə işarələnir və REST ilə eyni icazə/qayda yoxlamalarından keçir.
 
 ### Repo
@@ -74,6 +74,14 @@ Cəmi 28 alət. Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (
 |---|---|---|
 | `get_repo_stats` | `repo`, `from?`, `to?` (UTC, `YYYY-MM-DD`) | Aralıq üzrə statistika. Şərh yazmazdan əvvəl çağırın, yalnız buradakı rəqəmlərdən istifadə edin. |
 | `write_report` | `repo`, `from`, `to`, `commentary`, `title?` | Hesabatı saxlayır (`push`). Server statistikanı özü hesablayıb əlavə edir. |
+
+### Automation
+
+| Alət | Arqumentlər | Nə edir |
+|---|---|---|
+| `list_automation_runs` | `repo?`, `status?` (default `pending`), `limit?` | Avtomatlaşdırma run-ları. `repo` verilməsə, oxuya bildiyiniz bütün repozitoriyaların növbəsi (bir agent bir neçə repozitoriyaya xidmət edə bilər). |
+| `claim_automation_run` | `repo`, `runId` | Bir `pending` run-ı götürür (`running` olur). Cavabda `instructions`, `context`, `leaseExpiresAt`. Run artıq götürülübsə 409 `run_not_pending`. |
+| `complete_automation_run` | `repo`, `runId`, `status` (completed, failed), `summary`, `outputs?`, `error?` | Run-ı bitirir. `outputs`: `{findings, docs, reports}` - yalnız bu token-in run götürüldükdən sonra yaratdığı id-lər. Ətraflı: [AUTOMATION.md](AUTOMATION.md). |
 
 ### Search
 
