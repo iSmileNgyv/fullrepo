@@ -1319,3 +1319,83 @@ async fn real_analysis_mcp_tools_answer_with_the_same_facts_as_rest() {
     .await;
     server.close().await;
 }
+
+#[tokio::test]
+async fn generated_files_stay_out_of_the_graph_and_of_code_search() {
+    let server = Server::start().await;
+    let http = Http::new(&server);
+    let repo = Arc::new(step(move || http.new_repo()).await);
+    let pushed = Arc::clone(&repo);
+    let files = world(&[
+        (
+            ".gitattributes",
+            "gen/** linguist-generated\ngen/keep.ts -linguist-generated\n",
+        ),
+        (
+            "src/main.ts",
+            "import { render } from '../gen/client';\nexport function run() { render(); }\n",
+        ),
+        ("gen/client.ts", "export function render() {}\n"),
+        ("gen/keep.ts", "export function render() {}\n"),
+    ]);
+    step(move || push_world(&pushed, None, "generated", &files)).await;
+    settle(&server.state).await;
+    step(move || {
+        let status = graph(&repo, "status", &[]);
+        assert_eq!(status["coverage"]["generated"], 1, "{status}");
+        assert_eq!(status["coverage"]["analyzed"], 2, "{status}");
+        let client = graph(&repo, "file", &[("path", "gen/client.ts")]);
+        assert_eq!(
+            (client["analyzed"].clone(), client["reason"].clone()),
+            (json!(false), json!("generated"))
+        );
+        // The import still names the file; no symbol of it is linked.
+        let main = graph(&repo, "file", &[("path", "src/main.ts")]);
+        assert!(
+            listed(&main, "uses")
+                .iter()
+                .all(|edge| edge["symbol"] != "render"),
+            "{main}"
+        );
+
+        let found = repo
+            .get("/search")
+            .query("q", "render")
+            .query("type", "code")
+            .send()
+            .ok();
+        let paths: Vec<&str> = found["code"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["path"].as_str().unwrap())
+            .collect();
+        assert!(
+            paths.contains(&"gen/keep.ts") && !paths.contains(&"gen/client.ts"),
+            "{found}"
+        );
+        assert_eq!(found["index"]["skipped"]["generated"], 1, "{found}");
+        assert!(
+            has(
+                &listed(&found["index"], "skippedPaths"),
+                json!({"path":"gen/client.ts","reason":"generated"})
+            ),
+            "{found}"
+        );
+        // Path search and reading still work.
+        let by_path = repo
+            .get("/search")
+            .query("q", "client")
+            .query("type", "path")
+            .send()
+            .ok();
+        assert!(
+            by_path["path"]["items"]
+                .to_string()
+                .contains("gen/client.ts"),
+            "{by_path}"
+        );
+    })
+    .await;
+    server.close().await;
+}

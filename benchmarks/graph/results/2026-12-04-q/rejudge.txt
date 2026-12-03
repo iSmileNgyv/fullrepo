@@ -1,0 +1,43 @@
+## flask
+  ambiguous / correct / gone 1
+  ambiguous / unclear / gone 1
+  ambiguous / wrong / gone 18
+  candidate / correct / now resolved 10
+  candidate / unclear / gone 4
+  candidate / wrong / gone 6
+  dynamic / correct / kept 12
+  dynamic / wrong / gone 8
+  resolved / correct / kept 40
+  exact: 324 -> 324
+  resolved: 195 -> 550
+  candidate: 37 -> 1
+  ambiguous: 67 -> 2
+  dynamic: 27 -> 16
+  refs: 3773 -> 3636
+## ripgrep
+  ambiguous / correct / gone 3
+  ambiguous / wrong / gone 17
+  candidate / correct / gone 1
+  candidate / correct / now resolved 3
+  candidate / wrong / gone 16
+  resolved / correct / kept 40
+  exact: 370 -> 373
+  resolved: 608 -> 1854
+  candidate: 68 -> 0
+  ambiguous: 33 -> 0
+  dynamic: 0 -> 0
+  refs: 12114 -> 15844
+## fullrepo-cli
+  ambiguous / skipped 2
+  ambiguous / wrong / gone 18
+  candidate / correct / now resolved 17
+  candidate / skipped 1
+  candidate / wrong / gone 2
+  resolved / correct / kept 35
+  resolved / skipped 5
+  exact: 828 -> 903
+  resolved: 1967 -> 4588
+  candidate: 480 -> 6
+  ambiguous: 269 -> 4
+  dynamic: 14 -> 13
+  refs: 26473 -> 30614

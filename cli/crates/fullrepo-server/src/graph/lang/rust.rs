@@ -452,16 +452,64 @@ pub(super) fn module<'a>(
             }
             parent_path
         }
-        _ => workspace_root(l, first)?,
+        // Uniform paths: a module declared in this file (`mod common; use common::*;`) comes
+        // before a crate of the same name.
+        _ => match l.facts(path, Lang::Rust).and_then(|f| {
+            f.imports.iter().find(|i| {
+                i.kind == ImportKind::ModDecl && i.names.first().is_some_and(|n| n.name == first)
+            })
+        }) {
+            Some(declared) => mod_path(l, path, declared)?,
+            None => workspace_root(l, first)?,
+        },
     };
     while let Some(&name) = parts.peek() {
-        let Some(next) = child(l, &target, name) else {
+        if let Some(next) = child(l, &target, name) {
+            target = next;
+        } else if l.facts(&target, Lang::Rust).is_some_and(|f| {
+            f.symbols
+                .iter()
+                .any(|s| s.name == name && s.kind == "module")
+        }) {
+            // An inline `mod name { .. }`: its items are in the same file.
+        } else if let Some(next) = reexported_module(l, &target, name) {
+            target = next;
+        } else {
             break;
-        };
-        target = next;
+        }
         parts.next();
     }
     Some((target, parts.collect()))
+}
+
+/// The file of a module that `path` re-exports as `name` (`pub use crate::sink::sinks;`).
+fn reexported_module(l: &mut Linker<'_>, path: &str, name: &str) -> Option<String> {
+    if l.hops >= super::REEXPORT_DEPTH {
+        return None;
+    }
+    let facts = l.facts(path, Lang::Rust)?;
+    let import = facts.imports.iter().find(|i| {
+        i.kind == ImportKind::Module
+            && !i.glob
+            && i.names.first().is_some_and(|n| local_name(i, n) == name)
+    })?;
+    l.hops += 1;
+    let mut bindings = Vec::new();
+    resolve(l, path, import, &mut bindings);
+    l.hops -= 1;
+    let (_, target, remote) = bindings.into_iter().find(|(local, _, _)| local == name)?;
+    match remote {
+        None => Some(target),
+        // The re-exported item is an inline module of that file.
+        Some(remote) => l
+            .facts(&target, Lang::Rust)
+            .is_some_and(|f| {
+                f.symbols
+                    .iter()
+                    .any(|s| s.name == remote && s.kind == "module")
+            })
+            .then_some(target),
+    }
 }
 
 pub(super) fn resolve(
@@ -493,11 +541,15 @@ pub(super) fn resolve(
         return fallback;
     };
     if !rest.is_empty() {
-        return if import.glob {
-            fallback
-        } else {
-            exact(vec![target], fallback)
-        };
+        if import.glob {
+            return fallback;
+        }
+        // The name is bound by this import even if the rest of the path (an item, a re-exported
+        // crate alias) is not a file: no other definition is guessed for it.
+        if let Some(name) = name.filter(|n| n.name != "self") {
+            bindings.push((bound(name).into(), target.clone(), Some(name.name.clone())));
+        }
+        return exact(vec![target], fallback);
     }
     if let Some(name) = name {
         let local = if name.name == "self" && name.alias.is_none() {

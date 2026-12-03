@@ -84,9 +84,8 @@ pub(super) fn imports(e: &mut Extraction<'_>, i: usize) -> Option<usize> {
                 } else {
                     None
                 };
-                if keyword == "import" {
-                    names.push(imported(name, alias));
-                }
+                // `export { a as b } from` binds nothing locally but tells which module defines `b`.
+                names.push(imported(name, alias));
                 if j < end && c.at(j) != "," {
                     return None;
                 }

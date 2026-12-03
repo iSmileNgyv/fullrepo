@@ -4,9 +4,9 @@
 use serde::{Deserialize, Serialize};
 
 /// Stored with every blob's facts; facts with another version are extracted again lazily.
-pub const EXTRACTOR_VERSION: i32 = 1;
+pub const EXTRACTOR_VERSION: i32 = 2;
 /// Stored with every commit graph; graphs with another version are rebuilt.
-pub const GRAPH_VERSION: i32 = 2;
+pub const GRAPH_VERSION: i32 = 3;
 
 pub const MAX_SYMBOLS: usize = 2000;
 pub const MAX_IMPORTS: usize = 500;

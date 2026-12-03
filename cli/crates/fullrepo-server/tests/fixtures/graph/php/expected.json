@@ -158,7 +158,6 @@
         "fallback/Service/tick.php",
         "public/bootstrap.php",
         "public/composer.json",
-        "public/run.php",
         "src/A.php",
         "src/B.php",
         "src/Service/Clock.php",

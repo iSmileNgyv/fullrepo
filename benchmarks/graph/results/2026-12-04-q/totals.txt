@@ -1,0 +1,8 @@
+flask base {'exact': 324, 'resolved': 195, 'candidate': 37, 'ambiguous': 67, 'dynamic': 27, 'refs': 3773}
+flask final {'exact': 324, 'resolved': 550, 'candidate': 1, 'ambiguous': 2, 'dynamic': 16, 'refs': 3636}
+ripgrep base {'exact': 370, 'resolved': 608, 'candidate': 68, 'ambiguous': 33, 'dynamic': 0, 'refs': 12114}
+ripgrep final {'exact': 373, 'resolved': 1854, 'candidate': 0, 'ambiguous': 0, 'dynamic': 0, 'refs': 15844}
+fullrepo-cli base {'exact': 828, 'resolved': 1967, 'candidate': 480, 'ambiguous': 269, 'dynamic': 14, 'refs': 26473}
+fullrepo-cli final {'exact': 903, 'resolved': 4588, 'candidate': 6, 'ambiguous': 4, 'dynamic': 13, 'refs': 30614}
+ts base {'exact': 354, 'resolved': 452, 'candidate': 2, 'ambiguous': 1, 'dynamic': 0, 'refs': 2790}
+ts final {'exact': 354, 'resolved': 709, 'candidate': 0, 'ambiguous': 0, 'dynamic': 0, 'refs': 3155}

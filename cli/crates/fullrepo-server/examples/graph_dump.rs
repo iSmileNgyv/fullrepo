@@ -1,9 +1,12 @@
 //! Offline, filesystem-backed graph benchmark. See docs/AI-NATIVE-M5-BENCH.md.
 
 use anyhow::{bail, ensure, Context, Result};
-use fullrepo_server::graph::{
-    lang::{extract, link},
-    model::{BlobFacts, Definition, FileLinks, Lang, View},
+use fullrepo_server::{
+    generated::{is_attributes, Generated},
+    graph::{
+        lang::{extract, link},
+        model::{BlobFacts, Definition, FileLinks, Lang, View},
+    },
 };
 use serde::Serialize;
 use std::{
@@ -291,6 +294,14 @@ fn main() -> Result<()> {
     let mut timings = BTreeMap::<Lang, Timing>::new();
     let paths = discover(&root, &mut set)?;
     set.candidates = paths.len();
+    // The server leaves `linguist-generated` files out of the graph (src/generated.rs).
+    let mut attributes = Vec::new();
+    for path in paths.iter().filter(|path| is_attributes(path)) {
+        if let Ok(text) = eligible_text(&root, path)? {
+            attributes.push((path.clone(), text));
+        }
+    }
+    let rules = Generated::parse(attributes.iter().map(|(p, t)| (p.as_str(), t.as_str())));
     for path in paths {
         if file_list.as_ref().is_some_and(|list| !list.contains(&path)) {
             *set.dropped.entry("file_list").or_default() += 1;
@@ -304,6 +315,10 @@ fn main() -> Result<()> {
             }
         };
         view.present.insert(path.clone());
+        if Lang::from_path(&path).is_some() && rules.matches(&path) {
+            *set.dropped.entry("generated").or_default() += 1;
+            continue;
+        }
         if let Some(lang) = Lang::from_path(&path) {
             let timing = timings.entry(lang).or_default();
             timing.files += 1;

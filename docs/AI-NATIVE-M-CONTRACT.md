@@ -112,6 +112,24 @@ Reference linking, for each ref in order (first rule that applies):
   whose `mod` declares its top module; every file directly in `tests/`, `examples/`, `benches/`, `src/bin/` is its own root.
 - Output deterministic; edges sorted by (line, to_path, to_symbol).
 
+**Q additions (search & graph quality, `docs/AI-NATIVE-Q-CONTRACT.md`).** Extraction: parameters (also generic and
+destructured ones), `let`/`const`/`var`, loop, lambda and closure bindings, Python assignments and PHP variables that
+hold a closure are local; a call to a local name is no reference and a PHP closure variable call is not dynamic;
+`getattr(x, "literal")` is not dynamic. Declarations shaped like calls are no references (JS/C# `name(a) {`, C#
+`name(a) =>`, Rust enum variants and patterns `Variant(x) =>`). New references: JSX elements with attributes or
+self-closing (`<Card x={y} />`, kind call), PHP/C# parameter and local types (`Request $r`, `Reason reason`), Rust types
+behind `&`/`mut`/`dyn`/`impl`, the type in front of `Type::item` (Rust) and `Type.Member` (C#), Rust `Type::new`, PHP
+`use Trait;` in a class body (kind extends), JS `export { a as b } from` names. Linking: re-exports are followed up to
+three hops (`from .app import Flask as Flask`, `export … from`, `pub use`, Rust modules re-exported or declared inline);
+an explicit import shadows a glob import; a Rust path that starts with a module declared in the file resolves there
+before a crate of that name; `self`/`this`/`Self` methods missing in the own class are looked up in linked base classes,
+traits and interfaces and (Rust) other `impl Type` blocks of the crate; C# calls without receiver are own-class
+methods and C# sees enclosing namespaces; several definitions in one file resolve to the first. Rule 4 is narrowed: no
+guess for a name an import binds whose target lacks it, for a name the file declares, for a language-provided name
+(Rust prelude, Python builtins, JS globals, common C# system types), for a qualified path whose first segment is not a
+project name, for any qualified Rust path; and only symbols of a fitting kind are guessed (calls without receiver →
+free functions, or types in Python/Rust; type positions → types; receiver calls → methods).
+
 ### A tests
 Per language a golden fixture set in `cli/crates/fullrepo-server/tests/fixtures/graph/<lang>/` (small realistic
 projects: composer PSR-4 app, TS app with tsconfig paths + index files + workspace package, Rust workspace with two
@@ -155,7 +173,7 @@ repositories.
 `lang::extract` in `spawn_blocking`, upsert. Batch loading (one query for many blob ids). Never read storage files.
 
 ### B3. Commit graph (`src/graph.rs` + `src/graph/*.rs`)
-`StoredGraph { version, commit, files: BTreeMap<path, FileEntry>, pending: Vec<path>, unsupported: u32 }`,
+`StoredGraph { version, commit, files: BTreeMap<path, FileEntry>, pending: Vec<path>, unsupported: u32, generated: Vec<path> }`,
 `FileEntry { hash, lang, symbols: Vec<SymbolFact>, namespace, links: FileLinks, dynamic: Vec<DynamicFact>, truncated }`.
 In memory: `Graph` = StoredGraph + derived indexes built on load (dependents: to_path → [(from_path, edge idx)],
 definitions: (lang, name) → [(path, symbol)], namespace files, config paths). The builder's `View` implementation is
@@ -165,9 +183,13 @@ of that config file read from `fullrepo_search_blobs`).
 - **Full build** (no usable ancestor): facts for every supported file (pending blobs → listed in `pending`, the graph
   is still stored and marked partial), then `link` every file.
 - **Incremental build** from the nearest stored ancestor A (walk `parent` up to 50 commits; first-parent only;
-  same `GRAPH_VERSION`): changed = `path_rules::changed_paths(A.files, C.files)`; changed names = symbol names of old
-  and new versions of changed files; relink set = changed files ∪ files whose `deps_paths` ∩ changed ≠ ∅ ∪ files whose
-  `deps_names` ∩ changed names ≠ ∅ ∪ files that were `pending` in A. Load facts only for files in the relink set.
+  same `GRAPH_VERSION`, same generated files): changed = `path_rules::changed_paths(A.files, C.files)`; changed
+  names (Q) = names whose definitions differ between the old and new version of a changed file (kind, export flag,
+  container), all names of a file whose namespace changed plus `namespace <ns>` markers for the old and new namespace;
+  relink set = changed files ∪ files whose `deps_paths` ∩ changed ≠ ∅ ∪ files whose `deps_names` ∩ changed names ≠ ∅
+  ∪ files that were `pending` in A. A linker records as `deps_paths` every file whose symbols an edge points into
+  (also guessed ones) and, for namespace lookups, only the files that define the name; a C# `using` of a namespace
+  records `namespace <ns>`. Load facts only for files in the relink set.
   Correctness requirement: an incremental build must produce a graph identical to a full build of the same commit
   (contract test compares both after a series of pushes with adds, deletes, renames, config changes).
 - A graph that still has `pending` files is rebuilt (incrementally from itself) when those blobs get indexed.
@@ -188,7 +210,7 @@ Weighted LRU of `Arc<Graph>` keyed by (repository_id, commit_id), same model as 
 changing its behavior; otherwise keep a separate small implementation.
 
 ### B6. REST (read access; `ref` defaults to the default branch; all responses include `commit` and `coverage`)
-`coverage = {"files": n, "analyzed": n, "pending": n, "unsupported": n, "truncated": n, "languages": ["php", …],
+`coverage = {"files": n, "analyzed": n, "pending": n, "unsupported": n, "generated": n, "truncated": n, "languages": ["php", …],
 "graph": "ready"|"partial"}`. Paths are repository paths; lists have `limit` (default 100, max 500) and report
 `"truncated": {"total": n, "shown": n}` when cut. Symbols are referred to as `{"path","name","kind","line","endLine"}`.
 

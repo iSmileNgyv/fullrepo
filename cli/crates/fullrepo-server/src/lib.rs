@@ -17,6 +17,7 @@ mod error;
 mod files;
 mod findings;
 pub mod gc;
+pub mod generated;
 pub mod graph;
 mod integrations;
 mod mcp;
