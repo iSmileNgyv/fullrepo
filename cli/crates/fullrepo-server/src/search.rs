@@ -5,7 +5,10 @@ mod symbols;
 use self::symbols::symbols;
 use crate::{
     auth::{now, User},
-    browse::{branch_tip, commit_id, load_commit_ref_on, path_name, valid_ref},
+    browse::{
+        branch_tip, commit_id, commit_not_found, commit_ref_target, load_commit, path_name,
+        valid_ref,
+    },
     commits::Snapshot,
     error::{ApiError, Result},
     files::{missing_file, read_stored_blob},
@@ -24,10 +27,13 @@ use regex::{Regex, RegexBuilder};
 use serde_json::{json, Value};
 use sqlx::{PgConnection, Postgres, QueryBuilder, Transaction};
 use std::{
+    borrow::Cow,
     cmp::Reverse,
-    collections::{BTreeMap, HashMap},
-    time::Duration,
+    collections::{BTreeMap, HashMap, VecDeque},
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
 };
+use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) const TYPES: [&str; 9] = [
@@ -48,6 +54,8 @@ const KINDS: [&str; 10] = [
 ];
 const CODE_FILE_LIMIT: usize = 1000;
 const SKIPPED_PATH_LIMIT: usize = 20;
+const SNAPSHOT_CACHE_SIZE: usize = 16;
+const HASH_FILTER_LIMIT: usize = 1000;
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
@@ -482,28 +490,139 @@ fn search_timeout() -> ApiError {
     ApiError::new(400, "search_timeout", "Search timed out; narrow the query")
 }
 
+type PathsByHash = HashMap<Arc<str>, Vec<Arc<str>>>;
+type SnapshotKey = (i64, String);
+type SnapshotSlot = Arc<OnceCell<Arc<CachedSnapshot>>>;
+
+#[derive(Default)]
+pub(crate) struct SnapshotCache(Mutex<VecDeque<(SnapshotKey, SnapshotSlot)>>);
+
+impl SnapshotCache {
+    fn slot(&self, repo: i64, id: &str) -> SnapshotSlot {
+        let mut entries = self.0.lock().unwrap();
+        let entry = match entries.iter().position(|((r, c), _)| *r == repo && c == id) {
+            Some(index) => entries.remove(index).unwrap(),
+            None => ((repo, id.to_owned()), Arc::default()),
+        };
+        let slot = Arc::clone(&entry.1);
+        entries.push_front(entry);
+        if entries.len() > SNAPSHOT_CACHE_SIZE {
+            // Drop large snapshots outside the cache lock.
+            let evicted = entries.pop_back();
+            drop(entries);
+            drop(evicted);
+        }
+        slot
+    }
+}
+
+struct CachedSnapshot {
+    id: String,
+    files: BTreeMap<Arc<str>, Arc<str>>,
+    paths_by_hash: PathsByHash,
+    complete_coverage: OnceLock<(Instant, HashMap<String, String>)>,
+}
+
+impl From<Snapshot> for CachedSnapshot {
+    fn from(snapshot: Snapshot) -> Self {
+        let mut paths_by_hash = PathsByHash::new();
+        let files = snapshot
+            .files
+            .into_iter()
+            .filter_map(|(path, hash)| {
+                let (path, hash): (Arc<str>, Arc<str>) = (path.into(), hash?.into());
+                paths_by_hash
+                    .entry(Arc::clone(&hash))
+                    .or_default()
+                    .push(Arc::clone(&path));
+                Some((path, hash))
+            })
+            .collect();
+        Self {
+            id: snapshot.id,
+            files,
+            paths_by_hash,
+            complete_coverage: OnceLock::new(),
+        }
+    }
+}
+
+impl CachedSnapshot {
+    fn paths(&self, repo: &Repository, filters: Option<&Options>) -> Cow<'_, PathsByHash> {
+        if filters.is_none_or(|options| options.prefix.is_empty() && options.extensions.is_empty())
+            && self.files.keys().all(|path| visible(repo, path))
+        {
+            return Cow::Borrowed(&self.paths_by_hash);
+        }
+        let mut paths = PathsByHash::new();
+        for (path, hash) in &self.files {
+            if visible(repo, path) && filters.is_none_or(|options| options.filter_path(path)) {
+                paths
+                    .entry(Arc::clone(hash))
+                    .or_default()
+                    .push(Arc::clone(path));
+            }
+        }
+        Cow::Owned(paths)
+    }
+}
+
+fn snapshot_error(error: ApiError) -> ApiError {
+    if error.query_cancelled() {
+        search_timeout()
+    } else {
+        error
+    }
+}
+
 async fn snapshot(
     conn: &mut PgConnection,
+    cache: &SnapshotCache,
     repo: &Repository,
     reference: &str,
-) -> Result<Option<Snapshot>> {
-    let map_timeout = |error: ApiError| {
-        if error.query_cancelled() {
-            search_timeout()
-        } else {
-            error
+) -> Result<Option<Arc<CachedSnapshot>>> {
+    let resolved = async {
+        let validation = commit_id(reference);
+        if validation.is_ok() {
+            let id: Option<String> = sqlx::query_scalar(
+                "SELECT commit_id FROM fullrepo_commits WHERE repository_id=$1 AND commit_id=$2",
+            )
+            .bind(repo.id)
+            .bind(reference)
+            .fetch_optional(&mut *conn)
+            .await?;
+            if let Some(id) = id {
+                return Ok(id);
+            }
         }
+        if let Some(id) = commit_ref_target(conn, repo.id, reference).await? {
+            return Ok(id);
+        }
+        validation?;
+        Err(commit_not_found(reference))
+    }
+    .await;
+    let slot = match resolved {
+        Ok(id) => {
+            let slot = cache.slot(repo.id, &id);
+            slot.get_or_try_init(|| async {
+                load_commit(&mut *conn, repo.id, &id)
+                    .await?
+                    .map(|commit| Arc::new(CachedSnapshot::from(commit)))
+                    .ok_or_else(|| commit_not_found(&id))
+            })
+            .await
+            .cloned()
+        }
+        Err(error) => Err(error),
     };
-    match load_commit_ref_on(&mut *conn, repo.id, reference)
-        .await
-        .map_err(map_timeout)
-    {
-        Ok(commit) => Ok(Some(commit)),
+    match slot.map_err(snapshot_error) {
+        Ok(slot) => Ok(Some(slot)),
         Err(error) if error.code() == "commit_not_found" && reference == repo.default_branch => {
             // A newly created repository has a default branch before its first commit.
             if branch_tip(conn, repo.id, reference)
                 .await
-                .map_err(map_timeout)?
+                .map_err(snapshot_error)?
                 .flatten()
                 .is_none()
             {
@@ -545,6 +664,15 @@ struct IndexCoverage<'a> {
 impl<'a> IndexCoverage<'a> {
     fn record(&mut self, status: &str, count: usize, paths: impl IntoIterator<Item = &'a str>) {
         self.pending -= count;
+        self.record_skipped(status, count, paths);
+    }
+
+    fn record_skipped(
+        &mut self,
+        status: &str,
+        count: usize,
+        paths: impl IntoIterator<Item = &'a str>,
+    ) {
         let (counter, reason) = match status {
             "binary" => (&mut self.binary, "binary"),
             "too_large" => (&mut self.too_large, "too_large"),
@@ -570,34 +698,69 @@ impl<'a> IndexCoverage<'a> {
     }
 }
 
+fn small_hash_filter(paths: &PathsByHash) -> Option<Vec<&str>> {
+    (paths.len() <= HASH_FILTER_LIMIT).then(|| paths.keys().map(AsRef::as_ref).collect())
+}
+
 async fn index_coverage<'a>(
     conn: &mut PgConnection,
     repo: i64,
-    paths: &BTreeMap<&str, Vec<&'a str>>,
+    commit: Option<&CachedSnapshot>,
+    paths: &'a PathsByHash,
+    started: Instant,
 ) -> Result<IndexCoverage<'a>> {
-    let mut coverage = IndexCoverage {
-        pending: paths.len(),
-        ..Default::default()
+    let Some(commit) = commit.filter(|_| !paths.is_empty()) else {
+        return Ok(IndexCoverage::default());
     };
-    if paths.is_empty() {
+    let mut coverage = IndexCoverage::default();
+    // An older repeatable-read transaction can still see pending blobs.
+    if let Some((_, skipped)) = commit
+        .complete_coverage
+        .get()
+        .filter(|(ready, _)| *ready < started)
+    {
+        for (hash, status) in skipped {
+            if let Some(paths) = paths.get(hash.as_str()) {
+                coverage.record_skipped(status, 1, paths.iter().map(AsRef::as_ref));
+            }
+        }
         return Ok(coverage);
     }
-    let hashes: Vec<_> = paths.keys().copied().collect();
-    let rows: Vec<(String, i64, Option<Vec<String>>)> = sqlx::query_as(
-        "SELECT status, count(*), array_agg(hash::text) FILTER (WHERE status <> 'text')
-         FROM fullrepo_search_blobs WHERE repository_id=$1 AND hash=ANY($2) GROUP BY status",
-    )
-    .bind(repo)
-    .bind(&hashes)
-    .fetch_all(conn)
-    .await
-    .map_err(query_error)?;
-    for (status, count, skipped) in rows {
-        let skipped = skipped
-            .iter()
-            .flatten()
-            .flat_map(|hash| paths[hash.as_str()].iter().copied());
-        coverage.record(&status, count as usize, skipped);
+
+    coverage.pending = paths.len();
+    let hashes = small_hash_filter(paths);
+    let mut query = sqlx::query_as::<_, (String, String)>(if hashes.is_some() {
+        "SELECT hash,status FROM fullrepo_search_blobs WHERE repository_id=$1 AND hash=ANY($2)"
+    } else {
+        "SELECT hash,status FROM fullrepo_search_blobs WHERE repository_id=$1"
+    })
+    .bind(repo);
+    if let Some(hashes) = &hashes {
+        query = query.bind(hashes);
+    }
+    // The large-scope query already reads the repository's statuses, so it can
+    // establish complete coverage even when the request filters out some paths.
+    let covers_commit = hashes.is_none() || paths.len() == commit.paths_by_hash.len();
+    let mut remaining = commit.paths_by_hash.len();
+    let mut skipped = HashMap::new();
+    let mut rows = query.fetch(conn);
+    while let Some((hash, status)) = rows.try_next().await.map_err(query_error)? {
+        let matching_paths = paths.get(hash.as_str());
+        if let Some(paths) = matching_paths {
+            coverage.record(&status, 1, paths.iter().map(AsRef::as_ref));
+        }
+        if covers_commit
+            && (matching_paths.is_some() || commit.paths_by_hash.contains_key(hash.as_str()))
+        {
+            remaining -= 1;
+            if status != "text" {
+                skipped.insert(hash, status);
+            }
+        }
+    }
+    if remaining == 0 {
+        // All other hashes are indexed as text. GC retains blobs referenced by commits.
+        let _ = commit.complete_coverage.set((Instant::now(), skipped));
     }
     Ok(coverage)
 }
@@ -616,19 +779,16 @@ async fn search(
     } else {
         &repo.default_branch
     };
+    let started = Instant::now();
     let mut tx = search_transaction(&state).await?;
-    let commit = snapshot(&mut tx, &repo, reference).await?;
-    let mut paths = BTreeMap::<&str, Vec<&str>>::new();
-    for (path, hash) in commit.iter().flat_map(|commit| &commit.files) {
-        if let Some(hash) = hash
-            .as_deref()
-            .filter(|_| visible(&repo, path) && (!snapshot_scope || options.filter_path(path)))
-        {
-            paths.entry(hash).or_default().push(path);
-        }
-    }
-    let coverage = index_coverage(&mut tx, repo.id, &paths).await?;
-    let commit_id = commit.as_ref().map(|commit| commit.id.as_str());
+    let snapshot = snapshot(&mut tx, &state.search_cache, &repo, reference).await?;
+    let commit = snapshot.as_deref();
+    let paths = commit.map_or_else(
+        || Cow::Owned(PathsByHash::new()),
+        |commit| commit.paths(&repo, snapshot_scope.then_some(&options)),
+    );
+    let coverage = index_coverage(&mut tx, repo.id, commit, &paths, started).await?;
+    let commit_id = commit.map(|commit| commit.id.as_str());
     let mut response = json!({
         "query":options.query,"type":options.result_type,"ref":reference,
         "commit":commit_id,
@@ -639,7 +799,12 @@ async fn search(
         response["code"] = code(&mut tx, repo.id, &paths, &options, commit_id).await?;
     }
     if options.includes("path") {
-        response["path"] = path_matches(&paths, &options, commit_id);
+        let files = commit
+            .into_iter()
+            .flat_map(|commit| commit.files.keys())
+            .filter(|path| options.filter_path(path) && visible(&repo, path))
+            .map(AsRef::as_ref);
+        response["path"] = path_matches(files, &options, commit_id);
     }
     if options.includes("symbol") {
         response["symbol"] = symbol_matches(&mut tx, repo.id, &paths, &options, commit_id).await?;
@@ -654,16 +819,14 @@ async fn search(
     Ok((Extension(SearchAudit(details)), Json(response)).into_response())
 }
 
-fn path_matches(
-    paths: &BTreeMap<&str, Vec<&str>>,
+fn path_matches<'a>(
+    paths: impl Iterator<Item = &'a str>,
     options: &Options,
     commit: Option<&str>,
 ) -> Value {
     let query = options.fold(&options.query);
     let mut items: Vec<_> = paths
-        .values()
-        .flatten()
-        .filter_map(|&path| {
+        .filter_map(|path| {
             let folded = options.fold(path);
             let exact = folded.rsplit('/').next() == Some(query.as_ref());
             (exact || (!options.exact && folded.contains(query.as_ref())))
@@ -753,7 +916,7 @@ fn code_matches(contents: &str, pattern: &Regex, context: usize) -> (usize, Vec<
 async fn code(
     conn: &mut PgConnection,
     repo: i64,
-    paths: &BTreeMap<&str, Vec<&str>>,
+    paths: &PathsByHash,
     options: &Options,
     commit: Option<&str>,
 ) -> Result<Value> {
@@ -768,33 +931,44 @@ async fn code(
         literal = options.literal_pattern()?;
         &literal
     };
-    let hashes: Vec<_> = paths.keys().copied().collect();
+    let candidate_limit = CODE_FILE_LIMIT + 1;
+    let hashes = small_hash_filter(paths);
+    let scope = if hashes.is_some() {
+        "AND hash=ANY($3) ORDER BY hash LIMIT $4"
+    } else {
+        "ORDER BY hash"
+    };
     let sql = format!(
         "SELECT hash, content FROM fullrepo_search_blobs
-         WHERE repository_id=$1 AND hash=ANY($2) AND status='text' AND content {operator} $3
-         ORDER BY hash LIMIT $4"
+         WHERE repository_id=$1 AND status='text' AND content {operator} $2 {scope}"
     );
-    let mut rows = sqlx::query_as::<_, (String, String)>(&sql)
+    let mut query = sqlx::query_as::<_, (String, String)>(&sql)
         .bind(repo)
-        .bind(&hashes)
-        .bind(term)
-        .bind(CODE_FILE_LIMIT as i64 + 1)
-        .fetch(conn);
+        .bind(term);
+    if let Some(hashes) = &hashes {
+        query = query.bind(hashes).bind(candidate_limit as i64);
+    }
+    let mut rows = query.fetch(conn);
     let mut files = Vec::new();
     let mut truncated = false;
+    let mut candidates = 0;
     while let Some((hash, content)) = rows.try_next().await.map_err(query_error)? {
-        let (count, matches) = code_matches(&content, pattern, options.context);
-        if count == 0 {
+        let Some(paths) = paths.get(hash.as_str()) else {
             continue;
-        }
-        for path in &paths[hash.as_str()] {
-            if files.len() == CODE_FILE_LIMIT {
-                truncated = true;
-                break;
+        };
+        candidates += 1;
+        let (count, matches) = code_matches(&content, pattern, options.context);
+        if count != 0 {
+            for path in paths {
+                if files.len() == CODE_FILE_LIMIT {
+                    truncated = true;
+                    break;
+                }
+                files.push((Reverse(count), path.as_ref(), matches.clone()));
             }
-            files.push((Reverse(count), *path, matches.clone()));
         }
-        if truncated {
+        // Count in-snapshot SQL matches before Rust verifies their contents.
+        if truncated || candidates == candidate_limit {
             break;
         }
     }
@@ -811,11 +985,16 @@ async fn code(
 async fn symbol_matches(
     conn: &mut PgConnection,
     repo: i64,
-    paths: &BTreeMap<&str, Vec<&str>>,
+    paths: &PathsByHash,
     options: &Options,
     commit: Option<&str>,
 ) -> Result<Value> {
-    let hashes: Vec<_> = paths.keys().copied().collect();
+    let hashes = small_hash_filter(paths);
+    let scope = if hashes.is_some() {
+        "AND b.hash=ANY($4)"
+    } else {
+        ""
+    };
     let lower = options.query.to_lowercase();
     let (operator, term) = if options.exact {
         ("=", lower)
@@ -825,21 +1004,26 @@ async fn symbol_matches(
     let query = options.fold(&options.query);
     let sql = format!(
         "SELECT b.hash,b.content FROM fullrepo_search_blobs b
-         WHERE b.repository_id=$1 AND b.hash=ANY($2) AND b.status='text'
+         WHERE b.repository_id=$1 AND b.status='text' {scope}
            AND EXISTS (SELECT 1 FROM fullrepo_search_symbols s
-                      WHERE s.blob_id=b.blob_id AND lower(s.name) {operator} $3
-                        AND ($4::text IS NULL OR s.kind=$4))"
+                      WHERE s.blob_id=b.blob_id AND lower(s.name) {operator} $2
+                        AND ($3::text IS NULL OR s.kind=$3))"
     );
-    let mut rows = sqlx::query_as::<_, (String, String)>(&sql)
+    let mut candidate_query = sqlx::query_as::<_, (String, String)>(&sql)
         .bind(repo)
-        .bind(&hashes)
         .bind(term)
-        .bind(options.kind.as_deref())
-        .fetch(conn);
+        .bind(options.kind.as_deref());
+    if let Some(hashes) = &hashes {
+        candidate_query = candidate_query.bind(hashes);
+    }
+    let mut rows = candidate_query.fetch(conn);
     let mut items = Vec::new();
     while let Some((hash, content)) = rows.try_next().await.map_err(query_error)? {
+        let Some(paths) = paths.get(hash.as_str()) else {
+            continue;
+        };
         let mut by_extension = HashMap::new();
-        for &path in &paths[hash.as_str()] {
+        for path in paths.iter().map(AsRef::as_ref) {
             let matches = by_extension
                 .entry(extension(path).to_ascii_lowercase())
                 .or_insert_with_key(|ext| symbols(ext, &content));
@@ -1063,13 +1247,13 @@ async fn outline(
         .ok_or_else(|| invalid_field("path", "Path is required"))?;
     path_name(path).map_err(|_| invalid_field("path", "Invalid file path"))?;
     let mut tx = search_transaction(&state).await?;
-    let commit = snapshot(&mut tx, &repo, reference)
+    let commit = snapshot(&mut tx, &state.search_cache, &repo, reference)
         .await?
         .ok_or_else(|| missing_file(path, reference))?;
     let hash = commit
         .files
-        .get(path)
-        .and_then(Option::as_deref)
+        .get(path.as_str())
+        .map(AsRef::as_ref)
         .filter(|_| visible(&repo, path))
         .ok_or_else(|| missing_file(path, reference))?;
     let row: Option<(String, Option<String>)> = sqlx::query_as(
@@ -1101,6 +1285,21 @@ async fn outline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_cache_is_repository_scoped_and_evicts_the_least_recently_used_slot() {
+        let cache = SnapshotCache::default();
+        let first = cache.slot(1, "same-commit");
+        let second = cache.slot(2, "same-commit");
+        assert!(!Arc::ptr_eq(&first, &second));
+        for repo in 3..=SNAPSHOT_CACHE_SIZE as i64 {
+            cache.slot(repo, "same-commit");
+        }
+        assert!(Arc::ptr_eq(&cache.slot(1, "same-commit"), &first));
+        cache.slot(1, "another-commit");
+        assert!(!Arc::ptr_eq(&cache.slot(2, "same-commit"), &second));
+        assert!(Arc::ptr_eq(&cache.slot(1, "same-commit"), &first));
+    }
 
     #[test]
     fn coverage_caps_and_orders_skipped_paths_without_capping_blob_counts() {

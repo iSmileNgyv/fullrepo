@@ -196,19 +196,27 @@ pub(crate) async fn load_commit_ref_on(
             return Ok(commit);
         }
     }
-    if remote_branch_error(reference).is_none() {
-        let target = match crate::tags::resolve(&mut *conn, repo, reference).await? {
-            Some(id) => Some(id),
-            None => branch_tip(&mut *conn, repo, reference).await?.flatten(),
-        };
-        if let Some(id) = target {
-            return load_commit(&mut *conn, repo, &id)
-                .await?
-                .ok_or_else(|| commit_not_found(&id));
-        }
+    if let Some(id) = commit_ref_target(conn, repo, reference).await? {
+        return load_commit(&mut *conn, repo, &id)
+            .await?
+            .ok_or_else(|| commit_not_found(&id));
     }
     validation?;
     Err(commit_not_found(reference))
+}
+
+pub(crate) async fn commit_ref_target(
+    conn: &mut sqlx::PgConnection,
+    repo: i64,
+    reference: &str,
+) -> Result<Option<String>> {
+    if remote_branch_error(reference).is_some() {
+        return Ok(None);
+    }
+    if let Some(id) = crate::tags::resolve(&mut *conn, repo, reference).await? {
+        return Ok(Some(id));
+    }
+    Ok(branch_tip(conn, repo, reference).await?.flatten())
 }
 
 #[derive(Deserialize)]

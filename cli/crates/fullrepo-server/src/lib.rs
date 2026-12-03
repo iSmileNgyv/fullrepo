@@ -51,6 +51,7 @@ pub struct AppState {
     oidc: Arc<oidc::Oidc>,
     security: Arc<security::Security>,
     uploads: Arc<storage::Uploads>,
+    search_cache: Arc<search::SnapshotCache>,
     mcp_timeout: Duration,
 }
 
@@ -125,6 +126,7 @@ impl AppState {
             master_key,
             security: Arc::default(),
             uploads: Arc::default(),
+            search_cache: Arc::default(),
             mcp_timeout,
         })
     }
