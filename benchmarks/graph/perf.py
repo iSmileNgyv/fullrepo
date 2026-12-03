@@ -15,12 +15,13 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-EXCLUDED_DIRS = {".git", "vendor", "node_modules", "dist", "build", "bin", "obj", "target", "storage", ".venv", "venv"}
+VCS_DIRS = {".git", ".vcs", ".fullrepo", ".hg", ".svn"}
+EXCLUDED_DIRS = {".git", ".vcs", ".fullrepo", ".hg", ".svn", "vendor", "node_modules", "dist", "build", "bin", "obj", "target", "storage", ".venv", "venv"}
 MAX_BYTES = 1 << 20
 SUPPORTED = {".php", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".rs", ".py", ".cs"}
 PG_NAME = "fullrepo-bench-pg"
 PG_USER = "fullrepo_user"
-DB = "fullrepo_bench"
+DB = "fullrepo_bench2"
 
 
 def log(*a):
@@ -64,19 +65,73 @@ def walk_filtered(src: Path):
                 yield p.relative_to(src).as_posix()
 
 
+def git_file_set(src: Path):
+    """`git ls-files -co --exclude-standard` (tracked + untracked-not-ignored), relative to src; None if src is not in a git work tree."""
+    r = subprocess.run(["git", "-C", str(src), "ls-files", "-co", "--exclude-standard", "-z"], capture_output=True)
+    if r.returncode != 0:
+        return None
+    return sorted({f for f in r.stdout.decode("utf-8", "surrogateescape").split("\0") if f})
+
+
+def all_files(src: Path):
+    out = set()
+    for dp, dns, fns in os.walk(src):
+        dns[:] = [d for d in dns if d not in VCS_DIRS]
+        for fn in fns:
+            out.add((Path(dp) / fn).relative_to(src).as_posix())
+    return out
+
+
+ENV_TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist", ".tpl")
+
+
+def assert_no_env(paths, tracked=()):
+    """Secrets guard: no `.env*` file may be copied, except template-style names (.env.example ...) and files
+    committed to git (tracked, e.g. a test fixture of a public repository)."""
+    tracked = set(tracked)
+    bad = [p for p in paths if Path(p).name.startswith(".env") and not Path(p).name.endswith(ENV_TEMPLATE_SUFFIXES) and p not in tracked]
+    if bad:
+        raise SystemExit(f"refusing to copy secret-looking files ({len(bad)}): {bad[:5]}")
+
+
+def select_files(src: Path):
+    """Project file set: git ls-files rule for git work trees (else a plain walk), VCS dirs dropped, then the indexer filters.
+    Returns (kept_paths, report)."""
+    git = git_file_set(src)
+    everything = all_files(src)
+    if git is None:
+        base = sorted(everything); ignored = []
+    else:
+        base = [f for f in git if not (set(Path(f).parts) & VCS_DIRS) and (src / f).exists()]
+        ignored = sorted(everything - set(base))
+    kept = [f for f in base if not (set(Path(f).parts[:-1]) & (EXCLUDED_DIRS | EXTRA_EXCLUDES)) and keep_file(src / f)]
+    tr = subprocess.run(["git", "-C", str(src), "ls-files", "-z"], capture_output=True)
+    tracked = [f for f in tr.stdout.decode("utf-8", "surrogateescape").split("\0") if f] if tr.returncode == 0 else []
+    assert_no_env(kept, tracked)
+    top = {}
+    for f in ignored:
+        parts = Path(f).parts
+        k = "/".join(parts[:2]) if len(parts) > 2 else parts[0]
+        top[k] = top.get(k, 0) + 1
+    rep = {"rule": "git ls-files -co --exclude-standard" if git is not None else "directory walk", "taken_by_rule": len(base),
+           "dropped_by_ignore_rule": len(ignored), "top_ignored_dirs": sorted(top.items(), key=lambda kv: -kv[1])[:8],
+           "dropped_by_indexer_filters": len(base) - len(kept), "files_kept": len(kept)}
+    return kept, rep
+
+
 def copy_filtered(src: Path, dst: Path):
-    n = 0
-    for rel in walk_filtered(src):
+    kept, rep = select_files(src)
+    for rel in kept:
         d = dst / rel
         d.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src / rel, d)
-        n += 1
-    return n
+    return len(kept), rep
 
 
 def sync_tree(src: Path, dst: Path):
     """Make dst (minus .fullrepo) equal to the filtered src; return number of changed (added/modified/deleted) files."""
     want = set(walk_filtered(src))
+    assert_no_env(want)
     have = set()
     for dp, dns, fns in os.walk(dst):
         dns[:] = [d for d in dns if d != ".fullrepo"]
@@ -177,6 +232,7 @@ class Bench:
         self.srv = None
         self.idp = None
         self.rss = Rss(lambda: self.srv.pid)
+        self.stops = []
 
     # --- lifecycle
     def start_pg(self):
@@ -201,14 +257,15 @@ class Bench:
         self.issuer = f"http://127.0.0.1:{self.idp_port}/realms/iso"
         time.sleep(1)
 
-    def start_server(self):
+    def start_server(self, extra_env=None):
+        if extra_env is not None: self.extra_env = extra_env
         self.start_idp()
         self.port = self.a.port or free_port()
         self.base = f"http://127.0.0.1:{self.port}"
         (self.work / "blobs").mkdir(parents=True, exist_ok=True)
         env = dict(os.environ, FULLREPO_DATABASE_URL=f"postgres://{PG_USER}@127.0.0.1:{self.a.pg_port}/{DB}", FULLREPO_PORT=str(self.port),
                    FULLREPO_AUTH_ISSUER=self.issuer, FULLREPO_PUBLIC_BASE_URL=self.base, FULLREPO_AUTH_COOKIE_SECURE="false",
-                   FULLREPO_BLOB_PATH=str(self.work / "blobs"), FULLREPO_BLOB_DIR=str(self.work / "blobs"))
+                   FULLREPO_BLOB_PATH=str(self.work / "blobs"), FULLREPO_BLOB_DIR=str(self.work / "blobs"), **getattr(self, "extra_env", {}))
         logf = open(self.work / "server.log", "ab")
         self.srv = subprocess.Popen([self.a.server_bin], env=env, stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
         for _ in range(240):
@@ -223,10 +280,22 @@ class Bench:
         if not self.rss.is_alive():
             self.rss.start()
 
-    def stop_server(self):
+    def stop_server(self, timeout=10):
+        """SIGTERM, wait `timeout` s, then SIGKILL. Records how long the stop took (and whether SIGKILL was needed)."""
+        t = time.time()
         self.srv.send_signal(signal.SIGTERM)
-        try: self.srv.wait(20)
-        except subprocess.TimeoutExpired: self.srv.kill()
+        killed = False
+        try: self.srv.wait(timeout)
+        except subprocess.TimeoutExpired:
+            killed = True; self.srv.kill(); self.srv.wait()
+        self.stops.append({"sigterm_wait_s": round(time.time() - t, 2), "needed_sigkill": killed, "slow_over_10s": (time.time() - t) > 10})
+
+    def cleanup(self):
+        for p in (self.srv, self.idp):
+            if p is not None and p.poll() is None:
+                p.terminate()
+                try: p.wait(10)
+                except subprocess.TimeoutExpired: p.kill()
 
     def setup_user(self):
         self.email = "bench@bench.test"
@@ -338,7 +407,8 @@ class Bench:
         rid = self.repo_id(key)
         wt = self.new_wt(name, key)
         t = time.time()
-        files = copy_filtered(Path(src), wt)
+        files, file_set = copy_filtered(Path(src), wt)
+        log(name, "file set", json.dumps(file_set))
         copy_s = time.time() - t
         nbytes = sum((wt / r).stat().st_size for r in walk_filtered(wt) if not r.startswith(".fullrepo/"))
         log(name, "copied", files, "files", nbytes, "bytes")
@@ -357,7 +427,7 @@ class Bench:
         peak = summarize_rss(self.rss.window(t0, t_ready))
         after = self.table_sizes(); log(name, "sizes done")
         res = {
-            "repo_key": key, "repo_id": rid, "commit": commit, "files_copied": files, "source_bytes": nbytes,
+            "repo_key": key, "repo_id": rid, "commit": commit, "files_copied": files, "file_set": file_set, "source_bytes": nbytes,
             "push_ms": round(push_ms), "index_done_s": round(idx_s, 2), "graph_ready_s": round(graph_s, 2),
             "graph_build_ms": snap["stats"].get("millis"), "graph_stats": snap["stats"], "built_from": snap["built_from"],
             "search_index": idx, "rss_during_import": peak, "rss_steady": steady,
@@ -473,6 +543,7 @@ class Bench:
         shutil.rmtree(tmp, ignore_errors=True)
         rep = steps[1:]
         if not rep: raise SystemExit(f"{git_dir} has only {len(revs)} commit(s) on the first-parent chain; nothing to replay")
+        inc_steps = [s for s in rep if not s["full"]]
         results[name + "_replay"] = {
             "repo_key": key, "repo_id": rid, "base_git": revs[0], "final_git": revs[-1], "final_commit": commit, "steps": steps,
             "summary": {
@@ -482,39 +553,55 @@ class Bench:
                 "base_full_graph_ms": steps[0]["graph_build_ms"], "relinked_p50": pct([s["relinked"] for s in rep], 50),
                 "relinked_max": max(s["relinked"] for s in rep), "files": rep[-1]["files"],
                 "rss_replay": summarize_rss(self.rss.window(tr0, tr1)),
+                "incremental_only": ({"n": len(inc_steps), "graph_ms_p50": pct([s["graph_build_ms"] for s in inc_steps], 50),
+                                      "graph_ms_max": max(s["graph_build_ms"] for s in inc_steps), "relinked_p50": pct([s["relinked"] for s in inc_steps], 50),
+                                      "relinked_max": max(s["relinked"] for s in inc_steps)} if inc_steps else None),
             },
         }
         return key, rid, commit
 
     # --- incremental == full
-    def compare(self, key, rid, commit, results):
+    def wait_graph(self, key, rid, commit, timeout=1800):
+        api = Api(self.base, self.pat); deadline = time.time() + timeout
+        while time.time() < deadline:
+            api.json(f"/api/repositories/{key}/graph/status", {"ref": commit})  # starts the build once the index is complete
+            snap = self.snapshot(rid, commit)
+            if snap and snap["stats"].get("pending", 0) == 0: return snap
+            time.sleep(1)
+        raise SystemExit("graph build did not finish")
+
+    def restart(self):
+        self.stop_server(); self.start_server()
+
+    def compare(self, key, rid, commit, results, label):
+        """Incremental graph of `commit` vs a from-scratch build, decompressed JSON byte for byte."""
         inc_snap = self.snapshot(rid, commit)
-        inc = self.snapshot_json(rid, commit)
-        out = {"commit": commit, "incremental_built_from": inc_snap["built_from"], "incremental_json_bytes": len(inc)}
+        out = {"commit": commit, "natural_built_from": inc_snap["built_from"]}
         if inc_snap["built_from"] is None:
-            out["error"] = "final snapshot was not built incrementally"
+            # The stored graph came from a completion rebuild of a partial one (see summary). Rebuild it from its ancestor only:
+            # drop just this snapshot (the ancestor's stays), restart (empty in-memory cache) and let the server build it on demand.
+            psql(f"delete from fullrepo_graph_snapshots where repository_id={rid} and commit_id='{commit}'")
+            self.restart()
+            inc_snap = self.wait_graph(key, rid, commit)
+            out["forced_incremental_rebuild"] = True
+        inc = self.snapshot_json(rid, commit)
+        out.update({"incremental_built_from": inc_snap["built_from"], "incremental_stats": inc_snap["stats"], "incremental_json_bytes": len(inc)})
+        if inc_snap["built_from"] is None:
+            out["error"] = "could not obtain an incrementally built graph"
         # scratch rebuild: no snapshots (no ancestor) and no cached facts for this repository; restart so the in-memory cache is empty
         psql(f"delete from fullrepo_graph_snapshots where repository_id={rid}")
         psql(f"delete from fullrepo_graph_facts where blob_id in (select id from fullrepo_blobs where repository_id={rid})")
-        self.stop_server(); self.start_server()
+        self.restart()
         t0 = time.time()
-        api = Api(self.base, self.pat)
-        deadline = time.time() + 1800
-        full_snap = None
-        while time.time() < deadline:
-            st, d, _ = api.json(f"/api/repositories/{key}/graph/status")
-            full_snap = self.snapshot(rid, commit)
-            if full_snap and full_snap["stats"].get("pending", 0) == 0: break
-            time.sleep(1)
-        assert full_snap, "scratch rebuild did not finish"
+        full_snap = self.wait_graph(key, rid, commit)
         full = self.snapshot_json(rid, commit)
         out.update({"full_built_from": full_snap["built_from"], "full_json_bytes": len(full), "full_stats": full_snap["stats"],
                     "full_wall_s": round(time.time() - t0, 1), "identical": inc == full, "sha256_incremental": hashlib.sha256(inc).hexdigest(),
                     "sha256_full": hashlib.sha256(full).hexdigest()})
         if inc != full:
             out["first_difference"] = first_difference(inc, full)
-        results["incremental_equals_full"] = out
-        log("incremental == full:", out["identical"])
+        results["incremental_equals_full_" + label] = out
+        log("incremental == full", label, out["identical"])
         return out
 
 
@@ -548,7 +635,7 @@ def to_md(res):
          "## Import (one commit per project)", "",
          "| project | files | source MB | push ms | index done s | graph ready s | graph build ms | RSS peak MB | RSS steady MB | graph json MB (zstd MB) | edges |",
          "|---|---|---|---|---|---|---|---|---|---|---|"]
-    projects = [k for k in res if k not in ("meta", "incremental_equals_full") and not k.endswith("_replay")]
+    projects = [k for k in res if k != "meta" and not k.startswith("incremental_equals_full") and not k.endswith("_replay")]
     for k in projects:
         r = res[k]; s = r["graph_stats"]
         L.append(f"| {k} | {s.get('files')} | {r['source_bytes']/1e6:.1f} | {r['push_ms']} | {r['index_done_s']} | {r['graph_ready_s']} | {r['graph_build_ms']} | "
@@ -571,13 +658,13 @@ def to_md(res):
         r = res[k]; s = r["summary"]
         L += ["", f"## Incremental replay ({k}, last {s['commits']} commits)", "",
               f"Base {r['base_git'][:10]} pushed first (full build {s['base_full_graph_ms']} ms); then {s['commits']} commits, {s['incremental_builds']} built incrementally.",
-              f"Push latency p50 {s['push_ms_p50']} ms, max {s['push_ms_max']} ms. Graph build p50 {s['graph_ms_p50']} ms, max {s['graph_ms_max']} ms. Relinked p50 {s['relinked_p50']}, max {s['relinked_max']} of {s['files']} files. RSS during replay {s['rss_replay']}.", "",
+              f"Push latency p50 {s['push_ms_p50']} ms, max {s['push_ms_max']} ms. Graph build p50 {s['graph_ms_p50']} ms, max {s['graph_ms_max']} ms. Relinked p50 {s['relinked_p50']}, max {s['relinked_max']} of {s['files']} files. RSS during replay {s['rss_replay']}. Steps whose stored graph has a base (built_from set): {s['incremental_only']}.", "",
               "| # | git | changed files | push ms | graph build ms | relinked | facts extracted | built from | graph ready s |", "|---|---|---|---|---|---|---|---|---|"]
         for st in r["steps"][1:]:
             L.append(f"| {st['step']} | {st['git'][:8]} | {st['changed_files']} | {st['push_ms']} | {st['graph_build_ms']} | {st['relinked']} | {st['facts_extracted']} | {'full' if st['full'] else 'incremental'} | {st['graph_ready_s']} |")
-    if "incremental_equals_full" in res:
-        e = res["incremental_equals_full"]
-        L += ["", "## Incremental == full", "", f"Final commit {e['commit']}. Incremental built from `{e['incremental_built_from']}`; scratch rebuild (no ancestor snapshot, facts deleted, server restarted) built from `{e['full_built_from']}`.",
+    for ek in [x for x in res if x.startswith("incremental_equals_full_")]:
+        e = res[ek]
+        L += ["", f"## Incremental == full ({ek[len('incremental_equals_full_'):]})", "", f"Final commit {e['commit']}. Natural built_from `{e['natural_built_from']}`" + (" (completion rebuild of a partial graph; incremental rebuilt from its ancestor for the comparison)" if e.get("forced_incremental_rebuild") else "") + f". Incremental built from `{e['incremental_built_from']}`; scratch rebuild (no ancestor snapshot, facts deleted, server restarted) built from `{e['full_built_from']}`.",
               f"Decompressed JSON: incremental {e['incremental_json_bytes']:,} bytes, full {e['full_json_bytes']:,} bytes. **Identical: {e['identical']}**.",
               f"sha256 incremental `{e['sha256_incremental']}`, full `{e['sha256_full']}`."]
         if not e["identical"]:
@@ -588,6 +675,7 @@ def to_md(res):
           "- DB size per project = delta of `pg_total_relation_size` over the whole import (includes indexes and TOAST; gin pending lists may add noise). Tables are shared by all projects.",
           "- Latency client is a single keep-alive connection, sequential, 10 warm-up requests, loopback; files/symbols sampled with a fixed seed from the project.",
           "- Replay: base = tree of commit HEAD~N (first-parent chain) pushed as a full build, then N commits; each tree exported with `git archive` and filtered by the same exclusions as the import (so changed files counts are after filtering).",
+          "- `built_from = null` after a replay push means the stored graph was a full-relink build: when the default-branch graph builder (2 s poll) runs before the search index of the push is complete it stores a partial graph, and the completion rebuild starts from that partial graph of the same commit, so no ancestor is used. The `graph_interval_6s` replay avoids that race.",
           "- Incremental == full: scratch rebuild after deleting every snapshot and graph facts of the repository and restarting the server (in-memory cache empty); compared decompressed zstd JSON bytes."]
     return "\n".join(L) + "\n"
 
@@ -606,6 +694,15 @@ def main():
     Path(a.work).mkdir(parents=True, exist_ok=True); Path(a.out).mkdir(parents=True, exist_ok=True)
     b = Bench(a)
     res = {"meta": {"date": time.strftime("%Y-%m-%d"), "server_bin": a.server_bin, "cli_bin": a.cli_bin, "free_gib_at_start": round(free, 1)}}
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    try:
+        run_all(a, b, res)
+    except BaseException:
+        b.cleanup(); raise
+    finish(a, b, res)
+
+
+def run_all(a, b, res):
     b.start_pg(); b.start_server(); b.setup_user()
     log("server", b.base)
     keys = {}
@@ -621,8 +718,21 @@ def main():
         EXTRA_EXCLUDES.clear()
         key, rid, commit = b.replay(a.history_project + "-hist", a.history_repo or src, a.history_commits, res)
         keys[a.history_project + "-hist"] = key
-        b.compare(key, rid, commit, res)
+        b.compare(key, rid, commit, res, "default_config")
+        # Second replay with the graph builder polling slowly (6 s) so that it starts after the search index of each push is complete:
+        # isolates incremental behaviour from the partial-graph race seen with the default 2 s intervals.
+        b.stop_server(); b.start_server({"FULLREPO_GRAPH_INTERVAL_MS": "6000"})
+        key2, rid2, commit2 = b.replay(a.history_project + "-hist-g6", a.history_repo or src, a.history_commits, res)
+        keys[a.history_project + "-hist-g6"] = key2
+        b.compare(key2, rid2, commit2, res, "graph_interval_6s")
+        b.stop_server(); b.start_server({})
         time.sleep(3)
+    b.keys = keys
+
+
+def finish(a, b, res):
+    keys = b.keys
+    res["meta"]["server_stops"] = b.stops
     res["meta"]["rss_whole_run"] = summarize_rss([v for _, v in b.rss.samples])
     res["meta"]["db_final"] = b.table_sizes()
     (Path(a.out) / "perf.json").write_text(json.dumps(res, indent=2))

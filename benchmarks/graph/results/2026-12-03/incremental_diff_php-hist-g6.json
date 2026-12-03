@@ -1,0 +1,118 @@
+{
+ "repo": "php-hist-g6",
+ "commit": "bf593c2d86e995ef364aa1ce21ea38a736135a182831135b47105ee106f3b87e",
+ "incremental_built_from": "d7f4176f26fa6b797efd7b2e3f296d8730b2cfc7d47db6c17415f6b48f8bd541",
+ "identical": false,
+ "full_stats": {
+  "bytes": 940536,
+  "edges": 20383,
+  "files": 2295,
+  "millis": 719,
+  "pending": 0,
+  "analyzed": 2295,
+  "relinked": 2295
+ },
+ "incremental_stats": {
+  "bytes": 939629,
+  "edges": 20383,
+  "files": 2295,
+  "millis": 713,
+  "pending": 0,
+  "analyzed": 2295,
+  "relinked": 2185
+ },
+ "differing_files": 19,
+ "first_differing_files": [
+  {
+   "path": "docker/agent-gateway/checks.test.cjs",
+   "fields": [
+    "links"
+   ],
+   "links": {
+    "deps_paths": {
+     "only_incremental": [],
+     "only_full": [
+      "integrations/ui-runner/package.json"
+     ],
+     "len": [
+      23,
+      24
+     ]
+    }
+   }
+  },
+  {
+   "path": "docker/agent-gateway/control-plane.test.cjs",
+   "fields": [
+    "links"
+   ],
+   "links": {
+    "deps_paths": {
+     "only_incremental": [],
+     "only_full": [
+      "integrations/ui-runner/package.json"
+     ],
+     "len": [
+      18,
+      19
+     ]
+    }
+   }
+  },
+  {
+   "path": "docker/agent-gateway/engines.test.cjs",
+   "fields": [
+    "links"
+   ],
+   "links": {
+    "deps_paths": {
+     "only_incremental": [],
+     "only_full": [
+      "integrations/ui-runner/package.json"
+     ],
+     "len": [
+      18,
+      19
+     ]
+    }
+   }
+  },
+  {
+   "path": "docker/agent-gateway/hub-sessions.cjs",
+   "fields": [
+    "links"
+   ],
+   "links": {
+    "deps_paths": {
+     "only_incremental": [],
+     "only_full": [
+      "integrations/ui-runner/package.json"
+     ],
+     "len": [
+      17,
+      18
+     ]
+    }
+   }
+  },
+  {
+   "path": "docker/agent-gateway/logins.test.cjs",
+   "fields": [
+    "links"
+   ],
+   "links": {
+    "deps_paths": {
+     "only_incremental": [],
+     "only_full": [
+      "integrations/ui-runner/package.json"
+     ],
+     "len": [
+      18,
+      19
+     ]
+    }
+   }
+  }
+ ],
+ "differing_top_level": []
+}
