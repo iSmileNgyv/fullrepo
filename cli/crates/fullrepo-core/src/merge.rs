@@ -1,7 +1,7 @@
 //! `merge` (DESIGN §5): base selection, fast-forward, per-file three-way rules,
 //! MERGE_STATE, `--continue`, `--abort`.
 
-use crate::checkout::{switch_tree, write_worktree_file, SwitchReport};
+use crate::checkout::{switch_tree_recorded, write_worktree_file, SwitchReport};
 use crate::commit::FileMap;
 use crate::error::{Error, Result};
 use crate::graph::Graph;
@@ -9,6 +9,7 @@ use crate::index::IndexEntry;
 use crate::line_merge::{is_binary, merge_labeled};
 use crate::lock::RepoLock;
 use crate::oid::ObjectId;
+use crate::oplog::Journal;
 use crate::paths::{to_fs_path, validate_repo_path};
 use crate::refs::Head;
 use crate::repo::Repository;
@@ -144,6 +145,41 @@ pub fn merge(
     theirs: &str,
     label: &str,
 ) -> Result<MergeOutcome> {
+    recorded_merge(repo, lock, theirs, label, "merge")
+}
+
+/// Apply the local merge part of a pull.
+pub fn merge_for_pull(
+    repo: &Repository,
+    lock: &RepoLock,
+    theirs: &str,
+    label: &str,
+) -> Result<MergeOutcome> {
+    recorded_merge(repo, lock, theirs, label, "pull")
+}
+
+fn recorded_merge(
+    repo: &Repository,
+    lock: &RepoLock,
+    theirs: &str,
+    label: &str,
+    kind: &'static str,
+) -> Result<MergeOutcome> {
+    let mut journal = Journal::begin(repo, lock, kind, format!("merge {label}"))?;
+    let outcome = merge_inner(repo, lock, theirs, label, &mut journal)?;
+    if !matches!(outcome, MergeOutcome::UpToDate) {
+        journal.finish()?;
+    }
+    Ok(outcome)
+}
+
+fn merge_inner(
+    repo: &Repository,
+    lock: &RepoLock,
+    theirs: &str,
+    label: &str,
+    journal: &mut Journal<'_>,
+) -> Result<MergeOutcome> {
     if MergeState::load(repo)?.is_some() {
         return Err(Error::refused(
             "a merge is already in progress; use 'merge --continue' or 'merge --abort'",
@@ -173,13 +209,13 @@ pub fn merge(
 
     let Some(ours) = ours else {
         // Unborn branch: adopt theirs.
-        let report = switch_tree(
+        let report = switch_tree_recorded(
             repo,
-            lock,
             &mut index,
             &FileMap::new(),
             &theirs_commit.files,
             false,
+            Some(journal),
         )?;
         repo.advance_head(lock, theirs, "merge", &format!("{label}: Fast-forward"))?;
         return Ok(MergeOutcome::FastForward {
@@ -195,7 +231,14 @@ pub fn merge(
     }
     if g.is_ancestor(&ours, theirs)? {
         let from = repo.read_commit(&ours)?.files;
-        let report = switch_tree(repo, lock, &mut index, &from, &theirs_commit.files, false)?;
+        let report = switch_tree_recorded(
+            repo,
+            &mut index,
+            &from,
+            &theirs_commit.files,
+            false,
+            Some(journal),
+        )?;
         repo.advance_head(lock, theirs, "merge", &format!("{label}: Fast-forward"))?;
         return Ok(MergeOutcome::FastForward {
             from: Some(ours),
@@ -313,6 +356,19 @@ pub fn merge(
             if !repo.objects().has(h) {
                 return Err(Error::corrupt(format!("missing object {h}")));
             }
+        }
+    }
+
+    journal.capture(touched.iter().map(String::as_str))?;
+    for (path, result) in &results {
+        if matches!(
+            result,
+            Resolved::Conflict {
+                theirs_copy: Some(_),
+                ..
+            }
+        ) {
+            journal.capture([format!("{path}~theirs").as_str()])?;
         }
     }
 
@@ -493,6 +549,16 @@ pub fn abort(repo: &Repository, lock: &RepoLock) -> Result<String> {
         .ok_or_else(|| Error::refused("there is no merge to abort (MERGE_STATE missing)"))?;
     let ours = repo.read_commit(&state.ours)?.files;
     let root = repo.root();
+    let mut journal = Journal::begin(repo, lock, "merge", "abort merge")?;
+    for c in &state.conflicts {
+        let side = format!("{c}~theirs");
+        if validate_repo_path(&side).is_ok() && lstat_regular(root, &side)?.is_some() {
+            journal.capture([side.as_str()])?;
+        }
+        if !ours.contains_key(c) && lstat_regular(root, c)?.is_some() {
+            journal.capture([c.as_str()])?;
+        }
+    }
     // Files the merge wrote outside the index: conflict copies and their-side versions.
     for c in &state.conflicts {
         let side = format!("{c}~theirs");
@@ -509,8 +575,9 @@ pub fn abort(repo: &Repository, lock: &RepoLock) -> Result<String> {
         }
     }
     let mut index = repo.load_index()?;
-    switch_tree(repo, lock, &mut index, &ours, &ours, true)?;
+    switch_tree_recorded(repo, &mut index, &ours, &ours, true, Some(&mut journal))?;
     MergeState::delete(repo)?;
+    journal.finish()?;
     Ok(state.ours)
 }
 

@@ -18,6 +18,7 @@ pub mod log;
 pub mod merge;
 pub mod objects;
 pub mod oid;
+pub mod oplog;
 pub mod ops;
 pub mod path_access;
 pub mod paths;

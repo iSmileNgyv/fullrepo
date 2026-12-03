@@ -433,7 +433,7 @@ pub fn pull_cmd(out: &mut impl Write, a: &PullArgs) -> anyhow::Result<i32> {
     let (_, client) = client_for(&repo)?;
     let lock = repo.lock()?;
     if let Some(v) = &a.release {
-        let result = checkout_release(out, &repo, &lock, &client, v)?;
+        let result = checkout_release(out, &repo, &lock, &client, v, true)?;
         refresh_access(&repo, &client);
         return Ok(result);
     }
@@ -456,7 +456,7 @@ pub fn pull_cmd(out: &mut impl Write, a: &PullArgs) -> anyhow::Result<i32> {
         return update_other_branch(out, &repo, &lock, &branch, &theirs);
     }
     let label = format!("origin/{branch}");
-    let o = merge::merge(&repo, &lock, &theirs, &label)?;
+    let o = merge::merge_for_pull(&repo, &lock, &theirs, &label)?;
     print_merge_outcome(out, o)
 }
 
@@ -464,7 +464,7 @@ pub fn pull_cmd(out: &mut impl Write, a: &PullArgs) -> anyhow::Result<i32> {
 fn update_other_branch(
     out: &mut impl Write,
     repo: &Repository,
-    _lock: &RepoLock,
+    lock: &RepoLock,
     branch: &str,
     theirs: &str,
 ) -> anyhow::Result<i32> {
@@ -480,6 +480,8 @@ fn update_other_branch(
             );
         }
     }
+    let journal =
+        fullrepo_core::oplog::Journal::begin(repo, lock, "pull", format!("fast-forward {branch}"))?;
     repo.refs().set_branch(branch, Some(theirs))?;
     repo.reflog().record_branch_only(
         branch,
@@ -488,6 +490,7 @@ fn update_other_branch(
         "pull",
         &format!("fast-forward to origin/{branch}"),
     )?;
+    journal.finish()?;
     writeln!(
         out,
         "Updated branch '{branch}' to {} (fast-forward)",
@@ -502,11 +505,17 @@ fn checkout_release(
     lock: &RepoLock,
     client: &RemoteClient,
     version: &str,
+    from_pull: bool,
 ) -> anyhow::Result<i32> {
     let pp = progress_printer();
     let local = CoreRepo::new(repo, lock);
     let snap = fetch_release_snapshot(client, &local, version, Some(&pp)).map_err(explain)?;
-    let o = fullrepo_core::checkout::checkout_detached(repo, lock, snap.commit.as_str(), false)?;
+    let id = snap.commit.as_str();
+    let o = if from_pull {
+        fullrepo_core::checkout::checkout_pull_release(repo, lock, id)?
+    } else {
+        fullrepo_core::checkout::checkout_detached(repo, lock, id, false)?
+    };
     print_switch(out, &o.report)?;
     writeln!(
         out,
@@ -590,5 +599,5 @@ pub fn revert_cmd(out: &mut impl Write, a: &RevertArgs) -> anyhow::Result<i32> {
     let repo = open_repo()?;
     let (_, client) = client_for(&repo)?;
     let lock = repo.lock()?;
-    checkout_release(out, &repo, &lock, &client, &a.release)
+    checkout_release(out, &repo, &lock, &client, &a.release, false)
 }

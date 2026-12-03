@@ -51,6 +51,7 @@ Exit codes: `0` success, `1` operation failed (incl. merge conflicts, rejected p
   remote.json             remote config (§2.8)
   access.json             cached path access (§6.5)
   logs/…                  reflog (§2.7)
+  oplog/                  last 50 local operations and their pre-operation index copies
   MERGE_STATE             JSON, present only during a conflicted merge (§5.4)
   index.lock              exclusive lock while a mutating command runs (§2.6)
 ```
@@ -175,6 +176,9 @@ Status has three sets: **staged** (index vs HEAD commit), **unstaged** (work tre
 | `restore [--staged] <paths…>` | Unstage (index ← HEAD) or discard work-tree change (work tree ← index). |
 | `commit -m <msg> [--allow-empty]` | Refuse if index == HEAD snapshot (unless `--allow-empty`). Refuse if MERGE_STATE has unresolved files; if MERGE_STATE exists and resolved, create a merge commit (`mergeParent` = MERGE_STATE.theirs) and clear state. Commit uses ONLY index content (never re-reads work tree). Detached HEAD: commit moves HEAD itself (writes HEAD), never writes a bogus ref. Writes commit, then ref, then reflog. |
 | `status [-s]` | As above. Must be fast (stat cache). |
+| `save "message" [paths…]` / `save -m "message" [paths…]` | Stage the selected paths (all paths by default), then commit once. Records one operation. |
+| `changes [--json] [--fetch]` | Show branch or detached HEAD, origin divergence, grouped file changes, stash count and active task. Optionally fetch first. |
+| `undo [--list] [--force] [--json]` | Undo the latest journal entry or list the last ten. Checks for local changes to affected paths and refuses to undo pushed commits. A successful undo can itself be undone. |
 | `diff [--staged] [paths…]` | Unified diff (3 lines context), work tree vs index, or index vs HEAD with `--staged`. Binary files: `Binary files differ`. |
 | `log [-n N] [--oneline] [--graph] [<path>]` | Walks both parents, newest first by timestamp, each commit once. Path filter: show commits where the path's blob differs from first parent. |
 | `branch` / `branch <name> [<start>]` / `-d` / `-D` / `-m <old> <new>` / `-r` / `-a` | `-d` refuses if not merged into HEAD; `-D` forces. Branch names validated: `[A-Za-z0-9._/-]+`, no `..`, no leading `-` or `/`, no trailing `/` or `.lock`, no `//`. Nested names (`feature/x`) are allowed (stored as subdirs). |

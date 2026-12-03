@@ -32,8 +32,9 @@ cargo install --locked --path cli/crates/fullrepo-cli
 
 ```bash
 fullrepo init
-fullrepo add .
-fullrepo commit -m "first commit"
+fr save "first commit"             # stage all changes and commit
+fr changes                         # local changes and origin divergence
+fr undo --list                     # inspect recent operations before undoing
 fr login http://127.0.0.1:8081       # browser sign-in (SSO), stores a personal access token
 fullrepo push
 ```

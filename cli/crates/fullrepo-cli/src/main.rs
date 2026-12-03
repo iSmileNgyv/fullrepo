@@ -2,6 +2,7 @@
 // errors to exit codes (0 ok, 1 failed, 2 usage, 128 not a repository / corrupted).
 
 mod remote;
+mod smart;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
@@ -22,6 +23,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Stage and commit changes in one operation
+    Save(smart::SaveArgs),
+    /// Summarize local changes and upstream divergence
+    Changes(smart::ChangesArgs),
+    /// Undo or list recent local operations
+    Undo(smart::UndoArgs),
     /// Create an empty repository
     Init { dir: Option<PathBuf> },
     /// Stage files (directories recursively, including deletions)
@@ -321,6 +328,9 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
 
 fn run_cmd(cmd: Cmd, out: &mut impl Write) -> anyhow::Result<i32> {
     match cmd {
+        Cmd::Save(args) => return smart::save(out, args),
+        Cmd::Changes(args) => return smart::changes(out, args),
+        Cmd::Undo(args) => return smart::undo(out, args),
         Cmd::Init { dir } => {
             let d = match dir {
                 Some(d) => d,
@@ -858,7 +868,7 @@ fn run_merge(
             anyhow::bail!("there is no merge in progress (MERGE_STATE missing)");
         }
         let lock = repo.lock()?;
-        let r = ops::commit(&repo, &lock, None, false)?;
+        let r = ops::commit_merge(&repo, &lock)?;
         writeln!(out, "Merge completed: {}", short(&r.commit.id))?;
         return Ok(0);
     }
