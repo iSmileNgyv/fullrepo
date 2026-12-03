@@ -104,3 +104,81 @@ impl GraphCache {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::store::StoredGraph;
+
+    fn graph(cache: &GraphCache, commit: &str, encoded_len: usize) -> Arc<Graph> {
+        let stored = StoredGraph::empty(commit);
+        Arc::new(Graph::new(
+            stored,
+            None,
+            json!({}),
+            encoded_len,
+            cache.live_bytes(),
+        ))
+    }
+
+    fn limits(max_entries: usize, max_bytes: usize) -> config::GraphCache {
+        config::GraphCache {
+            max_entries,
+            max_bytes,
+        }
+    }
+
+    #[test]
+    fn evicts_the_least_recently_used_entry_and_counts_hits() {
+        let cache = GraphCache::new(&limits(2, usize::MAX));
+        for commit in ["a", "b"] {
+            cache.admit(1, &graph(&cache, commit, 10));
+        }
+        assert!(cache.get(1, "a").is_some());
+        cache.admit(1, &graph(&cache, "c", 10));
+        assert!(cache.get(1, "b").is_none(), "b was the least recently used");
+        assert!(cache.get(1, "a").is_some() && cache.get(1, "c").is_some());
+        let metrics = cache.metrics();
+        assert_eq!(
+            (metrics["entries"].as_u64(), metrics["evictions"].as_u64()),
+            (Some(2), Some(1))
+        );
+        assert_eq!(
+            (metrics["hits"].as_u64(), metrics["misses"].as_u64()),
+            (Some(3), Some(1))
+        );
+    }
+
+    #[test]
+    fn keys_include_the_repository() {
+        let cache = GraphCache::new(&limits(4, usize::MAX));
+        cache.admit(1, &graph(&cache, "same", 10));
+        assert!(cache.get(2, "same").is_none());
+        assert!(cache.get(1, "same").is_some());
+    }
+
+    #[test]
+    fn oversize_graphs_are_not_cached_and_live_bytes_follow_drops() {
+        let cache = GraphCache::new(&limits(4, 1000));
+        let big = graph(&cache, "big", 100_000);
+        cache.admit(1, &big);
+        assert!(cache.get(1, "big").is_none());
+        assert_eq!(cache.metrics()["oversize_rejections"], 1);
+        let live = cache.live_bytes().load(Relaxed);
+        assert!(live >= big.weight());
+        drop(big);
+        assert_eq!(cache.live_bytes().load(Relaxed), 0);
+    }
+
+    #[test]
+    fn graphs_in_use_are_not_evicted() {
+        let cache = GraphCache::new(&limits(1, usize::MAX));
+        let first = graph(&cache, "a", 10);
+        cache.admit(1, &first);
+        let first_in_use = cache.get(1, "a").unwrap();
+        cache.admit(1, &graph(&cache, "b", 10));
+        // `a` is still referenced, so the cache keeps it and declines `b` instead of leaking bytes.
+        assert!(cache.get(1, "a").is_some());
+        drop((first, first_in_use));
+    }
+}

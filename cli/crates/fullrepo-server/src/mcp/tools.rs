@@ -240,7 +240,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 35]> = LazyLock::new(|| {
         ),
         read(
             "get_repo_map",
-            "Overview of a repository or one directory without reading files: per directory the files, languages, symbols, main exported names, entry points (files nobody imports) and the dependencies between directories (exact and resolved links only). Use it first, then get_impact or get_dependencies, then read_file with startLine and endLine. status building means retry in a few seconds; partial means some blobs are not indexed yet (see coverage); unanalyzed counts files without analysis.",
+            "Overview of a repository or one directory without reading files: per directory the files, languages, symbols, main exported names, entry points (files nobody imports) and the dependencies between directories (exact and resolved links only). Use it first, then get_impact or get_dependencies, then read_file with startLine and endLine. Candidate links (guesses by unique name) are never counted. status building means retry in a few seconds; partial means some blobs are not indexed yet (see coverage); unanalyzed counts files without analysis.",
             ("/graph/map", None, &[], Shape::Graph),
             (
                 &["repo"],
@@ -251,7 +251,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 35]> = LazyLock::new(|| {
         ),
         read(
             "get_dependencies",
-            "What one file imports (imports and uses) and what uses it (usedBy). Confidence: exact = static import resolved to a file, resolved = name bound by an import to an existing definition. includeCandidates adds candidate links, which are guesses. ambiguous lists names with several definitions (no link was made), dynamic lists runtime-computed imports or calls. Unresolved or missing links are not proof of no dependency when the file is not analyzed (analyzed=false).",
+            "What one file imports (imports and uses) and what uses it (usedBy). Confidence: exact = static import resolved to a file, resolved = name bound by an import to an existing definition. includeCandidates adds candidate links, which are guesses. ambiguous lists names with several definitions (no link was made), dynamic lists runtime-computed imports or calls. Unresolved or missing links are not proof of no dependency when the file is not analyzed (analyzed=false, reason says why).",
             ("/graph/file", None, &[], Shape::Graph),
             (
                 &["repo", "path"],

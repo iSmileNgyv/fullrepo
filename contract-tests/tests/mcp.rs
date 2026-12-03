@@ -82,13 +82,17 @@ fn transport_and_authentication() {
             "compare",
             "complete_automation_run",
             "confirm_finding",
+            "find_references",
             "finish_task",
             "get_commit",
+            "get_dependencies",
             "get_file_outline",
             "get_finding",
+            "get_impact",
             "get_project_context",
             "get_pull",
             "get_pull_checks",
+            "get_repo_map",
             "get_repo_stats",
             "get_rules",
             "get_task",
@@ -119,7 +123,7 @@ fn transport_and_authentication() {
                 .contains(&name);
         match name {
             "write_doc" | "mark_doc_outdated" | "write_report" => assert_eq!(tool["_meta"]["fullrepo/requiredPermission"], "canPush"),
-            "list_automation_runs" | "claim_automation_run" | "complete_automation_run" | "get_project_context" | "list_docs" | "read_doc" | "get_repo_stats" | "get_file_outline" | "search" => {
+            "list_automation_runs" | "claim_automation_run" | "complete_automation_run" | "get_project_context" | "list_docs" | "read_doc" | "get_repo_stats" | "get_file_outline" | "search" | "get_repo_map" | "get_dependencies" | "find_references" | "get_impact" => {
                 assert_eq!(tool["_meta"]["fullrepo/requiredPermission"], "canRead")
             }
             _ => {}

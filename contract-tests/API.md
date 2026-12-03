@@ -302,6 +302,7 @@ routes record `failed`. Audit events store metadata only, including the prefix o
 | `GET /{repoKey}/content/{*path}?ref=&startLine=&endLine=` | 200 file bytes, headers `X-Fullrepo-Commit` and `X-Fullrepo-Blob`; optional text line range |
 | `GET /{repoKey}/search?q=` | 200 repository search (parameters and response below) |
 | `GET /{repoKey}/outline?path=&ref=` | 200 file symbol outline (response below) |
+| `GET /{repoKey}/graph/{status,map,file,symbol,impact}` | 200 repository map and code dependency graph (section "Repository map and dependency graph" below) |
 | `GET /{repoKey}/history/{*path}?ref=&limit=100` | 200 FileHistory: commits along `parent` that changed the file |
 | `GET /{repoKey}/blame/{*path}?ref=` | 200 Blame: every line attributed to the commit that last changed it |
 | `GET /{repoKey}/compare?base=&head=&patch=false&ignoreWhitespace=false` | 200 Diff |
@@ -391,6 +392,40 @@ to zero disables caching and shared builds. The byte budget covers estimated sna
 memory. Active requests can temporarily exceed it, and the rest of the process, including
 snapshot loading and parsing, uses additional memory.
 `status` is `text`, `binary`, `too_large`, `error`, or `pending`. A missing file returns 404 `file_not_found`.
+
+#### Repository map and dependency graph
+
+Read access is required (task tokens only for their own repository). Every response carries `commit` and
+`ref` (`ref` defaults to the default branch; a branch, tag or commit ID); an unknown ref returns 404
+`commit_not_found`, an unknown path 404 `file_not_found`, bad parameters 400 `invalid_request` with `field`.
+The graph of a default-branch tip is built in the background after the search indexer; for other refs it is
+built on the first request. When a build does not finish within `fullrepo.graph.request-build-timeout-ms`
+(default 3000) the response is 200 `{commit, ref, status:"building"}` without partial data and the build
+continues; retry shortly. Every other response has `status` `ready` or `partial` and
+
+```
+coverage = {files, analyzed, pending, skipped, unsupported, truncated, languages:[...], graph:"ready"|"partial"}
+```
+
+`pending` files (blob not indexed yet) make the graph `partial` and are completed by the background worker;
+`skipped` files (binary, too large, unreadable) and `unsupported` files (languages without an analyzer) are never
+analyzed. None of them is ever reported as "no dependencies". Lists accept `limit` (1-500, default 100) and,
+when cut, `truncated` holds `{<list>: {total, shown}}`. Links have a `confidence`: `exact` (static import resolved
+to a file), `resolved` (a name bound by an import to an existing definition) or `candidate` (the only definition
+of that name, not bound by an import: a guess). Several definitions are `ambiguous` and produce no link; runtime
+computed imports and calls are `dynamic` and produce no link. Candidates are returned only with
+`include=candidates`. Symbols are `{path, name, kind, line, endLine, exported}`; methods are named `Class.method`.
+
+| Endpoint | Response |
+|---|---|
+| `GET /{repoKey}/graph/status?ref=` | `{commit, ref, status: ready\|partial\|building\|pending_index, coverage, builtFrom, stats}`; `pending_index`: blobs are not indexed yet and no graph exists (nothing is built); `builtFrom` is the ancestor commit of an incremental build or null; `stats` is `{files, analyzed, pending, edges, bytes, millis, relinked}`. `coverage`, `builtFrom` and `stats` are null unless a graph exists. |
+| `GET /{repoKey}/graph/map?ref=&path=&depth=` | `depth` 1-4 (default 2), `path` a directory. `{dirs:[{path, files, unanalyzed, languages:{lang:n}, symbols, exported:[<=10 names], entryPoints:[<=10 paths]}], dirDeps:[{from, to, edges}]}`. `dirs` has the scope directory itself and every directory below it up to `depth`, aggregated recursively. `entryPoints` are files that no other file depends on (exact or resolved) and that depend on something. `dirDeps` counts exact and resolved edges between directories at that depth only. |
+| `GET /{repoKey}/graph/file?ref=&path=&include=` | `{path, lang, analyzed, factsTruncated, symbols, imports:[{spec, line, status: exact\|namespace\|external\|unresolved, paths?, namespace?}], uses:[{path, symbol?, fromSymbol?, line, kind, confidence}], usedBy:[{path, symbol?, toSymbol?, line, kind, confidence}], ambiguous:[{name, line, definitions}], dynamic:[{line, reason}]}`. `uses`/`usedBy` name the file on the other end in `path` and its symbol in `symbol`. A file without analysis has `analyzed:false`, `reason` (`pending`, `skipped`, `unsupported`) and empty lists except `usedBy`. |
+| `GET /{repoKey}/graph/symbol?ref=&path=&name=&include=` | `{definition, references:[{path, symbol?, line, kind, confidence}], ambiguous:{count}}`; `name` is a symbol name or `Class.method`; several matches in the file -> 400 `ambiguous_symbol` with `matches`; none -> 404 `symbol_not_found`. `ambiguous.count` is the number of references of that name that were not linked because several definitions exist. |
+| `GET /{repoKey}/graph/impact?ref=&paths=a,b\|symbol=path#name\|base=&head=&depth=&include=` | Exactly one of `paths` (1-50 files), `symbol` or `base` with `head` (the graph is that of `head`). `depth` 1 to `fullrepo.graph.max-impact-depth` (5, default 2). `{changed:[{path, status, symbols, removedSymbols}], impacted:[{path, symbol?, distance, confidence, via:[path#symbol, ...]}], candidates:[...] (only with include), dynamic:[{path, line, reason}], notAnalyzed:[paths], depth}`. Reverse search over exact and resolved links; `confidence` is the weakest link on the shortest path; `via` is that chain without the hit (last 5 elements); `candidates` holds hits reachable only through candidate links. `dynamic` lists runtime-computed imports or calls in changed and impacted files, `notAnalyzed` changed files without analysis: neither means "no dependents". With `base`/`head`, `status` is `added`, `modified` or `deleted`; changed lines of modified files are matched to the innermost symbol of the new version (changes outside any symbol, or without indexed text, count for the whole file); symbols and files that exist only in `base` start from the files that used them there. |
+| `GET /api/admin/graph/cache` | 200 for system administrators (403 otherwise): `{hits, misses, evictions, oversize_rejections, entries, cached_bytes, live_bytes, max_entries, max_bytes}` of the in-memory graph cache (weighted LRU keyed by repository and commit; graphs above `max_bytes` are not cached). |
+
+For AI callers each request is audited as `graph.status|map|file|symbol|impact` (route only, no paths or content).
 
 ### 4.4 Sync protocol - `/api/repositories/{repoKey}/sync`
 
@@ -569,6 +604,10 @@ POSTs return 413. A call above the shared per-token or per-user quota returns 42
 | `get_task` | `{repo, taskRef}`; the REST task view |
 | `get_tree` | `{repo, ref?, path?}` |
 | `read_file` | `{repo, path, ref?}` |
+| `get_repo_map` | `{repo, ref?, path?, depth? (1..4)}`; REST `/graph/map` |
+| `get_dependencies` | `{repo, path, ref?, direction? (imports\|dependents\|both, default both), includeCandidates?}`; REST `/graph/file` without the unused half |
+| `find_references` | `{repo, path, symbol, ref?, includeCandidates?}`; REST `/graph/symbol` |
+| `get_impact` | `{repo, ref?, paths? (array), symbol? (path#name), base?, head?, depth? (1..5), includeCandidates?}`, exactly one of `paths`, `symbol`, `base`+`head`; REST `/graph/impact`. While the graph is being built the result has `status:"building"` and its text says so. |
 | `list_commits` | `{repo, branch?, limit? (1..100, default 30), fromCommit?}` |
 | `get_commit` | `{repo, ref, patch? (default false)}`; `ref` is a branch, tag or commit ID (`id` is a legacy alias). Omits `fileEntries` and uses the resolved commit ID for `diff` when `patch` is true. |
 | `compare` | `{repo, base, head, patch? (default true)}` |

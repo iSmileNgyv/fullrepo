@@ -434,13 +434,20 @@ fn symbol_at(entry: &FileEntry, line: u32) -> Option<u32> {
         })
 }
 
+/// A changed file as reported: status (comparisons only), touched symbols, removed symbol names.
+struct Change {
+    path: String,
+    status: Option<&'static str>,
+    touched: Vec<u32>,
+    removed: Vec<String>,
+}
+
 #[derive(Default)]
 struct Starts {
     files: BTreeSet<String>,
     symbols: BTreeSet<(String, u32)>,
     hops: Vec<Hop>,
-    /// (path, status, touched symbols, removed symbol names)
-    changed: Vec<(String, Option<&'static str>, Vec<u32>, Vec<String>)>,
+    changed: Vec<Change>,
     not_analyzed: BTreeSet<String>,
 }
 
@@ -513,9 +520,12 @@ async fn impact(
             } else {
                 starts.not_analyzed.insert(path.to_owned());
             }
-            starts
-                .changed
-                .push((path.to_owned(), None, Vec::new(), Vec::new()));
+            starts.changed.push(Change {
+                path: path.to_owned(),
+                status: None,
+                touched: Vec::new(),
+                removed: Vec::new(),
+            });
         }
     } else if let Some(spec) = request.params.get("symbol") {
         let (path, name) = spec
@@ -536,9 +546,12 @@ async fn impact(
         match query::find_symbol(path, entry, name) {
             Lookup::One(index) => {
                 starts.symbols.insert((path.to_owned(), index));
-                starts
-                    .changed
-                    .push((path.to_owned(), None, vec![index], Vec::new()));
+                starts.changed.push(Change {
+                    path: path.to_owned(),
+                    status: None,
+                    touched: vec![index],
+                    removed: Vec::new(),
+                });
             }
             Lookup::Missing => return Err(symbol_missing(path, name)),
             Lookup::Several(matches) => return Err(ambiguous_symbol(path, name, matches)),
@@ -593,7 +606,7 @@ async fn impact(
     let mut dynamic_paths: BTreeSet<&str> = starts
         .changed
         .iter()
-        .map(|(path, ..)| path.as_str())
+        .map(|change| change.path.as_str())
         .collect();
     dynamic_paths.extend(impacted.iter().map(|hit| hit.node.0.as_str()));
     let dynamic: Vec<Value> = dynamic_paths
@@ -609,14 +622,16 @@ async fn impact(
     let changed: Vec<Value> = starts
         .changed
         .iter()
-        .map(|(path, status, symbols, removed)| {
+        .map(|change| {
+            let path = &change.path;
             let touched: Vec<Value> = graph.entry(path).map_or_else(Vec::new, |entry| {
-                symbols
+                change
+                    .touched
                     .iter()
                     .map(|&index| query::symbol_json(path, entry, index))
                     .collect()
             });
-            json!({"path":path,"status":status,"symbols":touched,"removedSymbols":removed})
+            json!({"path":path,"status":change.status,"symbols":touched,"removedSymbols":change.removed})
         })
         .collect();
     let impacted_json: Vec<Value> = impacted
@@ -694,9 +709,12 @@ async fn compare(
             _ => {
                 let Some(entry) = head.entry(path) else {
                     starts.not_analyzed.insert(path.to_owned());
-                    starts
-                        .changed
-                        .push((path.to_owned(), Some(status), touched, removed));
+                    starts.changed.push(Change {
+                        path: path.to_owned(),
+                        status: Some(status),
+                        touched,
+                        removed,
+                    });
                     continue;
                 };
                 if let Some(old) = base.entry(path) {
@@ -738,9 +756,12 @@ async fn compare(
         if Lang::from_path(path).is_none() {
             starts.not_analyzed.insert(path.to_owned());
         }
-        starts
-            .changed
-            .push((path.to_owned(), Some(status), touched, removed));
+        starts.changed.push(Change {
+            path: path.to_owned(),
+            status: Some(status),
+            touched,
+            removed,
+        });
     }
     Ok(())
 }

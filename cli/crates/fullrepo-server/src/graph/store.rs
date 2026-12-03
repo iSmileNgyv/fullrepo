@@ -30,6 +30,17 @@ pub struct StoredGraph {
 
 impl StoredGraph {}
 
+#[cfg(test)]
+impl StoredGraph {
+    pub fn empty(commit: &str) -> Self {
+        Self {
+            version: super::model::GRAPH_VERSION,
+            commit: commit.to_owned(),
+            ..Self::default()
+        }
+    }
+}
+
 /// Everything the graph keeps about one analyzed file. `symbols`, `imports`, `namespace`, `dynamic`
 /// and `truncated` are the blob's facts without `refs`: other files are linked against these.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

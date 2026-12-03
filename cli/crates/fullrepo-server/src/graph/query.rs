@@ -115,10 +115,9 @@ pub(crate) fn map(
             .iter()
             .filter(|edge| edge.to_path != *path)
             .count();
-        let has_incoming = graph
-            .incoming(path)
+        let has_incoming = users(graph, path, None)
             .iter()
-            .any(|incoming| incoming.from != *path);
+            .any(|(from, edge)| *from != path.as_str() && edge.confidence != Confidence::Candidate);
         for key in levels {
             let dir = dirs.entry(key).or_default();
             dir.files += 1;
@@ -258,7 +257,7 @@ pub(crate) fn file(
     let Some(entry) = graph.entry(path) else {
         let status = graph.not_analyzed(path).unwrap_or("unsupported");
         return json!({"path":path,"lang":Lang::from_path(path).map(Lang::as_str),"analyzed":false,
-            "status":status,"symbols":[],"imports":[],"uses":[],"usedBy":used_by,"ambiguous":[],
+            "reason":status,"symbols":[],"imports":[],"uses":[],"usedBy":used_by,"ambiguous":[],
             "dynamic":[],"truncated":truncated});
     };
     let symbols = (0..entry.symbols.len() as u32)
@@ -511,4 +510,398 @@ pub(crate) fn hit_json(graph: &Graph, hit: &Hit) -> Value {
         value["symbol"] = json!(name);
     }
     value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::{
+        model::{Ambiguous, Edge, FileLinks, ImportFact, ImportKind, ImportLink, SymbolFact},
+        store::StoredGraph,
+    };
+    use std::sync::{atomic::AtomicUsize, Arc};
+
+    fn edge(from: Option<u32>, to: &str, to_symbol: Option<u32>, confidence: Confidence) -> Edge {
+        Edge {
+            from_symbol: from,
+            line: 3,
+            kind: if to_symbol.is_some() {
+                "call"
+            } else {
+                "import"
+            }
+            .into(),
+            to_path: to.into(),
+            to_symbol,
+            confidence,
+        }
+    }
+
+    fn entry(symbols: &[&str], edges: Vec<Edge>) -> FileEntry {
+        let imports: Vec<ImportFact> = edges
+            .iter()
+            .filter(|edge| edge.kind == "import")
+            .map(|edge| ImportFact {
+                spec: edge.to_path.clone(),
+                kind: ImportKind::Module,
+                names: vec![],
+                glob: false,
+                line: 1,
+            })
+            .collect();
+        let links = FileLinks {
+            imports: imports
+                .iter()
+                .map(|import| ImportLink::Exact {
+                    paths: vec![import.spec.clone()],
+                })
+                .collect(),
+            edges,
+            ..FileLinks::default()
+        };
+        FileEntry {
+            hash: "h".into(),
+            lang: Lang::Js,
+            symbols: symbols
+                .iter()
+                .enumerate()
+                .map(|(index, name)| SymbolFact {
+                    name: (*name).into(),
+                    kind: "function".into(),
+                    line: 10 * index as u32 + 1,
+                    end_line: 10 * index as u32 + 5,
+                    exported: true,
+                    container: None,
+                })
+                .collect(),
+            namespace: None,
+            imports,
+            links,
+            dynamic: vec![],
+            truncated: false,
+        }
+    }
+
+    fn graph(files: Vec<(&str, FileEntry)>) -> Graph {
+        let stored = StoredGraph {
+            version: 1,
+            commit: "c".into(),
+            files: files
+                .into_iter()
+                .map(|(path, entry)| (path.to_owned(), entry))
+                .collect(),
+            ..StoredGraph::default()
+        };
+        Graph::new(stored, None, json!({}), 100, &Arc::new(AtomicUsize::new(0)))
+    }
+
+    /// util.f <- app.main (and app imports util) <- page.show; page also guesses lib.g; web/x guesses page.show.
+    fn sample() -> Graph {
+        use Confidence::*;
+        graph(vec![
+            ("src/util.ts", entry(&["f", "unused"], vec![])),
+            (
+                "src/app.ts",
+                entry(
+                    &["main"],
+                    vec![
+                        edge(None, "src/util.ts", None, Exact),
+                        edge(Some(0), "src/util.ts", Some(0), Resolved),
+                    ],
+                ),
+            ),
+            (
+                "src/page.ts",
+                entry(
+                    &["show"],
+                    vec![
+                        edge(None, "src/app.ts", None, Exact),
+                        edge(Some(0), "src/app.ts", Some(0), Resolved),
+                    ],
+                ),
+            ),
+            (
+                "web/x.ts",
+                entry(
+                    &["guess"],
+                    vec![edge(Some(0), "src/page.ts", Some(0), Candidate)],
+                ),
+            ),
+            ("lib/solo.ts", entry(&["alone"], vec![])),
+        ])
+    }
+
+    fn all(_: &str) -> bool {
+        true
+    }
+
+    fn impact(
+        graph: &Graph,
+        files: &[&str],
+        symbols: &[(&str, u32)],
+        depth: usize,
+        candidates: bool,
+    ) -> Vec<(String, Option<u32>, usize, Confidence)> {
+        reverse_bfs(
+            graph,
+            &files.iter().map(|path| (*path).to_owned()).collect(),
+            &symbols
+                .iter()
+                .map(|(path, index)| ((*path).to_owned(), *index))
+                .collect(),
+            &[],
+            depth,
+            candidates,
+            &all,
+        )
+        .into_iter()
+        .map(|hit| (hit.node.0, hit.node.1, hit.distance, hit.confidence))
+        .collect()
+    }
+
+    #[test]
+    fn file_impact_follows_exact_and_resolved_links_by_distance() {
+        let graph = sample();
+        let hits = impact(&graph, &["src/util.ts"], &[], 3, false);
+        assert_eq!(
+            hits,
+            [
+                ("src/app.ts".to_owned(), None, 1, Confidence::Exact),
+                ("src/app.ts".to_owned(), Some(0), 1, Confidence::Resolved),
+                ("src/page.ts".to_owned(), None, 2, Confidence::Exact),
+                ("src/page.ts".to_owned(), Some(0), 2, Confidence::Resolved),
+            ]
+        );
+        // The guess web/x.ts -> page.show is not followed without include=candidates.
+        assert!(hits.iter().all(|hit| hit.0 != "web/x.ts"));
+    }
+
+    #[test]
+    fn depth_limits_the_search() {
+        let graph = sample();
+        let hits = impact(&graph, &["src/util.ts"], &[], 1, false);
+        assert!(hits.iter().all(|hit| hit.2 == 1));
+        assert_eq!(hits.len(), 2);
+    }
+
+    #[test]
+    fn a_symbol_start_follows_only_references_to_that_symbol() {
+        let graph = sample();
+        let by_symbol = impact(&graph, &[], &[("src/util.ts", 0)], 1, false);
+        assert_eq!(
+            by_symbol,
+            [("src/app.ts".to_owned(), Some(0), 1, Confidence::Resolved)]
+        );
+        // `unused` has no references at all: an empty result, not an error.
+        assert!(impact(&graph, &[], &[("src/util.ts", 1)], 3, false).is_empty());
+    }
+
+    #[test]
+    fn candidate_links_weaken_the_whole_chain_and_stay_apart() {
+        let graph = sample();
+        let hits = impact(&graph, &["src/util.ts"], &[], 4, true);
+        let guess = hits.iter().find(|hit| hit.0 == "web/x.ts").unwrap();
+        assert_eq!((guess.2, guess.3), (3, Confidence::Candidate));
+        // Nothing proven changes because candidates were requested.
+        let proven: Vec<_> = hits
+            .iter()
+            .filter(|hit| hit.3 != Confidence::Candidate)
+            .collect();
+        assert_eq!(
+            proven.len(),
+            impact(&graph, &["src/util.ts"], &[], 4, false).len()
+        );
+    }
+
+    #[test]
+    fn via_is_the_shortest_chain_ending_before_the_hit() {
+        let graph = sample();
+        let hits = reverse_bfs(
+            &graph,
+            &BTreeSet::new(),
+            &BTreeSet::from([("src/util.ts".to_owned(), 0)]),
+            &[],
+            3,
+            false,
+            &all,
+        );
+        assert_eq!(hits[0].via, ["src/util.ts#f"]);
+        assert_eq!(hits[1].node, ("src/page.ts".to_owned(), Some(0)));
+        assert_eq!(hits[1].via, ["src/util.ts#f", "src/app.ts#main"]);
+        assert_eq!(hit_json(&graph, &hits[1])["symbol"], "show");
+    }
+
+    #[test]
+    fn hidden_paths_are_neither_listed_nor_traversed() {
+        let graph = sample();
+        let hidden = |path: &str| path != "src/app.ts";
+        let hits = reverse_bfs(
+            &graph,
+            &BTreeSet::from(["src/util.ts".to_owned()]),
+            &BTreeSet::new(),
+            &[],
+            4,
+            true,
+            &hidden,
+        );
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn deleted_files_start_from_hops_supplied_by_the_caller() {
+        let graph = sample();
+        let hop = Hop {
+            node: ("src/app.ts".to_owned(), Some(0)),
+            confidence: Confidence::Resolved,
+            via: "src/gone.ts".to_owned(),
+        };
+        let hits = reverse_bfs(
+            &graph,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &[hop],
+            3,
+            false,
+            &all,
+        );
+        assert_eq!(hits[0].distance, 1);
+        assert_eq!(hits[0].via, ["src/gone.ts"]);
+        assert_eq!(hits[1].node, ("src/page.ts".to_owned(), Some(0)));
+    }
+
+    #[test]
+    fn map_aggregates_directories_and_dependencies_without_candidates() {
+        let graph = sample();
+        let map = map(&graph, "", 1, 100, &all);
+        let dirs = map["dirs"].as_array().unwrap();
+        let src = dirs.iter().find(|dir| dir["path"] == "src").unwrap();
+        assert_eq!(src["files"], 3);
+        assert_eq!(src["languages"], json!({"js":3}));
+        // util.f is referenced by app; `unused` is not: referenced names come first.
+        assert_eq!(src["exported"][0], "f");
+        // Roots: files nobody depends on yet that depend on something.
+        assert_eq!(src["entryPoints"], json!(["src/page.ts"]));
+
+        // The only cross-directory edge is a candidate (web -> src): not a dependency.
+        assert!(map["dirDeps"].as_array().unwrap().is_empty());
+        let nested = super::map(&graph, "src", 2, 100, &all);
+        assert!(nested["dirs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|dir| dir["path"].as_str().unwrap().starts_with("src")));
+    }
+
+    #[test]
+    fn map_reports_cross_directory_edges_and_cuts_long_lists() {
+        use Confidence::*;
+        let graph = graph(vec![
+            (
+                "a/x.ts",
+                entry(
+                    &["x"],
+                    vec![
+                        edge(None, "b/y.ts", None, Exact),
+                        edge(Some(0), "b/y.ts", Some(0), Resolved),
+                    ],
+                ),
+            ),
+            ("b/y.ts", entry(&["y"], vec![])),
+            ("c/z.ts", entry(&["z"], vec![])),
+        ]);
+        let result = map(&graph, "", 1, 2, &all);
+        assert_eq!(result["dirDeps"], json!([{"from":"a","to":"b","edges":2}]));
+        assert_eq!(result["dirs"].as_array().unwrap().len(), 2);
+        assert_eq!(result["truncated"]["dirs"], json!({"total":4,"shown":2}));
+    }
+
+    #[test]
+    fn file_lists_uses_used_by_and_filters_candidates() {
+        let graph = sample();
+        let page = file(&graph, "src/page.ts", false, 100, &all);
+        assert_eq!(page["usedBy"], json!([]), "the only user is a candidate");
+        assert_eq!(page["uses"].as_array().unwrap().len(), 2);
+        let with = file(&graph, "src/page.ts", true, 100, &all);
+        assert_eq!(with["usedBy"][0]["path"], "web/x.ts");
+        assert_eq!(with["usedBy"][0]["confidence"], "candidate");
+        assert_eq!(with["usedBy"][0]["toSymbol"], "show");
+        let app = file(&graph, "src/app.ts", false, 100, &all);
+        assert_eq!(app["imports"][0]["status"], "exact");
+        assert_eq!(app["uses"][1]["symbol"], "f");
+        assert_eq!(app["uses"][1]["fromSymbol"], "main");
+        assert_eq!(app["usedBy"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_unanalyzed_file_is_not_reported_as_having_no_dependencies() {
+        let mut graph = sample();
+        graph.stored.pending.push("src/late.ts".into());
+        let late = file(&graph, "src/late.ts", false, 100, &all);
+        assert_eq!(
+            (late["analyzed"].clone(), late["reason"].clone()),
+            (json!(false), json!("pending"))
+        );
+        let readme = file(&graph, "README.md", false, 100, &all);
+        assert_eq!(readme["reason"], "unsupported");
+        assert_eq!(graph.coverage()["graph"], "partial");
+        assert_eq!(graph.coverage()["pending"], 1);
+    }
+
+    #[test]
+    fn symbols_resolve_by_name_or_qualified_name_and_ambiguity_is_listed() {
+        let mut graph = sample();
+        let mut class_entry = entry(&["Box", "open", "open"], vec![]);
+        class_entry.symbols[1].container = Some(0);
+        class_entry.symbols[2].container = Some(0);
+        class_entry.symbols[2].name = "close".into();
+        class_entry.symbols[0].kind = "class".into();
+        let mut twin = entry(&["Box", "A", "B"], vec![]);
+        twin.symbols[1].name = "open".into();
+        twin.symbols[2].name = "open".into();
+        twin.symbols[1].container = Some(0);
+        twin.symbols[2].container = Some(0);
+        graph.stored.files.insert("src/box.ts".into(), class_entry);
+        graph.stored.files.insert("src/twin.ts".into(), twin);
+        let entry = graph.entry("src/box.ts").unwrap();
+        assert!(matches!(
+            find_symbol("src/box.ts", entry, "Box.open"),
+            Lookup::One(1)
+        ));
+        assert!(matches!(
+            find_symbol("src/box.ts", entry, "close"),
+            Lookup::One(2)
+        ));
+        assert!(matches!(
+            find_symbol("src/box.ts", entry, "nope"),
+            Lookup::Missing
+        ));
+        let twin = graph.entry("src/twin.ts").unwrap();
+        let Lookup::Several(matches) = find_symbol("src/twin.ts", twin, "open") else {
+            panic!("expected an ambiguity");
+        };
+        assert_eq!(matches.len(), 2);
+    }
+
+    #[test]
+    fn symbol_references_and_ambiguous_count() {
+        let mut graph = sample();
+        graph
+            .stored
+            .files
+            .get_mut("web/x.ts")
+            .unwrap()
+            .links
+            .ambiguous
+            .push(Ambiguous {
+                name: "f".into(),
+                line: 2,
+                definitions: 2,
+            });
+        let entry = graph.entry("src/util.ts").unwrap();
+        let result = symbol(&graph, "src/util.ts", entry, 0, false, 100, &all);
+        assert_eq!(result["definition"]["name"], "f");
+        assert_eq!(result["references"].as_array().unwrap().len(), 1);
+        assert_eq!(result["references"][0]["symbol"], "main");
+        assert_eq!(result["ambiguous"], json!({"count":1}));
+    }
 }
