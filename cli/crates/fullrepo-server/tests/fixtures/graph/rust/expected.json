@@ -1,0 +1,467 @@
+{
+  "app/src/main.rs": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "net",
+          "kind": "module",
+          "line": 1,
+          "end_line": 1,
+          "exported": false
+        },
+        {
+          "name": "extra",
+          "kind": "module",
+          "line": 3,
+          "end_line": 3,
+          "exported": false
+        },
+        {
+          "name": "main",
+          "kind": "function",
+          "line": 7,
+          "end_line": 16,
+          "exported": false
+        }
+      ],
+      "imports": [
+        {
+          "spec": "net",
+          "kind": "mod_decl",
+          "names": [
+            {
+              "name": "net"
+            }
+          ],
+          "line": 1
+        },
+        {
+          "spec": "renamed.rs",
+          "kind": "mod_decl",
+          "names": [
+            {
+              "name": "extra"
+            }
+          ],
+          "line": 3
+        },
+        {
+          "spec": "crate::net::http",
+          "kind": "module",
+          "names": [
+            {
+              "name": "request",
+              "alias": "send"
+            }
+          ],
+          "line": 4
+        },
+        {
+          "spec": "crate::net",
+          "kind": "module",
+          "names": [
+            {
+              "name": "*"
+            }
+          ],
+          "glob": true,
+          "line": 4
+        },
+        {
+          "spec": "math_lib",
+          "kind": "module",
+          "names": [
+            {
+              "name": "double"
+            }
+          ],
+          "line": 5
+        },
+        {
+          "spec": "std",
+          "kind": "module",
+          "names": [
+            {
+              "name": "fmt"
+            }
+          ],
+          "line": 6
+        }
+      ],
+      "refs": [
+        {
+          "name": "request",
+          "qualifier": "net::http",
+          "kind": "call",
+          "line": 8,
+          "in_symbol": 2
+        },
+        {
+          "name": "send",
+          "kind": "call",
+          "line": 9,
+          "in_symbol": 2
+        },
+        {
+          "name": "retry",
+          "kind": "call",
+          "line": 10,
+          "in_symbol": 2
+        },
+        {
+          "name": "double",
+          "kind": "call",
+          "line": 11,
+          "in_symbol": 2
+        },
+        {
+          "name": "extra",
+          "qualifier": "extra",
+          "kind": "call",
+          "line": 12,
+          "in_symbol": 2
+        },
+        {
+          "name": "retry",
+          "qualifier": "obj",
+          "kind": "call",
+          "line": 13,
+          "in_symbol": 2
+        },
+        {
+          "name": "duplicate",
+          "kind": "call",
+          "line": 14,
+          "in_symbol": 2
+        }
+      ]
+    },
+    "link": {
+      "imports": [
+        {
+          "status": "exact",
+          "paths": [
+            "app/src/net.rs"
+          ]
+        },
+        {
+          "status": "exact",
+          "paths": [
+            "app/src/renamed.rs"
+          ]
+        },
+        {
+          "status": "exact",
+          "paths": [
+            "app/src/net/http.rs"
+          ]
+        },
+        {
+          "status": "exact",
+          "paths": [
+            "app/src/net.rs"
+          ]
+        },
+        {
+          "status": "exact",
+          "paths": [
+            "math/code/root.rs"
+          ]
+        },
+        {
+          "status": "external"
+        }
+      ],
+      "edges": [
+        {
+          "line": 1,
+          "kind": "import",
+          "to_path": "app/src/net.rs",
+          "confidence": "exact"
+        },
+        {
+          "line": 3,
+          "kind": "import",
+          "to_path": "app/src/renamed.rs",
+          "confidence": "exact"
+        },
+        {
+          "line": 4,
+          "kind": "import",
+          "to_path": "app/src/net.rs",
+          "confidence": "exact"
+        },
+        {
+          "line": 4,
+          "kind": "import",
+          "to_path": "app/src/net/http.rs",
+          "confidence": "exact"
+        },
+        {
+          "line": 5,
+          "kind": "import",
+          "to_path": "math/code/root.rs",
+          "confidence": "exact"
+        },
+        {
+          "from_symbol": 2,
+          "line": 8,
+          "kind": "call",
+          "to_path": "app/src/net/http.rs",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 2,
+          "line": 9,
+          "kind": "call",
+          "to_path": "app/src/net/http.rs",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 2,
+          "line": 10,
+          "kind": "call",
+          "to_path": "app/src/net.rs",
+          "to_symbol": 1,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 2,
+          "line": 11,
+          "kind": "call",
+          "to_path": "math/code/root.rs",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 2,
+          "line": 12,
+          "kind": "call",
+          "to_path": "app/src/renamed.rs",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 2,
+          "line": 13,
+          "kind": "call",
+          "to_path": "app/src/net.rs",
+          "to_symbol": 1,
+          "confidence": "candidate"
+        }
+      ],
+      "ambiguous": [
+        {
+          "name": "duplicate",
+          "line": 14,
+          "definitions": 2
+        }
+      ],
+      "deps_paths": [
+        "Cargo.toml",
+        "app/Cargo.toml",
+        "app/src/Cargo.toml",
+        "app/src/lib.rs",
+        "app/src/main.rs",
+        "app/src/net.rs",
+        "app/src/net/Cargo.toml",
+        "app/src/net/http.rs",
+        "app/src/net/http/request.rs",
+        "app/src/net/http/request/mod.rs",
+        "app/src/net/src/lib.rs",
+        "app/src/net/src/main.rs",
+        "app/src/renamed.rs",
+        "app/src/src/lib.rs",
+        "app/src/src/main.rs",
+        "math/Cargo.toml",
+        "math/code/Cargo.toml",
+        "math/code/double.rs",
+        "math/code/double/mod.rs",
+        "math/code/root.rs",
+        "math/code/src/lib.rs",
+        "math/code/src/main.rs",
+        "math/src/main.rs"
+      ],
+      "deps_names": [
+        "duplicate",
+        "retry"
+      ]
+    }
+  },
+  "app/src/net.rs": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "http",
+          "kind": "module",
+          "line": 1,
+          "end_line": 1,
+          "exported": true
+        },
+        {
+          "name": "retry",
+          "kind": "function",
+          "line": 2,
+          "end_line": 2,
+          "exported": true
+        }
+      ],
+      "imports": [
+        {
+          "spec": "http",
+          "kind": "mod_decl",
+          "names": [
+            {
+              "name": "http"
+            }
+          ],
+          "line": 1
+        }
+      ]
+    },
+    "link": {
+      "imports": [
+        {
+          "status": "exact",
+          "paths": [
+            "app/src/net/http.rs"
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "line": 1,
+          "kind": "import",
+          "to_path": "app/src/net/http.rs",
+          "confidence": "exact"
+        }
+      ],
+      "deps_paths": [
+        "app/Cargo.toml",
+        "app/src/Cargo.toml",
+        "app/src/lib.rs",
+        "app/src/main.rs",
+        "app/src/net/http.rs",
+        "app/src/src/lib.rs",
+        "app/src/src/main.rs"
+      ]
+    }
+  },
+  "app/src/net/http.rs": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "request",
+          "kind": "function",
+          "line": 2,
+          "end_line": 4,
+          "exported": true
+        }
+      ],
+      "imports": [
+        {
+          "spec": "super",
+          "kind": "module",
+          "names": [
+            {
+              "name": "retry"
+            }
+          ],
+          "line": 1
+        }
+      ],
+      "refs": [
+        {
+          "name": "retry",
+          "kind": "call",
+          "line": 3,
+          "in_symbol": 0
+        }
+      ]
+    },
+    "link": {
+      "imports": [
+        {
+          "status": "exact",
+          "paths": [
+            "app/src/net.rs"
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "line": 1,
+          "kind": "import",
+          "to_path": "app/src/net.rs",
+          "confidence": "exact"
+        },
+        {
+          "from_symbol": 0,
+          "line": 3,
+          "kind": "call",
+          "to_path": "app/src/net.rs",
+          "to_symbol": 1,
+          "confidence": "resolved"
+        }
+      ],
+      "deps_paths": [
+        "app/Cargo.toml",
+        "app/src/Cargo.toml",
+        "app/src/lib.rs",
+        "app/src/main.rs",
+        "app/src/net.rs",
+        "app/src/net/Cargo.toml",
+        "app/src/net/retry.rs",
+        "app/src/net/retry/mod.rs",
+        "app/src/net/src/lib.rs",
+        "app/src/net/src/main.rs",
+        "app/src/src/lib.rs",
+        "app/src/src/main.rs"
+      ]
+    }
+  },
+  "app/src/renamed.rs": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "extra",
+          "kind": "function",
+          "line": 1,
+          "end_line": 1,
+          "exported": true
+        },
+        {
+          "name": "duplicate",
+          "kind": "function",
+          "line": 2,
+          "end_line": 2,
+          "exported": false
+        }
+      ]
+    },
+    "link": {}
+  },
+  "math/code/root.rs": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "double",
+          "kind": "function",
+          "line": 1,
+          "end_line": 1,
+          "exported": true
+        },
+        {
+          "name": "duplicate",
+          "kind": "function",
+          "line": 2,
+          "end_line": 2,
+          "exported": false
+        }
+      ]
+    },
+    "link": {}
+  }
+}

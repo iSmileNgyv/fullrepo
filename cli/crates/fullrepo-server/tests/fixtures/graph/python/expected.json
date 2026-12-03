@@ -1,0 +1,315 @@
+{
+  "src/sample/__init__.py": {
+    "extract": {},
+    "link": {}
+  },
+  "src/sample/main.py": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "Runner",
+          "kind": "class",
+          "line": 9,
+          "end_line": 20,
+          "exported": true
+        },
+        {
+          "name": "go",
+          "kind": "method",
+          "line": 10,
+          "end_line": 20,
+          "exported": true,
+          "container": 0
+        }
+      ],
+      "imports": [
+        {
+          "spec": ".",
+          "kind": "module",
+          "names": [
+            {
+              "name": "util"
+            }
+          ],
+          "line": 1
+        },
+        {
+          "spec": ".util",
+          "kind": "module",
+          "names": [
+            {
+              "name": "work",
+              "alias": "run"
+            }
+          ],
+          "line": 2
+        },
+        {
+          "spec": "sample.util",
+          "kind": "module",
+          "names": [
+            {
+              "name": "*",
+              "alias": "tools"
+            }
+          ],
+          "line": 3
+        },
+        {
+          "spec": ".models",
+          "kind": "module",
+          "glob": true,
+          "line": 4
+        }
+      ],
+      "refs": [
+        {
+          "name": "Base",
+          "kind": "extends",
+          "line": 9,
+          "in_symbol": 0
+        },
+        {
+          "name": "Model",
+          "kind": "type",
+          "line": 11,
+          "in_symbol": 1
+        },
+        {
+          "name": "run",
+          "kind": "call",
+          "line": 13,
+          "in_symbol": 1
+        },
+        {
+          "name": "work",
+          "qualifier": "util",
+          "kind": "call",
+          "line": 14,
+          "in_symbol": 1
+        },
+        {
+          "name": "work",
+          "qualifier": "tools",
+          "kind": "call",
+          "line": 15,
+          "in_symbol": 1
+        },
+        {
+          "name": "work",
+          "qualifier": "obj",
+          "kind": "call",
+          "line": 16,
+          "in_symbol": 1
+        },
+        {
+          "name": "duplicate",
+          "kind": "call",
+          "line": 17,
+          "in_symbol": 1
+        }
+      ],
+      "dynamic": [
+        {
+          "line": 18,
+          "reason": "getattr"
+        },
+        {
+          "line": 19,
+          "reason": "importlib.import_module"
+        },
+        {
+          "line": 20,
+          "reason": "__import__"
+        }
+      ]
+    },
+    "link": {
+      "imports": [
+        {
+          "status": "exact",
+          "paths": [
+            "src/sample/__init__.py",
+            "src/sample/util.py"
+          ]
+        },
+        {
+          "status": "exact",
+          "paths": [
+            "src/sample/util.py"
+          ]
+        },
+        {
+          "status": "exact",
+          "paths": [
+            "src/sample/util.py"
+          ]
+        },
+        {
+          "status": "exact",
+          "paths": [
+            "src/sample/models.pyi"
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "line": 1,
+          "kind": "import",
+          "to_path": "src/sample/__init__.py",
+          "confidence": "exact"
+        },
+        {
+          "line": 1,
+          "kind": "import",
+          "to_path": "src/sample/util.py",
+          "confidence": "exact"
+        },
+        {
+          "line": 2,
+          "kind": "import",
+          "to_path": "src/sample/util.py",
+          "confidence": "exact"
+        },
+        {
+          "line": 3,
+          "kind": "import",
+          "to_path": "src/sample/util.py",
+          "confidence": "exact"
+        },
+        {
+          "line": 4,
+          "kind": "import",
+          "to_path": "src/sample/models.pyi",
+          "confidence": "exact"
+        },
+        {
+          "from_symbol": 0,
+          "line": 9,
+          "kind": "extends",
+          "to_path": "src/sample/models.pyi",
+          "to_symbol": 1,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 1,
+          "line": 11,
+          "kind": "type",
+          "to_path": "src/sample/models.pyi",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 1,
+          "line": 13,
+          "kind": "call",
+          "to_path": "src/sample/util.py",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 1,
+          "line": 14,
+          "kind": "call",
+          "to_path": "src/sample/util.py",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 1,
+          "line": 15,
+          "kind": "call",
+          "to_path": "src/sample/util.py",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 1,
+          "line": 16,
+          "kind": "call",
+          "to_path": "src/sample/util.py",
+          "to_symbol": 0,
+          "confidence": "candidate"
+        }
+      ],
+      "ambiguous": [
+        {
+          "name": "duplicate",
+          "line": 17,
+          "definitions": 2
+        }
+      ],
+      "deps_paths": [
+        "pyproject.toml",
+        "sample/util.py",
+        "sample/util.pyi",
+        "sample/util/__init__.py",
+        "src/sample/__init__.py",
+        "src/sample/models.py",
+        "src/sample/models.pyi",
+        "src/sample/models/__init__.py",
+        "src/sample/util.py"
+      ],
+      "deps_names": [
+        "duplicate",
+        "work"
+      ]
+    }
+  },
+  "src/sample/models.pyi": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "Model",
+          "kind": "class",
+          "line": 1,
+          "end_line": 2,
+          "exported": true
+        },
+        {
+          "name": "Base",
+          "kind": "class",
+          "line": 4,
+          "end_line": 5,
+          "exported": true
+        }
+      ]
+    },
+    "link": {}
+  },
+  "src/sample/other.py": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "duplicate",
+          "kind": "function",
+          "line": 1,
+          "end_line": 2,
+          "exported": true
+        }
+      ]
+    },
+    "link": {}
+  },
+  "src/sample/util.py": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "work",
+          "kind": "function",
+          "line": 1,
+          "end_line": 2,
+          "exported": true
+        },
+        {
+          "name": "duplicate",
+          "kind": "function",
+          "line": 4,
+          "end_line": 5,
+          "exported": true
+        }
+      ]
+    },
+    "link": {}
+  }
+}

@@ -1,0 +1,258 @@
+{
+  "public/bootstrap.php": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "boot",
+          "kind": "function",
+          "line": 2,
+          "end_line": 2,
+          "exported": true
+        }
+      ]
+    },
+    "link": {}
+  },
+  "public/run.php": {
+    "extract": {
+      "imports": [
+        {
+          "spec": "App\\Service",
+          "kind": "namespace",
+          "names": [
+            {
+              "name": "Clock",
+              "alias": "Time"
+            },
+            {
+              "name": "tick"
+            }
+          ],
+          "line": 4
+        },
+        {
+          "spec": "./bootstrap.php",
+          "kind": "include",
+          "line": 5
+        }
+      ],
+      "refs": [
+        {
+          "name": "Time",
+          "kind": "type",
+          "line": 8
+        },
+        {
+          "name": "read",
+          "qualifier": "Time",
+          "kind": "call",
+          "line": 8
+        },
+        {
+          "name": "tick",
+          "kind": "call",
+          "line": 9
+        },
+        {
+          "name": "read",
+          "qualifier": "$obj",
+          "kind": "call",
+          "line": 10
+        },
+        {
+          "name": "duplicate",
+          "kind": "call",
+          "line": 11
+        }
+      ],
+      "dynamic": [
+        {
+          "line": 12,
+          "reason": "variable call"
+        },
+        {
+          "line": 13,
+          "reason": "variable call"
+        },
+        {
+          "line": 14,
+          "reason": "variable call"
+        },
+        {
+          "line": 15,
+          "reason": "include(expr)"
+        },
+        {
+          "line": 16,
+          "reason": "call_user_func"
+        }
+      ],
+      "namespace": "App"
+    },
+    "link": {
+      "imports": [
+        {
+          "status": "exact",
+          "paths": [
+            "src/Service/Clock.php",
+            "src/Service/functions.php"
+          ]
+        },
+        {
+          "status": "exact",
+          "paths": [
+            "public/bootstrap.php"
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "line": 4,
+          "kind": "import",
+          "to_path": "src/Service/Clock.php",
+          "confidence": "exact"
+        },
+        {
+          "line": 4,
+          "kind": "import",
+          "to_path": "src/Service/functions.php",
+          "confidence": "exact"
+        },
+        {
+          "line": 5,
+          "kind": "import",
+          "to_path": "public/bootstrap.php",
+          "confidence": "exact"
+        },
+        {
+          "line": 8,
+          "kind": "type",
+          "to_path": "src/Service/Clock.php",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        },
+        {
+          "line": 8,
+          "kind": "call",
+          "to_path": "src/Service/Clock.php",
+          "to_symbol": 1,
+          "confidence": "resolved"
+        },
+        {
+          "line": 9,
+          "kind": "call",
+          "to_path": "src/Service/functions.php",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        },
+        {
+          "line": 10,
+          "kind": "call",
+          "to_path": "src/Service/Clock.php",
+          "to_symbol": 1,
+          "confidence": "candidate"
+        }
+      ],
+      "ambiguous": [
+        {
+          "name": "duplicate",
+          "line": 11,
+          "definitions": 2
+        }
+      ],
+      "deps_paths": [
+        "composer.json",
+        "fallback/Service/tick.php",
+        "public/bootstrap.php",
+        "public/composer.json",
+        "public/run.php",
+        "src/A.php",
+        "src/B.php",
+        "src/Service/Clock.php",
+        "src/Service/functions.php",
+        "src/Service/tick.php"
+      ],
+      "deps_names": [
+        "duplicate",
+        "read",
+        "tick"
+      ]
+    }
+  },
+  "src/A.php": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "duplicate",
+          "kind": "function",
+          "line": 3,
+          "end_line": 3,
+          "exported": true
+        }
+      ],
+      "namespace": "App"
+    },
+    "link": {}
+  },
+  "src/B.php": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "duplicate",
+          "kind": "function",
+          "line": 3,
+          "end_line": 3,
+          "exported": true
+        }
+      ],
+      "namespace": "App"
+    },
+    "link": {}
+  },
+  "src/Service/Clock.php": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "Clock",
+          "kind": "class",
+          "line": 3,
+          "end_line": 8,
+          "exported": true
+        },
+        {
+          "name": "read",
+          "kind": "method",
+          "line": 4,
+          "end_line": 6,
+          "exported": true,
+          "container": 0
+        },
+        {
+          "name": "hide",
+          "kind": "method",
+          "line": 7,
+          "end_line": 7,
+          "exported": false,
+          "container": 0
+        }
+      ],
+      "namespace": "App\\Service"
+    },
+    "link": {}
+  },
+  "src/Service/functions.php": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "tick",
+          "kind": "function",
+          "line": 3,
+          "end_line": 3,
+          "exported": true
+        }
+      ],
+      "namespace": "App\\Service"
+    },
+    "link": {}
+  }
+}
