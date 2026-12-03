@@ -56,7 +56,7 @@ pub(super) struct Tool {
     rest: Rest,
 }
 
-pub(super) static TOOLS: LazyLock<[Tool; 24]> = LazyLock::new(|| {
+pub(super) static TOOLS: LazyLock<[Tool; 26]> = LazyLock::new(|| {
     let string = json!({"type":"string"});
     let segment = json!({"type":"string","minLength":1});
     let array = json!({"type":"array","items":{"type":"object"}});
@@ -77,6 +77,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 24]> = LazyLock::new(|| {
         (&["id"], json!({"id":string,"diff":{"type":"object"}})),
     );
     get_commit.input_schema["oneOf"] = json!([{"required":["ref"]},{"required":["id"]}]);
+    let date = json!({"type":"string","description":"UTC date in YYYY-MM-DD format."});
     let doc_section = json!({"type":"string","enum":["docs","context","reports"]});
     let doc_version = json!({"type":"integer","minimum":1,"maximum":i32::MAX});
     let mut write_doc = write(
@@ -365,6 +366,40 @@ pub(super) static TOOLS: LazyLock<[Tool; 24]> = LazyLock::new(|| {
                 &["taskRef", "branch", "changes"],
                 json!({"taskRef":string,"branch":string,"changes":{"type":"object"}}),
             ),
+        ),
+        read(
+            "get_repo_stats",
+            "Get repository numbers for an inclusive UTC date period. Call this before writing report commentary. \
+             Use only numbers that these stats contain.",
+            ("/stats", None, &["from", "to"], Shape::Json),
+            (&["repo"], json!({"repo":segment,"from":date,"to":date})),
+            (
+                &["period", "generatedAt", "commits", "pulls", "findings", "docs", "tasks", "blocked"],
+                json!({"period":{"type":"object"},"generatedAt":string,"commits":{"type":"object"},
+                    "pulls":{"type":"object"},"findings":{"type":"object"},"docs":{"type":"object"},
+                    "tasks":{"type":"object"},"blocked":{"type":"object"}}),
+            ),
+        ),
+        write(
+            read(
+                "write_report",
+                "Call get_repo_stats first and write Markdown commentary about those numbers. Never type numbers into the \
+                 commentary that the stats do not contain. The server computes and attaches the real numbers to the report itself.",
+                ("/reports", None, &[], Shape::Json),
+                (
+                    &["repo", "from", "to", "commentary"],
+                    json!({"repo":segment,"from":date,"to":date,
+                        "title":{"type":"string","minLength":1,"maxLength":200},
+                        "commentary":{"type":"string","minLength":1,"maxLength":50000}}),
+                ),
+                (
+                    &["id", "version", "content", "stats"],
+                    json!({"id":integer,"version":integer,"content":string,"stats":{"type":"object"}}),
+                ),
+            ),
+            Access::Push,
+            "",
+            &["from", "to", "title", "commentary"],
         ),
         write(
             read(
@@ -1068,6 +1103,17 @@ mod tests {
                 "get_task",
                 json!({"repo":"r","taskRef":"MT-1"}),
                 json!({"taskRef":"MT-1","branch":"ai/MT-1","changes":{}}),
+            ),
+            (
+                "get_repo_stats",
+                json!({"repo":"r","from":"2026-12-01","to":"2026-12-02"}),
+                json!({"period":{},"generatedAt":"2026-12-03T00:00:00.000Z","commits":{},
+                    "pulls":{},"findings":{},"docs":{},"tasks":{},"blocked":{}}),
+            ),
+            (
+                "write_report",
+                json!({"repo":"r","from":"2026-12-01","to":"2026-12-02","commentary":"md"}),
+                json!({"id":1,"version":1,"content":"md","stats":{}}),
             ),
         ];
         assert_eq!(cases.len(), TOOLS.len());

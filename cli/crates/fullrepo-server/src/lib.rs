@@ -24,6 +24,7 @@ mod releases;
 mod repositories;
 mod rules;
 mod security;
+mod stats;
 mod storage;
 mod sync;
 mod tags;
@@ -143,6 +144,7 @@ impl AppState {
             .merge(files::routes())
             .merge(findings::routes())
             .merge(docs::routes())
+            .merge(stats::routes())
             .merge(diff::routes())
             .merge(integrations::routes())
             .merge(mcp::routes(&self.config.fullrepo.mcp))

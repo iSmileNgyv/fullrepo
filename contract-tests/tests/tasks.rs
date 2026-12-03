@@ -155,6 +155,7 @@ fn task_branch_finish_and_view_match_the_wire_contract() {
     expect_error(repo.get("/info").auth(&auth).send(), 401, "unauthorized");
     let page = repo.get(&format!("/docs/{}", done["report"]["pageId"])).send().ok();
     assert_eq!((page["section"].as_str(), page["title"].as_str()), (Some("reports"), Some("Task MT-227")));
+    assert_eq!(page.get("stats"), Some(&serde_json::Value::Null));
     let again = repo
         .post("/task-tokens", &json!({"name":"second","writablePaths":["src/"],"taskRef":"MT-227"}))
         .send()

@@ -6,6 +6,7 @@ use crate::{
     error::{ApiError, Input, Params, Result},
     path_rules::{changed_paths, validate_rule_path},
     repositories::{authorized, lock, Access, Repository},
+    stats::{self, Period},
     AppState,
 };
 use axum::{
@@ -43,6 +44,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/repositories/{key}/docs/{id}/archive", post(archive))
         .route("/api/repositories/{key}/docs/{id}/events", get(events))
         .route("/api/repositories/{key}/context", get(context))
+        .route("/api/repositories/{key}/reports", post(write_report))
 }
 
 #[derive(sqlx::FromRow)]
@@ -53,6 +55,7 @@ struct Summary {
     parent_id: Option<i64>,
     slug: String,
     title: String,
+    stats: Option<Value>,
     position: i32,
     version: i32,
     outdated: bool,
@@ -66,14 +69,14 @@ struct Summary {
     agent: Option<String>,
 }
 
-const SUMMARY: &str = "p.id,p.section,p.context_kind,p.parent_id,p.slug,v.title,p.position,v.version,
+const SUMMARY: &str = "p.id,p.section,p.context_kind,p.parent_id,p.slug,v.title,v.stats,p.position,v.version,
     p.outdated,p.outdated_reason,p.outdated_at,p.archived,p.created_at,p.updated_at,u.email,v.actor_kind,v.agent";
 
 impl Summary {
     fn json(self) -> Value {
         json!({
             "id":self.id,"section":self.section,"contextKind":self.context_kind,"parentId":self.parent_id,
-            "slug":self.slug,"title":self.title,"position":self.position,"version":self.version,
+            "slug":self.slug,"title":self.title,"stats":self.stats,"position":self.position,"version":self.version,
             "outdated":self.outdated,"outdatedReason":self.outdated_reason,"outdatedAt":self.outdated_at.map(api_date::format),
             "archived":self.archived,"createdAt":api_date::format(self.created_at),
             "updatedAt":api_date::format(self.updated_at),"updatedBy":actor(self.email,self.actor_kind,self.agent),
@@ -335,8 +338,8 @@ async fn save_version(
     message: Option<&str>,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO fullrepo_doc_versions (page_id,version,title,content,message,user_id,token_id,actor_kind,agent,created_at)
-         SELECT id,version,title,content,$2,$3,$4,$5,$6,updated_at FROM fullrepo_doc_pages WHERE id=$1",
+        "INSERT INTO fullrepo_doc_versions (page_id,version,title,content,message,user_id,token_id,actor_kind,agent,created_at,stats)
+         SELECT id,version,title,content,$2,$3,$4,$5,$6,updated_at,stats FROM fullrepo_doc_pages WHERE id=$1",
     )
     .bind(id)
     .bind(message)
@@ -362,7 +365,7 @@ pub(crate) async fn save_report(
     let title = format!("Task {task_ref}");
     let existing: Option<(i64, i32)> = sqlx::query_as(
         "SELECT id,version FROM fullrepo_doc_pages
-         WHERE repository_id=$1 AND section='reports' AND title=$2 AND NOT archived
+         WHERE repository_id=$1 AND section='reports' AND title=$2 AND stats IS NULL AND NOT archived
          ORDER BY id LIMIT 1 FOR UPDATE",
     )
     .bind(repo)
@@ -430,7 +433,7 @@ pub(crate) async fn task_reports(
 ) -> Result<Vec<Value>> {
     let rows: Vec<(i64, String, i32, NaiveDateTime)> = sqlx::query_as(
         "SELECT id,title,version,updated_at FROM fullrepo_doc_pages
-         WHERE repository_id=$1 AND section='reports' AND title=$2 AND NOT archived ORDER BY id",
+         WHERE repository_id=$1 AND section='reports' AND title=$2 AND stats IS NULL AND NOT archived ORDER BY id",
     )
     .bind(repo)
     .bind(format!("Task {task_ref}"))
@@ -532,24 +535,23 @@ async fn create(
             ));
         }
     }
-    let id: i64 = sqlx::query_scalar(
-        "INSERT INTO fullrepo_doc_pages
-         (repository_id,section,context_kind,parent_id,title,slug,content,position,version,created_at,updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,1,$9,$9) RETURNING id",
+    let id = insert_page(
+        &mut tx,
+        repo.id,
+        &user,
+        NewPage {
+            section,
+            context_kind: input.context_kind.as_deref(),
+            parent_id: input.parent_id,
+            title,
+            slug: &slug,
+            content: &input.content,
+            position: input.position.unwrap_or_default(),
+            message: input.message.as_deref(),
+            stats: None,
+        },
     )
-    .bind(repo.id)
-    .bind(section)
-    .bind(input.context_kind)
-    .bind(input.parent_id)
-    .bind(title)
-    .bind(slug)
-    .bind(input.content)
-    .bind(input.position.unwrap_or_default())
-    .bind(now())
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(conflicts)?;
-    save_version(&mut tx, id, &user, input.message.as_deref()).await?;
+    .await?;
     let result = page(&mut tx, repo.id, id, None).await?;
     tx.commit().await?;
     audit_page(
@@ -592,32 +594,7 @@ async fn update(
     if let Some(parent) = input.parent_id {
         validate_parent(&mut tx, repo.id, &section, parent, Some(id)).await?;
     }
-    let version = version + 1;
-    sqlx::query(
-        "UPDATE fullrepo_doc_pages SET title=$2,content=$3,version=$4,updated_at=$5,
-           parent_id=CASE WHEN $6 THEN $7 ELSE parent_id END,position=coalesce($8,position),
-           outdated=false,outdated_reason=NULL,outdated_at=NULL WHERE id=$1",
-    )
-    .bind(id)
-    .bind(title.trim())
-    .bind(input.content)
-    .bind(version)
-    .bind(now())
-    .bind(input.parent_id.is_some())
-    .bind(input.parent_id.flatten())
-    .bind(input.position)
-    .execute(&mut *tx)
-    .await
-    .map_err(conflicts)?;
-    save_version(&mut tx, id, &user, input.message.as_deref()).await?;
-    add_event(
-        &mut tx,
-        id,
-        "current",
-        &format!("updated to v{version}"),
-        Some(&user),
-    )
-    .await?;
+    let version = edit_page(&mut tx, id, &user, &input, title, None).await?;
     let result = page(&mut tx, repo.id, id, None).await?;
     tx.commit().await?;
     audit_page(
@@ -630,6 +607,180 @@ async fn update(
     )
     .await;
     Ok(Json(result.json()))
+}
+
+struct NewPage<'a> {
+    section: &'a str,
+    context_kind: Option<&'a str>,
+    parent_id: Option<i64>,
+    title: &'a str,
+    slug: &'a str,
+    content: &'a str,
+    position: i32,
+    message: Option<&'a str>,
+    stats: Option<&'a Value>,
+}
+
+async fn insert_page(
+    conn: &mut PgConnection,
+    repo: i64,
+    user: &User,
+    input: NewPage<'_>,
+) -> Result<i64> {
+    let id = sqlx::query_scalar(
+        "INSERT INTO fullrepo_doc_pages
+         (repository_id,section,context_kind,parent_id,title,slug,content,position,version,created_at,updated_at,stats)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,1,$9,$9,$10) RETURNING id",
+    )
+    .bind(repo)
+    .bind(input.section)
+    .bind(input.context_kind)
+    .bind(input.parent_id)
+    .bind(input.title)
+    .bind(input.slug)
+    .bind(input.content)
+    .bind(input.position)
+    .bind(now())
+    .bind(input.stats)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(conflicts)?;
+    save_version(conn, id, user, input.message).await?;
+    Ok(id)
+}
+
+async fn edit_page(
+    conn: &mut PgConnection,
+    id: i64,
+    user: &User,
+    input: &Update,
+    title: &str,
+    stats: Option<&Value>,
+) -> Result<i32> {
+    let version = input.base_version + 1;
+    sqlx::query(
+        "UPDATE fullrepo_doc_pages SET title=$2,content=$3,version=$4,updated_at=$5,
+           parent_id=CASE WHEN $6 THEN $7 ELSE parent_id END,position=coalesce($8,position),
+           outdated=false,outdated_reason=NULL,outdated_at=NULL,stats=coalesce($9,stats) WHERE id=$1",
+    )
+    .bind(id)
+    .bind(title.trim())
+    .bind(&input.content)
+    .bind(version)
+    .bind(now())
+    .bind(input.parent_id.is_some())
+    .bind(input.parent_id.flatten())
+    .bind(input.position)
+    .bind(stats)
+    .execute(&mut *conn)
+    .await
+    .map_err(conflicts)?;
+    save_version(conn, id, user, input.message.as_deref()).await?;
+    add_event(
+        conn,
+        id,
+        "current",
+        &format!("updated to v{version}"),
+        Some(user),
+    )
+    .await?;
+    Ok(version)
+}
+
+#[derive(Deserialize)]
+struct Report {
+    from: Option<String>,
+    to: Option<String>,
+    title: Option<String>,
+    commentary: String,
+}
+
+async fn write_report(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(key): Path<String>,
+    Input(input): Input<Report>,
+) -> Result<(StatusCode, Json<Value>)> {
+    let repo = authorized(&state.pool, &user, &key, Access::Push).await?;
+    let from = input
+        .from
+        .as_deref()
+        .ok_or_else(|| stats::invalid_field("from", "Required"))?;
+    let to = input
+        .to
+        .as_deref()
+        .ok_or_else(|| stats::invalid_field("to", "Required"))?;
+    let period = Period::parse(from, to)?;
+    validate_text("commentary", &input.commentary, 1, 50_000)?;
+    let title = input
+        .title
+        .unwrap_or_else(|| format!("Report {from} – {to}"));
+    validate_text("title", &title, 1, 200)?;
+    let slug = format!("report-{from}-{to}");
+
+    let mut tx = state.pool.begin().await?;
+    lock(&mut tx, repo.id).await?;
+    let numbers = stats::collect(&mut tx, repo.id, &period, now()).await?;
+    let existing: Option<(i64, i32)> = sqlx::query_as(
+        "SELECT id,version FROM fullrepo_doc_pages
+         WHERE repository_id=$1 AND section='reports' AND slug=$2 AND NOT archived",
+    )
+    .bind(repo.id)
+    .bind(&slug)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (id, version, status, action) = if let Some((id, base_version)) = existing {
+        let edit = Update {
+            title: None,
+            content: input.commentary,
+            base_version,
+            message: None,
+            parent_id: None,
+            position: None,
+        };
+        let version = edit_page(&mut tx, id, &user, &edit, &title, Some(&numbers)).await?;
+        (id, version, StatusCode::OK, "doc.update")
+    } else {
+        let id = insert_page(
+            &mut tx,
+            repo.id,
+            &user,
+            NewPage {
+                section: "reports",
+                context_kind: None,
+                parent_id: None,
+                title: title.trim(),
+                slug: &slug,
+                content: &input.commentary,
+                position: 0,
+                message: None,
+                stats: Some(&numbers),
+            },
+        )
+        .await?;
+        (id, 1, StatusCode::CREATED, "doc.create")
+    };
+    let result = page(&mut tx, repo.id, id, None).await?;
+    tx.commit().await?;
+    audit_page(
+        &state,
+        &user,
+        repo.id,
+        action,
+        id,
+        json!({"pageId":id,"version":version}),
+    )
+    .await;
+    audit_page(
+        &state,
+        &user,
+        repo.id,
+        "report.write",
+        id,
+        json!({"pageId":id,"version":version,"from":from,"to":to}),
+    )
+    .await;
+    Ok((status, Json(result.json())))
 }
 
 async fn versions(

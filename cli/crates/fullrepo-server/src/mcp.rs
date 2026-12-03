@@ -230,7 +230,7 @@ async fn handle(
                 .unwrap_or(PRIMARY_VERSION);
             json!({"protocolVersion":version.name,"capabilities":{"tools":{"listChanged":false}},
                 "serverInfo":{"name":"fullrepo","version":env!("CARGO_PKG_VERSION")},
-                "instructions":"FullRepo tools are scoped to the caller's repository access. Tools are read-only except for the findings and docs write tools, which use REST permissions. Call get_project_context first when starting work on a repository, and get_rules before changing code so your commits are not rejected by repository rules. AI actors cannot approve pull requests; a human must (see get_pull_checks). If you work under a task token, call get_task_scope first to learn your branch and writable paths, and call finish_task at the end of the task with a summary of what you did."})
+                "instructions":"FullRepo tools are scoped to the caller's repository access. Most tools are read-only, and write tools use REST permissions. Call get_project_context first when starting work on a repository, and get_rules before changing code so your commits are not rejected by repository rules. AI actors cannot approve pull requests; a human must (see get_pull_checks). If you work under a task token, call get_task_scope first to learn your branch and writable paths, and call finish_task at the end of the task with a summary of what you did. For reports, call get_repo_stats before drafting commentary and use write_report to save it with the numbers computed by FullRepo."})
         }
         "ping" => json!({}),
         "tools/list" => {

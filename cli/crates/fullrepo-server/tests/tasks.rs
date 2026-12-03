@@ -375,6 +375,7 @@ async fn finishing_writes_a_report_revokes_the_tree_and_audits() {
         let page_id = done["report"]["pageId"].clone();
         let page = repo.get(&format!("/docs/{page_id}")).send().ok();
         assert_eq!(page["section"], "reports");
+        assert_eq!(page.get("stats"), Some(&serde_json::Value::Null));
         assert_eq!(page["title"], "Task MT-9");
         assert_eq!(page["slug"], "task-mt-9");
         assert_eq!(page["content"], "## Summary\nAll good");

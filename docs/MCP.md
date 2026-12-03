@@ -9,7 +9,7 @@ Streamable HTTP (`POST /mcp`, hər sorğuya JSON cavab, sessiya və SSE yoxdur; 
   Dəstəklənməyən və ya yanlış `MCP-Protocol-Version` header-i 400 qaytarır. Header göndərilmədikdə
   `2025-03-26` rejimi işləyir. [Dəstəklənən versiyalar](AI-NATIVE-B-CONTRACT.md#oauth-readiness-and-transport)
 - `Accept` header-i JSON-u istisna edirsə 406 qaytarılır; header yoxdursa və ya JSON-u icazə verirsə (məs. `application/json, text/event-stream`) işləyir.
-- Bütün alətlər yalnız oxuyur (read-only), heç nəyi dəyişmir.
+- Yazma alətləri üçün server müvafiq REST icazələrini yoxlayır.
 - İcazələr REST API ilə eynidir: alət köhnə HTTP handler-lərdən keçir, token görə bilmədiyini MCP də göstərmir.
 - Hər `tools/call` auditə yazılır (`mcp.call`) və repozitoriyanın "AI activity" səhifəsində görünür.
   Faylın məzmunu və patch-lər auditə düşmür.
@@ -27,6 +27,8 @@ Streamable HTTP (`POST /mcp`, hər sorğuya JSON cavab, sessiya və SSE yoxdur; 
 | `list_branches` | Branch-lar. |
 | `list_pulls` | Pull request-lər (`status`: open, closed, merged; `limit` 1-100, `offset`). |
 | `get_pull` | Bir pull request-in təfərrüatı. |
+| `get_repo_stats` | UTC tarix aralığı üzrə repozitoriya statistikası (`from` və `to` opsionaldır). Hesabatın şərhini yazmazdan əvvəl çağırın. |
+| `write_report` | `from`, `to`, opsional `title` və Markdown `commentary` ilə hesabatı saxlayır. `push` icazəsi tələb olunur. Server statistikanı özü hesablayıb hesabata əlavə edir. |
 
 ### Səhifələmə və kəsilmə
 

@@ -86,6 +86,7 @@ fn transport_and_authentication() {
             "get_project_context",
             "get_pull",
             "get_pull_checks",
+            "get_repo_stats",
             "get_rules",
             "get_task",
             "get_task_scope",
@@ -102,15 +103,20 @@ fn transport_and_authentication() {
             "report_finding",
             "update_finding_status",
             "write_doc",
+            "write_report",
         ]
     );
     for tool in tools {
         assert!(tool["description"].is_string());
         let name = tool["name"].as_str().unwrap();
-        let writes = ["report_finding", "confirm_finding", "update_finding_status", "write_doc", "mark_doc_outdated", "finish_task"].contains(&name);
+        let writes =
+            ["report_finding", "confirm_finding", "update_finding_status", "write_doc", "mark_doc_outdated", "finish_task", "write_report"]
+                .contains(&name);
         match name {
-            "write_doc" | "mark_doc_outdated" => assert_eq!(tool["_meta"]["fullrepo/requiredPermission"], "canPush"),
-            "get_project_context" | "list_docs" | "read_doc" => assert_eq!(tool["_meta"]["fullrepo/requiredPermission"], "canRead"),
+            "write_doc" | "mark_doc_outdated" | "write_report" => assert_eq!(tool["_meta"]["fullrepo/requiredPermission"], "canPush"),
+            "get_project_context" | "list_docs" | "read_doc" | "get_repo_stats" => {
+                assert_eq!(tool["_meta"]["fullrepo/requiredPermission"], "canRead")
+            }
             _ => {}
         }
         let expected = if writes {
@@ -550,4 +556,23 @@ fn tree_entries_are_bounded() {
     assert_eq!(entries[0]["path"], "dir0000");
     assert_eq!(entries[999]["path"], "dir0999");
     assert_eq!(value["truncated"], true);
+}
+
+#[test]
+fn report_tools_dispatch_through_rest_permissions() {
+    let repo = new_repo();
+    let owner = Auth::Bearer(repo.pat.raw.clone());
+    let stats = data(call(&owner, "get_repo_stats", json!({"repo":repo.key,"to":"2026-12-02"})));
+    assert_eq!(stats["period"], json!({"from":"2026-11-26","to":"2026-12-02"}));
+    let input = json!({"repo":repo.key,"from":"2026-11-26","to":"2026-12-02","commentary":"No commits"});
+    let page = data(call(&owner, "write_report", input.clone()));
+    assert_eq!(page["stats"]["commits"], stats["commits"]);
+    assert_eq!(page["stats"]["period"], stats["period"]);
+    assert_eq!(repo.get(&format!("/docs/{}", page["id"])).send().ok(), page);
+
+    let reader = new_user();
+    grant(&repo, &reader, perms_with(false, &[("canRead", true)]));
+    let reader = Auth::Bearer(new_pat(&reader, "reader").raw);
+    data(call(&reader, "get_repo_stats", json!({"repo":repo.key})));
+    tool_error(call(&reader, "write_report", input), "permission_denied");
 }
