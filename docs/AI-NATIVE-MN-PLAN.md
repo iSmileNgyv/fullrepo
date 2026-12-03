@@ -237,6 +237,13 @@ M3/M4 REST + MCP + web → Sonnet. N analoji: N1–N3 server Codex, N4–N6 Sonn
 4. Default branch fonda, digər ref-lər ilk sorğuda.
 5. Checkpoint-i müştəri saxlayır (stateless).
 6. Entry 4 KB, yazma `write_enabled` ilə.
+7. (2026-12-03, N başlayanda) **Məsuliyyət sərhədi:** FullRepo yalnız commit/hash əsaslı dəyişiklikləri və repository
+   faktlarının aktuallığını idarə edir. Agent checkpoint, sessiya, kontekst keşi, oxuma tarixçəsi və Agent Memory / AI-nin
+   şəxsi qeydləri AI Hub-ın (client-in) işidir, FullRepo-da olmur; iki məhsul arasında məcburi asılılıq yaradılmır.
+   Nəticə: N1 (`fullrepo_context_entries`, `fullrepo_context_sources`), `write_context`, `confirm_context`, N6 web və
+   `0016_ai_context` migrasiyası **ləğv edildi**; N2 freshness client-in göndərdiyi hash-lərlə stateless
+   `check_freshness`-ə çevrildi; "dolayı mənbə" və "unverified AI note" tələbləri entry olmadığı üçün tətbiq olunmur.
+   AI hansı aləti işlədəcəyini özü seçir (MCP təlimatında məcburi ardıcıllıq yoxdur). Müqavilə: `docs/AI-NATIVE-N-CONTRACT.md`.
 
 Əlavə tələblər:
 - Context entry yalnız öz faylı ilə yox, **asılı olduğu mənbələrin** dəyişməsi ilə də köhnəlir: entry yazılanda server

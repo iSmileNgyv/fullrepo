@@ -122,64 +122,15 @@ async fn detail(
 ) -> Result<Json<Value>> {
     let repo = authorized(&state.pool, &user, &key, Access::Read).await?;
     let (_, manage) = task_tokens::visibility(&state, &user, &key).await?;
-    let (branch, ids): (Option<String>, Vec<i64>) = sqlx::query_as(
-        "SELECT max(task_branch),array_agg(id) FROM fullrepo_user_tokens
-         WHERE repository_id=$1 AND task_ref=$2 HAVING count(*)>0",
-    )
-    .bind(repo.id)
-    .bind(&task_ref)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or_else(|| ApiError::new(404, "task_not_found", format!("Task not found: {task_ref}")))?;
-    let branch = branch.unwrap_or_else(|| format!("ai/{task_ref}"));
+    let (branch, ids) = task_branch(&state.pool, repo.id, &task_ref).await?;
     let tokens =
         task_tokens::task_summaries(&state.pool, repo.id, &task_ref, manage, user.user_id).await?;
     let mut conn = state.pool.acquire().await?;
-    let head = branches::read(&mut *conn, repo.id, &branch)
-        .await?
-        .and_then(|row| row.head_commit_id);
-    let default_head = branches::read(&mut *conn, repo.id, &repo.default_branch)
-        .await?
-        .and_then(|row| row.head_commit_id);
-
-    let mut changes = json!({"baseCommitId":null,"headCommitId":head,"files":[],"truncated":false});
-    if let Some(head) = &head {
-        let graph = Graph::load(&mut conn, repo.id).await?;
-        let base = default_head
-            .as_deref()
-            .and_then(|default| graph.merge_base(default, head))
-            .map(str::to_owned);
-        let after = merge::snapshot(&mut conn, repo.id, head).await?;
-        let before = match &base {
-            Some(base) => merge::snapshot(&mut conn, repo.id, base).await?.files,
-            None => Default::default(),
-        };
-        let side = |files: &std::collections::BTreeMap<String, Option<String>>, path: &str| {
-            files.get(path).cloned().flatten()
-        };
-        let paths: std::collections::BTreeSet<_> =
-            before.keys().chain(after.files.keys()).collect();
-        let mut files = Vec::new();
-        let mut truncated = false;
-        for path in paths {
-            let (old, new) = (side(&before, path), side(&after.files, path));
-            if old == new {
-                continue;
-            }
-            if files.len() == MAX_FILES {
-                truncated = true;
-                break;
-            }
-            let change = match (&old, &new) {
-                (None, _) => "ADDED",
-                (_, None) => "DELETED",
-                _ => "MODIFIED",
-            };
-            files.push(json!({"path":path,"change":change}));
-        }
-        changes =
-            json!({"baseCommitId":base,"headCommitId":head,"files":files,"truncated":truncated});
-    }
+    let changes = branch_changes(&mut conn, repo.id, &branch, &repo.default_branch).await?;
+    let head = changes.head.clone();
+    let changes = json!({"baseCommitId":changes.base,"headCommitId":changes.head,
+        "files":changes.files.iter().map(|(path, change)| json!({"path":path,"change":change})).collect::<Vec<_>>(),
+        "truncated":changes.truncated});
 
     let blocked = audit::blocked_for_tokens(&state.pool, repo.id, &ids, MAX_ROWS).await?;
     let findings = findings::for_branch(&mut conn, repo.id, &branch, MAX_ROWS).await?;
@@ -204,4 +155,85 @@ async fn detail(
         "tokens":tokens,"changes":changes,"blocked":blocked,"findings":findings,
         "pulls":pulls,"reports":reports
     })))
+}
+
+/// Branch and token ids of a task of this repository.
+pub(crate) async fn task_branch(
+    pool: &sqlx::PgPool,
+    repo: i64,
+    task_ref: &str,
+) -> Result<(String, Vec<i64>)> {
+    let (branch, ids): (Option<String>, Vec<i64>) = sqlx::query_as(
+        "SELECT max(task_branch),array_agg(id) FROM fullrepo_user_tokens
+         WHERE repository_id=$1 AND task_ref=$2 HAVING count(*)>0",
+    )
+    .bind(repo)
+    .bind(task_ref)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| ApiError::new(404, "task_not_found", format!("Task not found: {task_ref}")))?;
+    Ok((branch.unwrap_or_else(|| format!("ai/{task_ref}")), ids))
+}
+
+pub(crate) struct BranchChanges {
+    pub base: Option<String>,
+    pub head: Option<String>,
+    /// Path and `ADDED` / `DELETED` / `MODIFIED`, sorted by path, at most MAX_FILES.
+    pub files: Vec<(String, &'static str)>,
+    pub truncated: bool,
+}
+
+/// Files a branch changed since its merge base with the default branch.
+pub(crate) async fn branch_changes(
+    conn: &mut sqlx::PgConnection,
+    repo: i64,
+    branch: &str,
+    default_branch: &str,
+) -> Result<BranchChanges> {
+    let head = branches::read(&mut *conn, repo, branch)
+        .await?
+        .and_then(|row| row.head_commit_id);
+    let default_head = branches::read(&mut *conn, repo, default_branch)
+        .await?
+        .and_then(|row| row.head_commit_id);
+    let mut changes = BranchChanges {
+        base: None,
+        head: head.clone(),
+        files: Vec::new(),
+        truncated: false,
+    };
+    let Some(head) = &head else {
+        return Ok(changes);
+    };
+    let graph = Graph::load(conn, repo).await?;
+    changes.base = default_head
+        .as_deref()
+        .and_then(|default| graph.merge_base(default, head))
+        .map(str::to_owned);
+    let after = merge::snapshot(conn, repo, head).await?;
+    let before = match &changes.base {
+        Some(base) => merge::snapshot(conn, repo, base).await?.files,
+        None => Default::default(),
+    };
+    let side = |files: &std::collections::BTreeMap<String, Option<String>>, path: &str| {
+        files.get(path).cloned().flatten()
+    };
+    let paths: std::collections::BTreeSet<_> = before.keys().chain(after.files.keys()).collect();
+    for path in paths {
+        let (old, new) = (side(&before, path), side(&after.files, path));
+        if old == new {
+            continue;
+        }
+        if changes.files.len() == MAX_FILES {
+            changes.truncated = true;
+            break;
+        }
+        let change = match (&old, &new) {
+            (None, _) => "ADDED",
+            (_, None) => "DELETED",
+            _ => "MODIFIED",
+        };
+        changes.files.push((path.clone(), change));
+    }
+    Ok(changes)
 }

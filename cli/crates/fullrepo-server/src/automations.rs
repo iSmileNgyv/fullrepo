@@ -97,7 +97,7 @@ const fn scheduled(
 
 const TEMPLATES: &[Template] = &[
     scheduled("repo_analysis", "Morning repository analysis", "0 8 * * *",
-        "Use search, compare, and read_file to review recent changes. Use report_finding for reproducible problems."),
+        "Use search, compare, and read_file to review recent changes; when the context has since, get_changes_since with it lists only what changed since the last completed run. Use report_finding for reproducible problems."),
     Template {
         kind: "pr_review",
         name: "Pull request review",
@@ -111,9 +111,9 @@ const TEMPLATES: &[Template] = &[
     scheduled("docs_freshness", "Documentation freshness", "0 8 * * *",
         "Use read_doc and compare to verify bound docs against code. Use mark_doc_outdated or write_doc to record the result."),
     scheduled("security_review", "Security review", "0 9 * * 1",
-        "Use search, compare, and read_file to review repository changes for security issues. Use report_finding to record defensive findings."),
+        "Use search, compare, and read_file to review repository changes for security issues; when the context has since, get_changes_since with it lists only what changed since the last completed run. Use report_finding to record defensive findings."),
     scheduled("performance_review", "Performance review", "0 9 * * 1",
-        "Use compare and read_file to review performance-sensitive changes. Use report_finding to record evidence-based observations."),
+        "Use compare and read_file to review performance-sensitive changes; when the context has since, get_changes_since with it lists only what changed since the last completed run. Use report_finding to record evidence-based observations."),
     scheduled("custom", "Custom workflow", "0 9 * * 1",
         "Use get_project_context and the tools needed for the repository task. Summarize the work and link the outputs you created."),
 ];

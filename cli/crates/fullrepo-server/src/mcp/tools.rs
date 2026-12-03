@@ -36,6 +36,8 @@ enum Shape {
     FinishTask,
     AutomationRuns,
     Graph,
+    /// Incremental context: GET with list arguments joined like graph queries.
+    Context,
 }
 
 struct Rest {
@@ -62,7 +64,7 @@ pub(super) struct Tool {
     rest: Rest,
 }
 
-pub(super) static TOOLS: LazyLock<[Tool; 35]> = LazyLock::new(|| {
+pub(super) static TOOLS: LazyLock<[Tool; 38]> = LazyLock::new(|| {
     let string = json!({"type":"string"});
     let segment = json!({"type":"string","minLength":1});
     let array = json!({"type":"array","items":{"type":"object"}});
@@ -108,6 +110,66 @@ pub(super) static TOOLS: LazyLock<[Tool; 35]> = LazyLock::new(|| {
     );
     get_impact.input_schema["oneOf"] =
         json!([{"required":["paths"]},{"required":["symbol"]},{"required":["base","head"]}]);
+    let known = |extra: Value| {
+        let mut properties = json!({"path":segment,"hash":segment});
+        properties
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let required: Vec<&String> = properties.as_object().unwrap().keys().collect();
+        json!({"type":"array","minItems":1,"maxItems":500,"items":{"type":"object",
+            "required":required,"properties":properties,"additionalProperties":false}})
+    };
+    let mut read_file = read(
+        "read_file",
+        "Read a file you can access at one ref. Use get_file_outline first and request only the lines you need. Line numbers are 1-based and inclusive. The result carries the file's hash; pass it back as knownHash and an unchanged file returns unchanged=true without content.",
+        ("/content/", Some("path"), &["ref", "startLine", "endLine", "knownHash"], Shape::File),
+        (
+            &["repo", "path"],
+            json!({"repo":segment,"path":segment,"ref":string,"startLine":line_number,"endLine":line_number,
+                "knownHash":{"type":"string","minLength":1,"description":"Hash from an earlier read_file, get_code_context or get_changes_since."}}),
+        ),
+        (
+            &[
+                "path",
+                "ref",
+                "commit",
+                "size",
+                "truncated",
+                "binary",
+                "content",
+            ],
+            json!({
+                "path":string,"ref":nullable_string,"commit":nullable_string,"size":integer,
+                "truncated":{"type":"boolean"},"binary":{"type":"boolean"},"content":nullable_string,
+                "startLine":integer,"endLine":integer,"totalLines":integer,"hash":nullable_string,
+                "unchanged":{"type":"boolean"}
+            }),
+        ),
+    );
+    read_file.output_schema["anyOf"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"required":["path","commit","hash","unchanged"],
+            "properties":{"unchanged":{"const":true}}}));
+    let mut check_freshness = read(
+        "check_freshness",
+        "Check whether what you learned earlier still holds at a ref, without reading code: give file hashes (from read_file, get_code_context or get_changes_since) and symbol hashes (path, name as in get_code_context, hash). Each item comes back fresh, changed (with the current hash and, for symbols, the current line range to read), deleted, moved (same content at another path), missing (symbol gone) or not_analyzed. A fresh symbol also returns its current lines, which can move when other code changes.",
+        ("/context/freshness", None, &[], Shape::Json),
+        (
+            &["repo"],
+            json!({"repo":segment,"ref":string,"files":known(json!({})),
+                "symbols":known(json!({"name":{"type":"string","minLength":1}}))}),
+        ),
+        (
+            &["ref", "commit", "fresh", "stale", "files", "symbols"],
+            json!({"ref":string,"commit":string,"fresh":integer,"stale":integer,"files":array,"symbols":array}),
+        ),
+    );
+    check_freshness.input_schema["anyOf"] =
+        json!([{"required":["files"]},{"required":["symbols"]}]);
+    check_freshness.rest.method = Method::POST;
+    check_freshness.rest.body = &["ref", "files", "symbols"];
     let mut get_commit = read(
         "get_commit",
         "Inspect the commit at a branch, tag, or commit ID and optionally include its diff.",
@@ -175,31 +237,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 35]> = LazyLock::new(|| {
                 json!({"entries":array,"truncated":{"type":"boolean"}}),
             ),
         ),
-        read(
-            "read_file",
-            "Read a file you can access at one ref. Use get_file_outline first and request only the lines you need. Line numbers are 1-based and inclusive.",
-            ("/content/", Some("path"), &["ref", "startLine", "endLine"], Shape::File),
-            (
-                &["repo", "path"],
-                json!({"repo":segment,"path":segment,"ref":string,"startLine":line_number,"endLine":line_number}),
-            ),
-            (
-                &[
-                    "path",
-                    "ref",
-                    "commit",
-                    "size",
-                    "truncated",
-                    "binary",
-                    "content",
-                ],
-                json!({
-                    "path":string,"ref":nullable_string,"commit":nullable_string,"size":integer,
-                    "truncated":{"type":"boolean"},"binary":{"type":"boolean"},"content":nullable_string,
-                    "startLine":integer,"endLine":integer,"totalLines":integer
-                }),
-            ),
-        ),
+        read_file,
         read(
             "search",
             "Find code, paths, symbols, docs, commits, findings, pull requests, tasks, and releases the caller can read. Code, path, and symbol results are for one ref. Branch filters commits, findings, and pull requests. Docs covers docs, context, and reports. Use exact for whole words or equal file and symbol names. Each type returns a page. Use a single type to request later pages. index.pending > 0 means indexing is still running and results may be incomplete. Files in index.skipped were NOT searched by content; use read_file if needed. Try symbol and path first, then code, and use synonyms in several short queries.",
@@ -274,6 +312,42 @@ pub(super) static TOOLS: LazyLock<[Tool; 35]> = LazyLock::new(|| {
             graph_output(json!({"definition":object,"references":array,"ambiguous":object})),
         ),
         get_impact,
+        read(
+            "get_code_context",
+            "Server-computed facts for the files of a task, within a size budget: per file its hash, lines, symbols with line ranges and symbol hashes, and the files it imports and that use it (exact and resolved links); open findings and docs bound to these files; enabled rule kinds; project context headings; hashes of the files one step away. Give paths, or taskRef to use the files the task branch changed. Keep the hashes and commit: check_freshness and read_file knownHash tell later whether they still hold. Nothing here is written by an AI.",
+            ("/context/files", None, &[], Shape::Context),
+            (
+                &["repo"],
+                json!({"repo":segment,"ref":string,
+                    "paths":{"type":"array","items":segment,"minItems":1,"maxItems":50,"description":"Repository file paths."},
+                    "taskRef":{"type":"string","minLength":1,"description":"Use the files changed on this task's branch (and that branch as ref)."},
+                    "budget":{"type":"integer","minimum":1000,"maximum":200000,"default":20000,"description":"Maximum response size in characters."}}),
+            ),
+            (
+                &["ref", "commit", "files"],
+                json!({"ref":string,"commit":string,"graph":string,"files":array,"neighbors":array,"findings":array,
+                    "docs":array,"rules":{"type":"array"},"projectContext":array,"missing":{"type":"array"},
+                    "truncated":{"type":"boolean"},"omitted":object}),
+            ),
+        ),
+        read(
+            "get_changes_since",
+            "What changed between a commit you already know (since, e.g. the asOf or commit of an earlier answer) and a ref, in one answer: changed files with status, hashes and line counts (no patch), symbols changed, added or removed (with ranges and hashes), files one link away that can be affected (exact and resolved), findings and docs on the changed files, and rules changed since. asOf is the commit to use as since next time. paths limits the files to these files or folders.",
+            ("/context/changes", None, &[], Shape::Context),
+            (
+                &["repo", "since"],
+                json!({"repo":segment,"since":{"type":"string","minLength":1,"description":"Commit ID or ref you already know."},
+                    "ref":string,
+                    "paths":{"type":"array","items":segment,"minItems":1,"maxItems":50,"description":"Files or folders."},
+                    "limit":{"type":"integer","minimum":1,"maximum":500,"default":100}}),
+            ),
+            (
+                &["since", "asOf", "unchanged", "files"],
+                json!({"ref":string,"since":string,"asOf":string,"unchanged":{"type":"boolean"},"files":array,
+                    "impact":object,"findings":array,"docs":array,"rules":array}),
+            ),
+        ),
+        check_freshness,
         read(
             "list_commits",
             "Walk commit history from a branch tip or commit.",
@@ -697,7 +771,21 @@ impl Tool {
                             && items.len() as u64 <= field["maxItems"].as_u64().unwrap_or(u64::MAX)
                             && items
                                 .iter()
-                                .all(|item| item.as_str().is_some_and(|text| !text.is_empty()))
+                                .all(|item| match field["items"]["type"].as_str() {
+                                    // Objects of non-empty strings with exactly the declared keys.
+                                    Some("object") => item.as_object().is_some_and(|fields| {
+                                        let properties = &field["items"]["properties"];
+                                        fields.len()
+                                            == properties.as_object().map_or(0, |p| p.len())
+                                            && fields.iter().all(|(name, value)| {
+                                                properties.get(name).is_some()
+                                                    && value
+                                                        .as_str()
+                                                        .is_some_and(|text| !text.is_empty())
+                                            })
+                                    }),
+                                    _ => item.as_str().is_some_and(|text| !text.is_empty()),
+                                })
                     }),
                     Some("object") => value.as_object().is_some_and(|fields| {
                         fields.iter().all(|(name, values)| {
@@ -849,7 +937,7 @@ impl Tool {
             _ => self.rest.method.clone(),
         };
         uri.push_str(self.rest.suffix);
-        let query = if matches!(self.rest.shape, Shape::Graph) {
+        let query = if matches!(self.rest.shape, Shape::Graph | Shape::Context) {
             graph_query(self.name, args)
         } else {
             form_urlencoded::Serializer::new(String::new())
@@ -978,7 +1066,9 @@ impl Tool {
 /// `includeCandidates` is `include=candidates`.
 fn graph_query(tool: &str, args: &Value) -> String {
     let mut query = form_urlencoded::Serializer::new(String::new());
-    for key in ["ref", "path", "depth", "base", "head", "symbol"] {
+    for key in [
+        "ref", "path", "depth", "base", "head", "symbol", "since", "taskRef", "budget", "limit",
+    ] {
         let Some(value) = args.get(key) else {
             continue;
         };
@@ -1020,7 +1110,10 @@ struct ReadResponse {
     body: Bytes,
     reference: Option<String>,
     commit: Option<String>,
+    blob: Option<String>,
     range: Option<ContentRange>,
+    /// 304: the caller's knownHash is current.
+    unchanged: bool,
 }
 
 impl ReadResponse {
@@ -1055,7 +1148,8 @@ async fn dispatch(
     let body = to_bytes(body, usize::MAX)
         .await
         .map_err(Failure::internal)?;
-    if !parts.status.is_success() {
+    let unchanged = parts.status == StatusCode::NOT_MODIFIED;
+    if !parts.status.is_success() && !unchanged {
         let error = serde_json::from_slice::<Value>(&body).unwrap_or_default();
         return Err(Failure {
             status: parts.status,
@@ -1077,12 +1171,17 @@ async fn dispatch(
             .extensions
             .get::<ContentRef>()
             .map(|reference| reference.0.clone()),
-        commit: parts
-            .headers
-            .get("x-fullrepo-commit")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned),
+        commit: header(&parts.headers, "x-fullrepo-commit"),
+        blob: header(&parts.headers, "x-fullrepo-blob"),
+        unchanged,
     })
+}
+
+fn header(headers: &axum::http::HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
 }
 
 fn success(text: &str, value: Value) -> Value {
@@ -1120,6 +1219,11 @@ fn json_result(value: Value, limit: usize) -> Value {
 }
 
 fn file_result(response: ReadResponse, path: &str, limit: usize) -> Value {
+    if response.unchanged {
+        let value = json!({"path":path,"ref":response.reference,"commit":response.commit,
+            "hash":response.blob,"unchanged":true});
+        return success(&value.to_string(), value);
+    }
     let size = response.body.len();
     let text = std::str::from_utf8(&response.body)
         .ok()
@@ -1127,6 +1231,9 @@ fn file_result(response: ReadResponse, path: &str, limit: usize) -> Value {
     let content = text.map(|text| &text[..text.floor_char_boundary(limit.min(size))]);
     let mut meta = json!({"path":path,"ref":response.reference,"commit":response.commit,"size":size,
         "truncated":false,"binary":content.is_none(),"content":content});
+    if let Some(hash) = response.blob {
+        meta["hash"] = json!(hash);
+    }
     if let Some(range) = response.range {
         meta["startLine"] = json!(range.start_line);
         meta["endLine"] = json!(range.end_line);
@@ -1167,7 +1274,9 @@ mod tests {
             body: Bytes::from_static(body),
             reference: Some("main".into()),
             commit: Some("abc".into()),
+            blob: None,
             range: None,
+            unchanged: false,
         };
         let text = file_result(response("1é".as_bytes()), "file.txt", 2);
         assert_eq!(text["content"][0]["text"], "1");
@@ -1305,6 +1414,21 @@ mod tests {
                 "get_impact",
                 json!({"repo":"r","paths":["a.ts","b.ts"],"depth":3}),
                 json!({"commit":"abc","status":"ready","impacted":[]}),
+            ),
+            (
+                "get_code_context",
+                json!({"repo":"r","paths":["a.ts"],"budget":5000}),
+                json!({"ref":"main","commit":"abc","files":[],"truncated":false}),
+            ),
+            (
+                "get_changes_since",
+                json!({"repo":"r","since":"abc","paths":["src"]}),
+                json!({"since":"abc","asOf":"def","unchanged":false,"files":[]}),
+            ),
+            (
+                "check_freshness",
+                json!({"repo":"r","files":[{"path":"a.ts","hash":"h"}]}),
+                json!({"ref":"main","commit":"abc","fresh":1,"stale":0,"files":[],"symbols":[]}),
             ),
             (
                 "list_commits",

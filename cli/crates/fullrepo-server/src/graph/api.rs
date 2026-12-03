@@ -172,6 +172,45 @@ async fn graph_of(state: &AppState, repo: &Repository, commit: &str) -> Result<O
     }
 }
 
+/// Files linked to each of `paths` by exact or resolved edges: (imports, used by). None while the
+/// graph of `commit` is not available. Paths without analysis map to empty lists.
+pub(crate) async fn neighbors(
+    state: &AppState,
+    repo: &Repository,
+    commit: &str,
+    paths: &[String],
+) -> Result<Option<BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>>> {
+    let Some(graph) = graph_of(state, repo, commit).await? else {
+        return Ok(None);
+    };
+    let proven = |confidence| confidence != super::model::Confidence::Candidate;
+    Ok(Some(
+        paths
+            .iter()
+            .map(|path| {
+                let imports = graph.entry(path).map_or_else(BTreeSet::new, |entry| {
+                    entry
+                        .links
+                        .edges
+                        .iter()
+                        .filter(|edge| proven(edge.confidence) && edge.to_path != *path)
+                        .filter(|edge| visible(repo, &edge.to_path))
+                        .map(|edge| edge.to_path.clone())
+                        .collect()
+                });
+                let used_by = query::users(&graph, path, None)
+                    .into_iter()
+                    .filter(|(from, edge)| {
+                        proven(edge.confidence) && *from != path && visible(repo, from)
+                    })
+                    .map(|(from, _)| from.to_owned())
+                    .collect();
+                (path.clone(), (imports, used_by))
+            })
+            .collect(),
+    ))
+}
+
 /// Hash of `path` in a commit, None if absent there.
 async fn path_hash(
     state: &AppState,
@@ -468,7 +507,7 @@ struct Starts {
     not_analyzed: BTreeSet<String>,
 }
 
-async fn impact(
+pub(crate) async fn impact(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Path(key): Path<String>,

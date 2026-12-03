@@ -212,7 +212,8 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
 - PAT latency → J3.
 
 ### N — Incremental AI Context (plan: `docs/AI-NATIVE-MN-PLAN.md`)
-- [ ] N1 entry sxemi, N2 freshness, N3 `knownHash` + changes, N4 budget paketi, N5 MCP, N6 web, N7 ölçmə
+- [x] N2 freshness (stateless, client hash-ləri), N3 `knownHash` + `/context/changes`, N4 budget paketi + `taskRef`, N5 MCP (38 alət) + K3 şablonları, N7 məqsədyönlü ölçmə
+- [—] N1 entry sxemi, N6 web: ləğv edildi (sahibin 7-ci qərarı: agent yaddaşı/checkpoint/keş AI Hub-dadır)
 
 ### Sonra / bəlkə heç vaxt
 - [ ] Full Project Snapshots (DB schema, seed, storage, env)
@@ -337,7 +338,12 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
 - 2026-12-03: **M4 + M5 + J1 bitdi** (`main`, deploy olunmayıb). Yekun: `benchmarks/graph/results/2026-12-03/FINAL.md`.
   `resolved` precision 100% (6 layihə), recall 4–54%; incremental == full (real replay); agent: graph 5/5 vs search 4/5, xərc eyni.
   Testlər: workspace 508/508, contract 233/233. Backlog: "M backlog", J3.
-- Növbəti addım: sahib M deploy-unu təsdiqləyir, sonra N.
+- 2026-12-03: **N bitdi** (branch `feat/n-context`, deploy olunmayıb). Müqavilə: `docs/AI-NATIVE-N-CONTRACT.md`. Migrasiya yoxdur.
+  `src/context.rs`: `GET /context/files` (budget paketi, `taskRef`), `GET /context/changes` (delta + symbol delta + impact),
+  `POST /context/freshness`; `/content` `knownHash`/`If-None-Match` → 304 + `ETag`. MCP: `get_code_context`, `get_changes_since`,
+  `check_freshness`, `read_file.knownHash` (38 alət). Agent yaddaşı/checkpoint FullRepo-da yoxdur (qərar 7).
+  Ölçmə: `benchmarks/context/results/2026-12-03/RESULTS.md`.
+- Növbəti addım: sahib M + N deploy-unu təsdiqləyir.
 
 ## 9. İş qaydası
 

@@ -12,7 +12,7 @@ use crate::{
 };
 use axum::{
     extract::{Extension, Path, State},
-    http::{header, HeaderValue},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
@@ -112,6 +112,19 @@ async fn open(
     reference: &str,
     raw: bool,
 ) -> Result<(Snapshot, String, Vec<u8>)> {
+    let (commit, hash) = locate(state, repo, path, reference, raw).await?;
+    let data = read_blob(state, repo.id, &hash).await?;
+    Ok((commit, hash, data))
+}
+
+/// The commit `reference` points at and the blob hash of `path` in it.
+async fn locate(
+    state: &AppState,
+    repo: &Repository,
+    path: &str,
+    reference: &str,
+    raw: bool,
+) -> Result<(Snapshot, String)> {
     path_name(path)?;
     let id = resolve(&state.pool, repo.id, reference).await?;
     let commit = load_commit(&state.pool, repo.id, &id)
@@ -129,8 +142,7 @@ async fn open(
         .and_then(Option::as_ref)
         .cloned()
         .ok_or_else(|| missing_file(path, reference))?;
-    let data = read_blob(state, repo.id, &hash).await?;
-    Ok((commit, hash, data))
+    Ok((commit, hash))
 }
 
 #[derive(Default, Deserialize)]
@@ -147,6 +159,8 @@ struct ContentOptions {
     reference: Option<String>,
     start_line: Option<String>,
     end_line: Option<String>,
+    /// Blob hash the client already has: an equal hash answers 304 without content.
+    known_hash: Option<String>,
 }
 
 #[derive(Clone)]
@@ -229,13 +243,51 @@ async fn content(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Path((key, path)): Path<(String, String)>,
+    headers: HeaderMap,
     Params(query): Params<ContentOptions>,
 ) -> Result<Response> {
     check_key(&key)?;
     let repo = authorized(&state.pool, &user, &key, Access::Read).await?;
     let reference = query.reference.as_deref().unwrap_or(&repo.default_branch);
-    let (commit, hash, bytes) = open(&state, &repo, &path, reference, true).await?;
-    let bytes = axum::body::Bytes::from(bytes);
+    let (commit, hash) = locate(&state, &repo, &path, reference, true).await?;
+    let etag = format!("\"{hash}\"");
+    let known = query
+        .known_hash
+        .as_deref()
+        .is_some_and(|known| known == hash)
+        || headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.split(',').any(|tag| tag.trim() == etag));
+    let mut response = if known {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        content_response(&state, &repo, &hash, &query).await?
+    };
+    response
+        .extensions_mut()
+        .insert(ContentRef(reference.to_owned()));
+    let headers = response.headers_mut();
+    headers.insert(
+        "x-fullrepo-commit",
+        HeaderValue::from_str(&commit.id).map_err(ApiError::internal)?,
+    );
+    let blob = HeaderValue::from_str(&hash).map_err(ApiError::internal)?;
+    headers.insert("x-fullrepo-blob", blob);
+    headers.insert(
+        header::ETAG,
+        HeaderValue::from_str(&etag).map_err(ApiError::internal)?,
+    );
+    Ok(response)
+}
+
+async fn content_response(
+    state: &AppState,
+    repo: &Repository,
+    hash: &str,
+    query: &ContentOptions,
+) -> Result<Response> {
+    let bytes = axum::body::Bytes::from(read_blob(state, repo.id, hash).await?);
     let range = (query.start_line.is_some() || query.end_line.is_some())
         .then(|| {
             select_lines(
@@ -261,17 +313,6 @@ async fn content(
         }
         response.extensions_mut().insert(range);
     }
-    response
-        .extensions_mut()
-        .insert(ContentRef(reference.to_owned()));
-    response.headers_mut().insert(
-        "x-fullrepo-commit",
-        HeaderValue::from_str(&commit.id).map_err(ApiError::internal)?,
-    );
-    response.headers_mut().insert(
-        "x-fullrepo-blob",
-        HeaderValue::from_str(&hash).map_err(ApiError::internal)?,
-    );
     Ok(response)
 }
 

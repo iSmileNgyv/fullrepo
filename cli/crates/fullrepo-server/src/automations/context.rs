@@ -73,41 +73,6 @@ async fn changes(
     Ok(changed_paths(&before, &after).map(str::to_owned).collect())
 }
 
-#[derive(Serialize, sqlx::FromRow)]
-struct Doc {
-    id: i64,
-    title: String,
-    paths: Vec<String>,
-    outdated: bool,
-}
-
-async fn docs(
-    conn: &mut PgConnection,
-    repo: i64,
-    changed: Option<&BTreeSet<String>>,
-) -> Result<Vec<Doc>> {
-    // The path bindings use the same exact path and folder-prefix syntax as doc rechecks.
-    let changed: Option<Vec<&str>> =
-        changed.map(|paths| paths.iter().map(String::as_str).collect());
-    Ok(sqlx::query_as(
-        "SELECT p.id,p.title,p.outdated,ARRAY(
-            SELECT d.path FROM fullrepo_doc_paths d WHERE d.page_id=p.id ORDER BY d.path
-         ) AS paths FROM fullrepo_doc_pages p WHERE p.repository_id=$1 AND NOT p.archived
-         AND EXISTS (
-            SELECT FROM fullrepo_doc_paths d WHERE d.page_id=p.id
-            AND ($2::text[] IS NULL OR EXISTS (
-                SELECT FROM unnest($2::text[]) AS changed(path)
-                WHERE d.path='/' OR changed.path=d.path
-                OR (right(d.path,1)='/' AND starts_with(changed.path,d.path))
-            ))
-         ) ORDER BY p.id LIMIT 100",
-    )
-    .bind(repo)
-    .bind(changed)
-    .fetch_all(conn)
-    .await?)
-}
-
 pub(super) async fn build(
     conn: &mut PgConnection,
     repo: &Repo,
@@ -142,7 +107,7 @@ pub(super) async fn build(
             } else {
                 None
             };
-            context["docs"] = json!(docs(conn, repo.id, changed.as_ref()).await?);
+            context["docs"] = json!(crate::docs::bound(conn, repo.id, changed.as_ref()).await?);
         }
         "repo_analysis" | "security_review" | "performance_review" => {
             let changed = changes(conn, repo.id, since.as_deref(), head.as_deref()).await?;
