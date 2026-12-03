@@ -1,0 +1,289 @@
+{
+  "App/First.cs": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "First",
+          "kind": "class",
+          "line": 2,
+          "end_line": 4,
+          "exported": true
+        },
+        {
+          "name": "Duplicate",
+          "kind": "method",
+          "line": 3,
+          "end_line": 3,
+          "exported": true,
+          "container": 0
+        }
+      ],
+      "namespace": "App"
+    },
+    "link": {}
+  },
+  "App/Program.cs": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "Program",
+          "kind": "class",
+          "line": 6,
+          "end_line": 16,
+          "exported": true
+        },
+        {
+          "name": "Run",
+          "kind": "method",
+          "line": 7,
+          "end_line": 15,
+          "exported": true,
+          "container": 0
+        }
+      ],
+      "imports": [
+        {
+          "spec": "Services",
+          "kind": "namespace",
+          "line": 1
+        },
+        {
+          "spec": "Services",
+          "kind": "namespace",
+          "names": [
+            {
+              "name": "Clock",
+              "alias": "Time"
+            }
+          ],
+          "line": 2
+        },
+        {
+          "spec": "Services",
+          "kind": "namespace",
+          "names": [
+            {
+              "name": "Clock"
+            }
+          ],
+          "line": 3
+        }
+      ],
+      "refs": [
+        {
+          "name": "Base",
+          "kind": "extends",
+          "line": 6,
+          "in_symbol": 0
+        },
+        {
+          "name": "IRunner",
+          "kind": "implements",
+          "line": 6,
+          "in_symbol": 0
+        },
+        {
+          "name": "Read",
+          "qualifier": "Time",
+          "kind": "call",
+          "line": 8,
+          "in_symbol": 1
+        },
+        {
+          "name": "Read",
+          "kind": "call",
+          "line": 9,
+          "in_symbol": 1
+        },
+        {
+          "name": "Clock",
+          "kind": "type",
+          "line": 11,
+          "in_symbol": 1
+        },
+        {
+          "name": "Duplicate",
+          "kind": "call",
+          "line": 14,
+          "in_symbol": 1
+        }
+      ],
+      "dynamic": [
+        {
+          "line": 10,
+          "reason": "dynamic receiver"
+        },
+        {
+          "line": 12,
+          "reason": "reflection"
+        },
+        {
+          "line": 13,
+          "reason": "reflection"
+        }
+      ],
+      "namespace": "App"
+    },
+    "link": {
+      "imports": [
+        {
+          "status": "namespace",
+          "namespace": "Services"
+        },
+        {
+          "status": "exact",
+          "paths": [
+            "Services/Clock.cs"
+          ]
+        },
+        {
+          "status": "exact",
+          "paths": [
+            "Services/Clock.cs"
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "line": 2,
+          "kind": "import",
+          "to_path": "Services/Clock.cs",
+          "confidence": "exact"
+        },
+        {
+          "line": 3,
+          "kind": "import",
+          "to_path": "Services/Clock.cs",
+          "confidence": "exact"
+        },
+        {
+          "from_symbol": 0,
+          "line": 6,
+          "kind": "extends",
+          "to_path": "Services/Clock.cs",
+          "to_symbol": 2,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 0,
+          "line": 6,
+          "kind": "implements",
+          "to_path": "Services/Clock.cs",
+          "to_symbol": 3,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 1,
+          "line": 8,
+          "kind": "call",
+          "to_path": "Services/Clock.cs",
+          "to_symbol": 1,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 1,
+          "line": 9,
+          "kind": "call",
+          "to_path": "Services/Clock.cs",
+          "to_symbol": 1,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 1,
+          "line": 11,
+          "kind": "type",
+          "to_path": "Services/Clock.cs",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        }
+      ],
+      "ambiguous": [
+        {
+          "name": "Duplicate",
+          "line": 14,
+          "definitions": 2
+        }
+      ],
+      "deps_paths": [
+        "App/First.cs",
+        "App/Program.cs",
+        "App/Second.cs",
+        "Services/Clock.cs"
+      ],
+      "deps_names": [
+        "Base",
+        "Clock",
+        "Duplicate",
+        "IRunner"
+      ]
+    }
+  },
+  "App/Second.cs": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "Second",
+          "kind": "class",
+          "line": 2,
+          "end_line": 4,
+          "exported": true
+        },
+        {
+          "name": "Duplicate",
+          "kind": "method",
+          "line": 3,
+          "end_line": 3,
+          "exported": true,
+          "container": 0
+        }
+      ],
+      "namespace": "App"
+    },
+    "link": {}
+  },
+  "Services/Clock.cs": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "Clock",
+          "kind": "class",
+          "line": 2,
+          "end_line": 4,
+          "exported": true
+        },
+        {
+          "name": "Read",
+          "kind": "method",
+          "line": 3,
+          "end_line": 3,
+          "exported": true,
+          "container": 0
+        },
+        {
+          "name": "Base",
+          "kind": "class",
+          "line": 5,
+          "end_line": 5,
+          "exported": true
+        },
+        {
+          "name": "IRunner",
+          "kind": "interface",
+          "line": 6,
+          "end_line": 8,
+          "exported": true
+        },
+        {
+          "name": "Run",
+          "kind": "method",
+          "line": 7,
+          "end_line": 7,
+          "exported": true,
+          "container": 3
+        }
+      ],
+      "namespace": "Services"
+    },
+    "link": {}
+  }
+}

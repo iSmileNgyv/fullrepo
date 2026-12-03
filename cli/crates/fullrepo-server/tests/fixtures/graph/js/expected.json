@@ -1,0 +1,362 @@
+{
+  "packages/ui/src/index.ts": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "paint",
+          "kind": "function",
+          "line": 1,
+          "end_line": 1,
+          "exported": true
+        }
+      ]
+    },
+    "link": {}
+  },
+  "src/boot.ts": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "duplicate",
+          "kind": "function",
+          "line": 1,
+          "end_line": 1,
+          "exported": true
+        }
+      ]
+    },
+    "link": {}
+  },
+  "src/main.ts": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "render",
+          "kind": "function",
+          "line": 8,
+          "end_line": 17,
+          "exported": true
+        }
+      ],
+      "imports": [
+        {
+          "spec": "@app/tools",
+          "kind": "module",
+          "names": [
+            {
+              "name": "create",
+              "alias": "make"
+            }
+          ],
+          "line": 1
+        },
+        {
+          "spec": "./shape.js",
+          "kind": "module",
+          "names": [
+            {
+              "name": "Shape"
+            }
+          ],
+          "line": 2
+        },
+        {
+          "spec": "@example/ui",
+          "kind": "module",
+          "names": [
+            {
+              "name": "*",
+              "alias": "ui"
+            }
+          ],
+          "line": 3
+        },
+        {
+          "spec": "./boot",
+          "kind": "module",
+          "line": 4
+        },
+        {
+          "spec": "./tools",
+          "kind": "module",
+          "glob": true,
+          "line": 5
+        },
+        {
+          "spec": "./boot",
+          "kind": "module",
+          "line": 12
+        },
+        {
+          "spec": "./boot",
+          "kind": "module",
+          "line": 13
+        }
+      ],
+      "refs": [
+        {
+          "name": "make",
+          "kind": "call",
+          "line": 7
+        },
+        {
+          "name": "Shape",
+          "kind": "type",
+          "line": 8,
+          "in_symbol": 0
+        },
+        {
+          "name": "paint",
+          "qualifier": "ui",
+          "kind": "call",
+          "line": 9,
+          "in_symbol": 0
+        },
+        {
+          "name": "paint",
+          "qualifier": "obj",
+          "kind": "call",
+          "line": 10,
+          "in_symbol": 0
+        },
+        {
+          "name": "duplicate",
+          "kind": "call",
+          "line": 11,
+          "in_symbol": 0
+        }
+      ],
+      "dynamic": [
+        {
+          "line": 14,
+          "reason": "import(expr)"
+        },
+        {
+          "line": 15,
+          "reason": "require(expr)"
+        },
+        {
+          "line": 16,
+          "reason": "computed member call"
+        }
+      ]
+    },
+    "link": {
+      "imports": [
+        {
+          "status": "exact",
+          "paths": [
+            "src/tools/index.ts"
+          ]
+        },
+        {
+          "status": "exact",
+          "paths": [
+            "src/shape.ts"
+          ]
+        },
+        {
+          "status": "exact",
+          "paths": [
+            "packages/ui/src/index.ts"
+          ]
+        },
+        {
+          "status": "exact",
+          "paths": [
+            "src/boot.ts"
+          ]
+        },
+        {
+          "status": "exact",
+          "paths": [
+            "src/tools/index.ts"
+          ]
+        },
+        {
+          "status": "exact",
+          "paths": [
+            "src/boot.ts"
+          ]
+        },
+        {
+          "status": "exact",
+          "paths": [
+            "src/boot.ts"
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "line": 1,
+          "kind": "import",
+          "to_path": "src/tools/index.ts",
+          "confidence": "exact"
+        },
+        {
+          "line": 2,
+          "kind": "import",
+          "to_path": "src/shape.ts",
+          "confidence": "exact"
+        },
+        {
+          "line": 3,
+          "kind": "import",
+          "to_path": "packages/ui/src/index.ts",
+          "confidence": "exact"
+        },
+        {
+          "line": 4,
+          "kind": "import",
+          "to_path": "src/boot.ts",
+          "confidence": "exact"
+        },
+        {
+          "line": 5,
+          "kind": "import",
+          "to_path": "src/tools/index.ts",
+          "confidence": "exact"
+        },
+        {
+          "line": 7,
+          "kind": "call",
+          "to_path": "src/tools/index.ts",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 0,
+          "line": 8,
+          "kind": "type",
+          "to_path": "src/shape.ts",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 0,
+          "line": 9,
+          "kind": "call",
+          "to_path": "packages/ui/src/index.ts",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 0,
+          "line": 10,
+          "kind": "call",
+          "to_path": "packages/ui/src/index.ts",
+          "to_symbol": 0,
+          "confidence": "candidate"
+        },
+        {
+          "line": 12,
+          "kind": "import",
+          "to_path": "src/boot.ts",
+          "confidence": "exact"
+        },
+        {
+          "line": 13,
+          "kind": "import",
+          "to_path": "src/boot.ts",
+          "confidence": "exact"
+        }
+      ],
+      "ambiguous": [
+        {
+          "name": "duplicate",
+          "line": 11,
+          "definitions": 2
+        }
+      ],
+      "deps_paths": [
+        "@example/ui",
+        "@example/ui.cjs",
+        "@example/ui.cts",
+        "@example/ui.d.ts",
+        "@example/ui.js",
+        "@example/ui.jsx",
+        "@example/ui.mjs",
+        "@example/ui.mts",
+        "@example/ui.ts",
+        "@example/ui.tsx",
+        "@example/ui/index.cjs",
+        "@example/ui/index.cts",
+        "@example/ui/index.d.ts",
+        "@example/ui/index.js",
+        "@example/ui/index.jsx",
+        "@example/ui/index.mjs",
+        "@example/ui/index.mts",
+        "@example/ui/index.ts",
+        "@example/ui/index.tsx",
+        "config/base",
+        "config/base.json",
+        "packages/ui/package.json",
+        "packages/ui/src/index.ts",
+        "src/boot",
+        "src/boot.ts",
+        "src/jsconfig.json",
+        "src/shape.ts",
+        "src/tools",
+        "src/tools.cjs",
+        "src/tools.cts",
+        "src/tools.d.ts",
+        "src/tools.js",
+        "src/tools.jsx",
+        "src/tools.mjs",
+        "src/tools.mts",
+        "src/tools.ts",
+        "src/tools.tsx",
+        "src/tools/index.ts",
+        "src/tsconfig.json",
+        "tsconfig.json"
+      ],
+      "deps_names": [
+        "duplicate",
+        "paint"
+      ]
+    }
+  },
+  "src/shape.ts": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "Shape",
+          "kind": "interface",
+          "line": 1,
+          "end_line": 3,
+          "exported": true
+        },
+        {
+          "name": "area",
+          "kind": "method",
+          "line": 2,
+          "end_line": 2,
+          "exported": false,
+          "container": 0
+        }
+      ]
+    },
+    "link": {}
+  },
+  "src/tools/index.ts": {
+    "extract": {
+      "symbols": [
+        {
+          "name": "create",
+          "kind": "function",
+          "line": 1,
+          "end_line": 1,
+          "exported": true
+        },
+        {
+          "name": "duplicate",
+          "kind": "function",
+          "line": 2,
+          "end_line": 2,
+          "exported": true
+        }
+      ]
+    },
+    "link": {}
+  }
+}

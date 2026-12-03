@@ -1,0 +1,4 @@
+{
+  // Inherited options are relative to the base config.
+  "extends": "./config/base",
+}
