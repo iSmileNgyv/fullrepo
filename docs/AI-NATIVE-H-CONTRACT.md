@@ -182,3 +182,46 @@ are for one ref; `index.pending > 0` means indexing is still running. Update `in
   branch shows only that branch's files, symbol exact/prefix + kind, outline, docs/commits/findings,
   `all` shape, user without read → 404/403 like other endpoints, binary and too-large files not returned,
   audit event has no query text, `read_file` line range, MCP `tools/list` has 28 tools.
+
+## Addendum (owner's spec, 2026-12-03) — overrides anything above that conflicts
+
+Source: owner's technical task "Phase H — Smart Search". Semantic search is **not needed now** (H3 above stays
+as the AI-driven approach, no model). No extra services (no Elasticsearch, Redis, AI model).
+
+1. **More resource types:** `type` also accepts `pulls`, `tasks`, `releases`; `all` returns all nine.
+   - `pulls`: title/description ILIKE, or `#N`/`N` matches the PR `id` (PRs have no separate number). Items
+     `{"id","title","status","sourceBranch","targetBranch","createdAt"}`, newest first.
+   - `tasks`: distinct `task_ref` of task tokens in this repo ILIKE (same data and permission as `GET /tasks`).
+     Items `{"taskRef","branch","tokens","finished": bool,"finishStatus","lastActivityAt"}`.
+     Task report pages are found by `docs` (section `reports`); docs items include `section`.
+   - `releases`: `version`/`message` ILIKE. Items `{"version","versionType","message"(first line),"commitId","createdAt"}`.
+   - `docs` covers all sections (`docs`, `context`, `reports`); optional `section` param filters.
+2. **Exact / partial / case:** new param `exact=true` → whole-word match in code/docs/messages (word boundaries),
+   equality for symbol names and file names; default partial (substring). `case` as before. User input is
+   always escaped for LIKE (`%`, `_`, `\`) and for regex in text mode — the query is never interpolated into SQL.
+3. **Branch filter:** new param `branch` filters `commits` (commit branch), `findings` (finding branch),
+   `pulls` (source or target). Code/path/symbol use `ref` (a branch name works there).
+4. **Pagination:** every type section has `{"total","offset","limit","hasMore","items"}`. Single type: `offset`
+   + `limit` (1–100). `all`: first page only (`limit` per type, default 5) — the client follows up with a
+   single `type`.
+5. **Commit ID in results:** every `code`, `path` and `symbol` item has `"commit"` (the resolved snapshot
+   commit, also at top level); commits items have `id`; findings items have `commitId`.
+6. **Task tokens:** a task token can search only its own repository (other repos → the same error as other
+   read endpoints). Test it.
+7. **Performance & security tests** (required):
+   - perf: a repo with ≥ 3000 indexed text files (~2 MB total) — code text search, regex and symbol search each
+     < 500 ms on the test DB (assert with margin, mark `#[ignore]` if too slow for CI and document the measured
+     numbers in this contract's "Measured" section below); confirm via `EXPLAIN` that the trgm indexes are used.
+   - security: no read permission → same status as other endpoints; task token on another repo denied;
+     `%`/`_`/`'`/`\` in `q` are literal (no SQL injection, no wildcard); catastrophic regex hits
+     `search_timeout`, not a hung request; binary/too-large blobs never returned; audit row has no query text;
+     results from other repositories never appear (two repos sharing the same blob hash).
+8. **Web:** `Cmd/Ctrl+K` on any repo page opens a quick-search popup (type `all`, debounced, keyboard
+   navigation, Enter on an item opens it; "See all results" → Search tab). `/` focuses it too. Filters: All,
+   Code, Files, Symbols, Docs, Findings, Commits, Pull requests, Tasks, Releases. Every result opens its object
+   (file at line, doc page, finding, commit, PR, task page, release).
+9. **API docs:** update `contract-tests/API.md` with `/search` and `/outline` (server side), and `docs/MCP.md`
+   (web side).
+
+### Measured
+(filled in after the perf test runs)
