@@ -39,6 +39,19 @@ struct Options {
     patch: bool,
     #[serde(default)]
     ignore_whitespace: bool,
+    /// Comma-separated files or folders: only changes at or under them are listed.
+    paths: Option<String>,
+}
+
+/// `path` equals one of `prefixes` or lies under one of them (segment boundary).
+fn selected(prefixes: &[&str], path: &str) -> bool {
+    prefixes.is_empty()
+        || prefixes.iter().any(|prefix| {
+            path == *prefix
+                || path
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
 }
 
 async fn compare_refs(
@@ -103,8 +116,17 @@ async fn render(
     let empty = Default::default();
     let base_files = base.as_ref().map_or(&empty, |snap| &snap.files);
     let paths: BTreeSet<_> = base_files.keys().chain(head.files.keys()).collect();
+    let prefixes: Vec<&str> = query
+        .paths
+        .as_deref()
+        .unwrap_or_default()
+        .split(',')
+        .map(|prefix| prefix.trim_end_matches('/'))
+        .filter(|prefix| !prefix.is_empty())
+        .collect();
     let changed: Vec<_> = paths
         .into_iter()
+        .filter(|path| selected(&prefixes, path))
         .filter_map(|path| {
             let old = base_files.get(path).and_then(Option::as_deref);
             let new = head.files.get(path).and_then(Option::as_deref);

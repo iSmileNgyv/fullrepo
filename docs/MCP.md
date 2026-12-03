@@ -16,7 +16,7 @@ Streamable HTTP (`POST /mcp`, hər sorğuya JSON cavab, sessiya və SSE yoxdur; 
 
 ## Alətlər
 
-Cəmi 38 alət. Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (`list_repositories`, `get_task_scope`,
+Cəmi 39 alət. Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (`list_repositories`, `get_task_scope`,
 `finish_task` istisnadır). Yazma alətləri `readOnlyHint: false` ilə işarələnir və REST ilə eyni icazə/qayda yoxlamalarından keçir.
 
 ### Repo
@@ -24,11 +24,11 @@ Cəmi 38 alət. Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (
 | Alət | Arqumentlər | Nə edir |
 |---|---|---|
 | `list_repositories` | - | Əlçatan repozitoriyaların siyahısı. |
-| `get_tree` | `repo`, `ref?`, `path?` | Ref və path üzrə qovluq ağacı (1000 elementə qədər). |
+| `get_tree` | `repo`, `ref?`, `path?`, `offset?` | Ref və path üzrə qovluq ağacı (bir çağırışda 1000 element; davamı `nextOffset` ilə). Elementlərdə `url` yoxdur (REST-də var), qovluqlarda `blobHash` yoxdur. |
 | `read_file` | `repo`, `path`, `ref?`, `startLine?`, `endLine?` | Faylın mətni (256 KiB-a qədər, binar fayl üçün yalnız ölçü). `startLine`/`endLine` (1-dən, hər ikisi daxil) yalnız lazım olan sətir aralığını oxuyur. `structuredContent`: `{path, ref, commit, size, truncated, binary, content, hash}`; aralıq verildikdə əlavə `startLine`, `endLine`, `totalLines`. Binar faylda `binary: true`, `content: null`. `knownHash?`: əvvəl alınmış `hash` eynidirsə məzmun qaytarılmır: `{path, ref, commit, hash, unchanged: true}`. |
-| `list_commits` | `repo`, `branch?`, `fromCommit?`, `limit?` | Branch üzrə commit tarixçəsi (`limit` 1-100). |
-| `get_commit` | `repo`, `ref` (və ya köhnə alias `id`), `patch?` | Bir commit; `ref` branch, tag və ya commit ID ola bilər; `patch: true` ilə diff də. |
-| `compare` | `repo`, `base`, `head`, `patch?` | İki ref arasında fərq. |
+| `list_commits` | `repo`, `branch?`, `fromCommit?`, `limit?`, `includeFiles?` | Branch üzrə commit tarixçəsi (`limit` 1-100). Commit-lərin bütün ağac xəritəsi (`files`) yalnız `includeFiles: true` ilə gəlir; null sahələr atılır. |
+| `get_commit` | `repo`, `ref` (və ya köhnə alias `id`), `patch?`, `includeFiles?` (default `true`; `false` ağac xəritəsini atır) | Bir commit; `ref` branch, tag və ya commit ID ola bilər; `patch: true` ilə diff də. |
+| `compare` | `repo`, `base`, `head`, `patch?`, `paths?` | İki ref arasında fərq. `paths` (fayl və ya qovluq) yalnız onların dəyişikliyini və patch-ini qaytarır. |
 | `list_branches` | `repo` | Branch-lar və tip commit-ləri. |
 | `list_pulls` | `repo`, `status?` (open, closed, merged), `limit?`, `offset?` | Pull request-lər. |
 | `get_pull` | `repo`, `id` | Bir pull request-in təfərrüatı. |
@@ -108,6 +108,8 @@ Server repozitoriyanın kod xəritəsini və asılılıq qrafını (PHP, TypeScr
 
 **Etibar səviyyələri.** `exact`: statik import mövcud fayla həll olunub. `resolved`: ad import ilə mövcud təyinata bağlanıb (və ya eyni fayl/namespace). `candidate`: adın dildə yeganə təyinatıdır, lakin import ilə bağlanmayıb: **təxmindir, fakt deyil**, yalnız `includeCandidates: true` ilə və `get_impact`-də ayrı `candidates` siyahısında gəlir. Bir neçə təyinat olduqda `ambiguous` (əlaqə yaradılmır), icra zamanı hesablanan import/çağırışlar `dynamic` (əlaqə yaradılmır).
 
+**Kompakt cavab.** MCP cavablarında simvollar öz faylının `path`-ını təkrarlamır; `search` nəticələrində `commit` yalnız yuxarıda bir dəfə verilir. REST cavabları dəyişməyib.
+
 **Əhatə (`coverage`).** Hər cavabda `commit` və `coverage` var: `files`, `analyzed`, `pending` (blob hələ indeksləməyib), `skipped` (binar/çox böyük), `unsupported` (analizatoru olmayan dil), `truncated`, `languages`, `graph` (`ready`/`partial`). Təhlil olunmayan fayl "asılılığı yoxdur" kimi göstərilmir (`analyzed: false`, `reason`). `dynamic` və `notAnalyzed` siyahıları qrafın görmədiyi yerləri göstərir. Qraf qurulanda alət `status: "building"` və bir sətirlik mətn qaytarır: bir neçə saniyə sonra təkrar çağırın (nəticə qismən verilmir). Siyahılar `limit` ilə (default 100) kəsilir, kəsilibsə `truncated` bunu bildirir.
 
 ### Incremental kontekst
@@ -116,6 +118,7 @@ Dəyişməyən kodu yenidən oxumamaq üçün. FullRepo yalnız commit, blob və
 
 | Alət | Arqumentlər | Nə edir |
 |---|---|---|
+| `read_files` | `repo`, `ref?`, `files` (1-20: `{path, startLine?, endLine?, symbol?, knownHash?}`), `maxBytes?` (default 100000) | Bir çağırışda bir neçə fayl, sətir aralığı və ya simvol (`ad` və ya `Class.method`, outline-sız). `knownHash` eynidirsə məzmun yox, `unchanged`. Məzmun cəmi `maxBytes`-da tam sətirlərdə kəsilir (`truncated`, sığmayanlar `omitted`). Xətalı element (`file_not_found`, `symbol_not_found`, `ambiguous_symbol` + `matches`, `binary`, `too_large`, `not_analyzed`) digərlərini pozmur. Mətn hissəsi: hər element üçün `--- path lines a-b of n hash h` başlığı və xam məzmun. |
 | `get_code_context` | `repo`, `ref?`, `paths?` (≤50), `taskRef?`, `budget?` (simvol, default 20000) | Verilən fayllar (və ya task branch-ının dəyişdirdiyi fayllar) üçün server faktları: fayl hash-i, sətir sayı, simvollar aralıq və hash ilə, `imports`/`usedBy` (exact/resolved), açıq findings, bağlı docs, aktiv qayda növləri, project context başlıqları, bir addım qonşuların hash-ləri. `budget` aşılanda əvvəl simvol siyahısı, sonra fayl atılır (`omitted`). |
 | `get_changes_since` | `repo`, `since`, `ref?`, `paths?`, `limit?` | `since` commit-indən bəri: dəyişən fayllar (status, hash, sətir sayı, rename), dəyişən/əlavə/silinən simvollar, `outsideSymbols` (heç bir simvola düşməyən dəyişən sətir aralıqları: import-lar, top-level kod — lazım olsa `read_file` `startLine`/`endLine` və ya `compare` ilə oxuyun), təsirlənə bilən fayllar (1 addım), həmin fayllardakı findings və docs, dəyişən qaydalar. `asOf` növbəti `since`-dir. Patch qaytarmır. |
 | `check_freshness` | `repo`, `ref?`, `files?` (`[{path, hash}]`), `symbols?` (`[{path, name, hash}]`) | Bildiyiniz hələ doğrudurmu: hər element `fresh`, `changed` (yeni hash və simvolun indiki sətirləri), `deleted`, `moved` (eyni məzmun başqa path-da), `missing`, `not_analyzed`. |

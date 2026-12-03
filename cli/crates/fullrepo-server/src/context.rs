@@ -40,12 +40,15 @@ const DEFAULT_LIMIT: i64 = 100;
 const MAX_LIMIT: i64 = 500;
 const DEFAULT_BUDGET: i64 = 20_000;
 const ACTIVE_FINDINGS: &str = "('open','confirmed','needs_recheck')";
+const MAX_READS: usize = 20;
+const DEFAULT_READ_BYTES: i64 = 100_000;
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/repositories/{key}/context/files", get(files))
         .route("/api/repositories/{key}/context/changes", get(changes))
         .route("/api/repositories/{key}/context/freshness", post(freshness))
+        .route("/api/repositories/{key}/context/read", post(read))
 }
 
 // ---------------------------------------------------------------- symbols and hashes
@@ -442,6 +445,182 @@ async fn freshness(
     Ok(Json(
         json!({"ref":reference,"commit":commit.id,"fresh":fresh,"stale":stale,
         "files":file_results,"symbols":symbol_results}),
+    ))
+}
+
+// ---------------------------------------------------------------- POST /context/read
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ReadItem {
+    path: String,
+    start_line: Option<u32>,
+    end_line: Option<u32>,
+    symbol: Option<String>,
+    known_hash: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Reads {
+    #[serde(rename = "ref")]
+    reference: Option<String>,
+    files: Vec<ReadItem>,
+    max_bytes: Option<i64>,
+}
+
+fn check_reads(reads: &Reads, max: usize) -> Result<usize> {
+    if reads.files.is_empty() || reads.files.len() > MAX_READS {
+        return Err(invalid_field("files", "Supply 1 to 20 files"));
+    }
+    for item in &reads.files {
+        path_name(&item.path).map_err(|_| invalid_field("files", "Invalid file path"))?;
+        if item.symbol.is_some() && (item.start_line.is_some() || item.end_line.is_some()) {
+            return Err(invalid_field(
+                "files",
+                "Use either symbol or startLine/endLine",
+            ));
+        }
+        if item.start_line == Some(0)
+            || item.end_line == Some(0)
+            || item
+                .start_line
+                .zip(item.end_line)
+                .is_some_and(|(a, b)| b < a)
+        {
+            return Err(invalid_field("files", "Invalid line range"));
+        }
+    }
+    let bytes = reads.max_bytes.unwrap_or(DEFAULT_READ_BYTES);
+    if !(1_000..=max as i64).contains(&bytes) {
+        return Err(invalid_field(
+            "maxBytes",
+            &format!("Use 1000 to {max} bytes"),
+        ));
+    }
+    Ok(bytes as usize)
+}
+
+/// Lines `start..=end` (1-based, clamped) of `text` and the clamped range.
+fn slice_lines(text: &str, start: u32, end: Option<u32>) -> (String, u32, u32) {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let total = lines.len() as u32;
+    let end = end.unwrap_or(total).min(total);
+    let start = start.max(1);
+    if start > end {
+        return (String::new(), start, end);
+    }
+    (lines[start as usize - 1..end as usize].concat(), start, end)
+}
+
+/// Several files, line ranges or symbols (by name) of one ref in one answer, within `maxBytes` of
+/// content. A failing item carries its error; it does not fail the others.
+async fn read(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(key): Path<String>,
+    Input(reads): Input<Reads>,
+) -> Result<Json<Value>> {
+    let repo = authorized(&state.pool, &user, &key, Access::Read).await?;
+    let mut budget = check_reads(&reads, state.config.fullrepo.mcp.max_response_bytes)?;
+    let reference = reads
+        .reference
+        .clone()
+        .unwrap_or_else(|| repo.default_branch.clone());
+    let commit = load_commit_ref(&state.pool, repo.id, &reference).await?;
+    let files = present(&commit, &repo);
+    let wanted = reads
+        .files
+        .iter()
+        .filter(|item| item.known_hash.as_ref() != files.get(&item.path))
+        .filter_map(|item| Some((item.path.clone(), files.get(&item.path)?.clone())))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let analyzed = analyze(&state, repo.id, wanted).await?;
+    let mut results = Vec::new();
+    let mut omitted = Vec::new();
+    for item in &reads.files {
+        let mut result = json!({"path":item.path});
+        let Some(hash) = files.get(&item.path) else {
+            result["error"] = json!("file_not_found");
+            results.push(result);
+            continue;
+        };
+        result["hash"] = json!(hash);
+        if item.known_hash.as_ref() == Some(hash) {
+            result["unchanged"] = json!(true);
+            results.push(result);
+            continue;
+        }
+        let Some(analysis) = analyzed.get(&(item.path.clone(), hash.clone())) else {
+            result["error"] = json!("storage_error");
+            results.push(result);
+            continue;
+        };
+        let Some(text) = &analysis.text else {
+            result["error"] = json!(analysis.status);
+            results.push(result);
+            continue;
+        };
+        let (start, end) = match &item.symbol {
+            None => (item.start_line.unwrap_or(1), item.end_line),
+            Some(name) => {
+                result["symbol"] = json!(name);
+                let matches: Vec<&Symbol> = analysis
+                    .symbols
+                    .iter()
+                    .flatten()
+                    .filter(|symbol| symbol.named(name))
+                    .collect();
+                match matches.as_slice() {
+                    [symbol] => (symbol.line, Some(symbol.end_line)),
+                    [] => {
+                        result["error"] = json!(if analysis.symbols.is_some() {
+                            "symbol_not_found"
+                        } else {
+                            "not_analyzed"
+                        });
+                        results.push(result);
+                        continue;
+                    }
+                    several => {
+                        result["error"] = json!("ambiguous_symbol");
+                        result["matches"] = json!(several
+                            .iter()
+                            .map(|symbol| json!({"name":symbol.name,"line":symbol.line,"endLine":symbol.end_line}))
+                            .collect::<Vec<_>>());
+                        results.push(result);
+                        continue;
+                    }
+                }
+            }
+        };
+        if budget == 0 {
+            omitted.push(item.path.clone());
+            continue;
+        }
+        let (mut content, start, mut end) = slice_lines(text, start, end);
+        result["totalLines"] = json!(analysis.lines);
+        if content.len() > budget {
+            // Cut at the last whole line that fits; the caller continues from endLine + 1.
+            let cut = content[..content.floor_char_boundary(budget)]
+                .rfind('\n')
+                .map_or(0, |at| at + 1);
+            end = start + content[..cut].matches('\n').count() as u32 - 1;
+            content.truncate(cut);
+            result["truncated"] = json!(true);
+        }
+        budget -= content.len();
+        result["startLine"] = json!(start);
+        result["endLine"] = json!(end);
+        result["content"] = json!(content);
+        results.push(result);
+    }
+    Ok(Json(
+        json!({"ref":reference,"commit":commit.id,"files":results,
+        "truncated":!omitted.is_empty() || results.iter().any(|item| item["truncated"] == true),
+        "omitted":omitted}),
     ))
 }
 

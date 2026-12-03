@@ -111,6 +111,7 @@ fn transport_and_authentication() {
             "mark_doc_outdated",
             "read_doc",
             "read_file",
+            "read_files",
             "report_finding",
             "search",
             "update_finding_status",
@@ -126,7 +127,7 @@ fn transport_and_authentication() {
                 .contains(&name);
         match name {
             "write_doc" | "mark_doc_outdated" | "write_report" => assert_eq!(tool["_meta"]["fullrepo/requiredPermission"], "canPush"),
-            "list_automation_runs" | "claim_automation_run" | "complete_automation_run" | "get_project_context" | "list_docs" | "read_doc" | "get_repo_stats" | "get_file_outline" | "search" | "get_repo_map" | "get_dependencies" | "find_references" | "get_impact" | "get_code_context" | "get_changes_since" | "check_freshness" => {
+            "list_automation_runs" | "claim_automation_run" | "complete_automation_run" | "get_project_context" | "list_docs" | "read_doc" | "get_repo_stats" | "get_file_outline" | "search" | "get_repo_map" | "get_dependencies" | "find_references" | "get_impact" | "get_code_context" | "get_changes_since" | "check_freshness" | "read_files" => {
                 assert_eq!(tool["_meta"]["fullrepo/requiredPermission"], "canRead")
             }
             _ => {}
@@ -600,7 +601,8 @@ fn search_tools_use_rest_permissions_and_read_a_line_range() {
     let find = json!({"repo":repo.key,"q":"search.rs","type":"path","limit":1});
     let result = data(call(&owner, "search", find.clone()));
     assert_eq!(result["path"], json!({"total":1,"offset":0,"limit":1,"hasMore":false,
-        "items":[{"path":path,"commit":head.id}]}));
+        "items":[{"path":path}]}));
+    // MCP gives the commit once at the top, not in every item (REST keeps it per item).
     assert_eq!(result["commit"], head.id);
     let outline = json!({"repo":repo.key,"path":path});
     let result = data(call(&owner, "get_file_outline", outline.clone()));
