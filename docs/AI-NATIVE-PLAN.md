@@ -271,8 +271,11 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
   undo-nun özü də jurnallanır), `fr save`, `fr changes`, `fr undo`. Remote: `fr sync`, `fr whoami`, `fr doctor`,
   `fr task start|status|finish` (`.fullrepo/task.json` 0600, aktiv olanda bütün remote əmrlər task token-i istifadə edir).
   Testlər: workspace 420/420 (təmiz debug target), contract 219/219 (`smart_remote` daxil), clippy təmiz.
-- H yoxlaması (sahibin tələbləri) davam edir: `feat/h2-server` + `feat/h2-web` (coverage, regresiya testləri, snapshot cache,
-  disk footprint) hələ merge olunmayıb; benchmark matrisi disk dolduğu üçün yarımçıq qaldı, yenidən işə salınmalıdır.
+- 2026-12-03: **H yoxlaması bitdi** (sahibin siyahısı). Coverage açıq göstərilir (`index.skipped`, `skippedPaths`, web
+  xəbərdarlığı, outline status); regresiya testləri: köhnə nəticə qalmır (silmə/rename/branch), restart-dan sonra indeks
+  davam edir (batch atomikdir), oxuma icazəsi `read_file`/`get_tree` ilə eynidir (Protected Paths yalnız yazmanı bloklayır),
+  prod PG 17.10-da `pg_trgm` işləyir. Snapshot/coverage cache: 50k fayl / 10 istifadəçi p95 3.7 s → ~50 ms. Disk ~3x xam
+  mətn. Disk optimallaşdırması ölçüldü (−5%) və atıldı. Rəqəmlər: `docs/AI-NATIVE-H-CONTRACT.md` → Verification benchmark.
 - 2026-12-03: **K bitdi.** Müqavilə: `docs/AI-NATIVE-K-CONTRACT.md`. Migrasiya `0014_automations` (0013 H footprint üçün
   ayrılıb), `src/automations.rs` (+ `automations/`): öz cron parser-i (5 sahə), timezone PostgreSQL-in IANA datası ilə
   (yeni asılılıq yoxdur), scheduler (`tick`, downtime-dan sonra backlog yoxdur, açıq run varsa `skipped_runs`), PR
@@ -282,7 +285,7 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
   history), PR-da "Automated reviews". `docs/AUTOMATION.md`, `docs/MCP.md` yeniləndi.
   Testlər: workspace 424/424, contract 226/226, clippy təmiz, web build/lint təmiz. Brauzerdə yoxlanmayıb.
   Məlum məhdudiyyət: PR/push trigger-i commit-dən sonra yazılır; server tam o anda çöksə həmin trigger itə bilər.
-- Növbəti addım: H yoxlamasını bitirmək (h2 branch-ləri, benchmark), sonra H+I+K prod deploy.
+- Növbəti addım: H+I+K prod deploy (migrasiyalar 0012, 0014; backup əvvəl).
 
 ## 9. İş qaydası
 

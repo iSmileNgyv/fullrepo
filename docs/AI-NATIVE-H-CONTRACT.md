@@ -246,3 +246,41 @@ Set `FULLREPO_SEARCH_BENCH_FILES` (default 3000) and `FULLREPO_SEARCH_BENCH_USER
 change the dataset and concurrent client count. Each client runs 10 rounds of code text, code regex,
 symbol, and path queries. The benchmark prints p50, p95, and max latency for each query type and
 total requests per second. The timings above are from the original single-request benchmark.
+
+
+### Verification benchmark (2026-12-03, owner's checklist)
+
+Laptop (Apple Silicon), PostgreSQL 17 in Docker (2.5 GB VM, disk-backed), release build, each revision in its own
+target dir, runs interleaved, PostgreSQL restarted before every run. Warm = 10 rounds per user; error rate 0 in every run.
+Noise on this machine is high (the same binary varied up to 2x between runs), so read differences < 2x with care.
+
+Warm latency p95 (ms) and throughput, before → after the snapshot cache (`6b75565`):
+
+| files / users | code text | regex | symbol | path | all | req/s |
+|---|---|---|---|---|---|---|
+| 10k / 5  | 127 → 16 | 118 → 13 | 141 → 9 | 92 → 10 | 184 → 18 | 50 → 571 |
+| 10k / 10 | 341 → 27 | 357 → 20 | 489 → 18 | 307 → 15 | 404 → 27 | 39 → 650 |
+| 50k / 5  | 1918 → 36 | 1078 → 32 | 1211 → 28 | 717 → 41 | 1935 → 61 | 6 → 226 |
+| 50k / 10 | 3673 → 30 | 3049 → 42 | 3205 → 42 | 2097 → 38 | 4663 → 54 | 4 → 418 |
+| own source tree (≈1 600 files) / 5 | 124 → 74 | 55 → 64 | 30 → 46 | 27 → 23 | 87 → 111 | 133 → 152 |
+
+Cold (first request on a fresh commit), 50k files: before 186–628 ms, after 153–232 ms.
+Mixed load (10 searching users + 20 pushes × 200 files + background indexer), 50k files: search p95 2.9–4.9 s → 1.3–1.6 s,
+push p50 5.4 s → 2.9 s, index drained 1.3–2.1 s after the last push. Search process RSS peak 261 → 173 MiB;
+PostgreSQL temp spill 1.8 GB → 0; pool peak 8 connections.
+
+Disk footprint (search tables + all trigram indexes):
+
+| data | raw text | index total | ratio | biggest part |
+|---|---|---|---|---|
+| own source tree | 3.5 MB | 10.2 MB | 2.95x | content trigram GIN 5.8 MB |
+| 10k synthetic files | 5.9 MB | 28.1 MB | 4.73x | content trigram GIN 9.9 MB, symbol name GIN 5.6 MB |
+| 50k synthetic files | 29.9 MB | 94.3 MB | 3.16x | content trigram GIN 22.4 MB |
+
+Duplication: a branch with 1% changed files adds only those blobs (500 rows, 0.5 MB at 50k); a second repository with
+the same files duplicates the index (50k rows, 61.7 MB), like the per-repository blob storage itself. Kept as is.
+
+Footprint reduction attempt (`1a11678`, migration 0013: lz4 + `toast_tuple_target`, per-language symbol extraction):
+own source tree 10.2 → 9.7 MB (−5%, all from fewer symbol rows); synthetic unchanged; the lz4/inline setting made the
+content table larger (1.5 → 1.8 MB). Not merged: the gain does not justify a new push-path dependency (owner's rule:
+no complexity without measured need). Migration number 0013 stays unused.
