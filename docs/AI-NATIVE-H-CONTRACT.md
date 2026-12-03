@@ -189,8 +189,8 @@ Source: owner's technical task "Phase H — Smart Search". Semantic search is **
 as the AI-driven approach, no model). No extra services (no Elasticsearch, Redis, AI model).
 
 1. **More resource types:** `type` also accepts `pulls`, `tasks`, `releases`; `all` returns all nine.
-   - `pulls`: title/description ILIKE, or `#N`/`N` matches the PR number. Items
-     `{"number","title","status","sourceBranch","targetBranch","createdAt"}`, newest first.
+   - `pulls`: title/description ILIKE, or `#N`/`N` matches the PR `id` (PRs have no separate number). Items
+     `{"id","title","status","sourceBranch","targetBranch","createdAt"}`, newest first.
    - `tasks`: distinct `task_ref` of task tokens in this repo ILIKE (same data and permission as `GET /tasks`).
      Items `{"taskRef","branch","tokens","finished": bool,"finishStatus","lastActivityAt"}`.
      Task report pages are found by `docs` (section `reports`); docs items include `section`.
