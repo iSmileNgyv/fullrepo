@@ -835,6 +835,32 @@ export interface DocPageSummary {
 export interface DocPage extends DocPageSummary {
   content: string
   paths: string[]
+  stats: Stats | null
+}
+
+export interface Stats {
+  period: { from: string; to: string }
+  generatedAt: string
+  commits: { total: number; human: number; ai: number; branches: { branch: string; commits: number }[] }
+  pulls: { opened: number; merged: number; closed: number; openNow: number }
+  findings: {
+    new: number
+    bySeverity: Record<string, number>
+    byCategory: Record<string, number>
+    closed: { fixed: number; dismissed: number; false_positive: number }
+    openNow: number
+    blockingNow: number
+  }
+  docs: { updated: number; flaggedOutdated: number; outdatedNow: number }
+  tasks: { started: number; finished: { done: number; failed: number; cancelled: number } }
+  blocked: { total: number; byReason: { reason: string; count: number }[] }
+}
+
+export interface ReportCreate {
+  from: string
+  to: string
+  title?: string
+  commentary: string
 }
 
 export interface DocVersionInfo {
@@ -924,6 +950,10 @@ export const api = {
   blame: (key: string, path: string, ref: string) =>
     json<Blame>(`${repoBase(key)}/blame/${encodePath(path)}${qs({ ref })}`),
   branches: (key: string) => json<BranchList>(`${repoBase(key)}/branches`),
+  deleteBranch: (key: string, branch: string) => del(`${repoBase(key)}/branches/${encodePath(branch)}`),
+  getStats: (key: string, from?: string, to?: string) =>
+    json<Stats>(`${repoBase(key)}/stats${qs({ from, to })}`),
+  writeReport: (key: string, body: ReportCreate) => post<DocPage>(`${repoBase(key)}/reports`, body),
   releases: (key: string) => json<Release[]>(`${repoBase(key)}/releases`),
 
   pulls: (key: string, status?: PullStatus) =>

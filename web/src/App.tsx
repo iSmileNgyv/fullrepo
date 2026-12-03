@@ -33,6 +33,7 @@ import DocsHome from './pages/docs/DocsHome'
 import DocView from './pages/docs/DocView'
 import ContextPage from './pages/docs/ContextPage'
 import { EditDoc, NewDoc } from './pages/docs/DocEditor'
+import NewReport from './pages/docs/NewReport'
 import { BranchesPage, TagsPage } from './pages/RefLists'
 import { ThemeProvider } from './lib/theme'
 import { ApiError } from './lib/api'
@@ -80,6 +81,7 @@ export default function App() {
                   <Route index element={<DocsHome />} />
                   <Route path="context" element={<ContextPage />} />
                   <Route path="new" element={<NewDoc />} />
+                  <Route path="reports/new" element={<NewReport />} />
                   <Route path=":id" element={<DocView />} />
                   <Route path=":id/edit" element={<EditDoc />} />
                 </Route>

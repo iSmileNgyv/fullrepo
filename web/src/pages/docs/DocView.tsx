@@ -9,6 +9,7 @@ import type { DocEvent, DocPage } from '../../lib/api'
 import { fullDate, timeAgo } from '../../lib/format'
 import { docsUrl } from '../../lib/refs'
 import { actorLabel } from './docParts'
+import { StatsCard } from './StatsCard'
 
 const Markdown = lazy(() => import('../../components/Markdown'))
 
@@ -243,6 +244,7 @@ export default function DocView() {
         </div>
       )}
       {page.outdated && !old && !page.archived && <OutdatedBanner repo={repo} page={page} canPush={canPush} />}
+      {page.stats && <StatsCard stats={page.stats} />}
       <Box>
         <div className="overflow-x-auto p-3">
           {page.content.trim() ? (

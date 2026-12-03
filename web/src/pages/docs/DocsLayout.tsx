@@ -99,18 +99,25 @@ export default function DocsLayout() {
                     </ul>
                   )}
               </div>
-              {reports.length > 0 && (
-                <div>
-                  <div className="flex items-center gap-2 px-2 pb-1 text-xs font-semibold uppercase text-muted">
-                    Reports <Badge>{reports.length}</Badge>
-                  </div>
+              <div>
+                <div className="flex items-center gap-2 px-2 pb-1 text-xs font-semibold uppercase text-muted">
+                  Reports <Badge>{reports.length}</Badge>
+                </div>
+                {canPush && (
+                  <Link to={`${docsUrl(repo)}/reports/new`} className={`${btn} mx-2 mb-1 hover:no-underline`}>
+                    <FilePlus className="h-4 w-4" aria-hidden />New report
+                  </Link>
+                )}
+                {reports.length === 0 ? (
+                  <p className="px-2 text-sm text-muted">No reports yet.</p>
+                ) : (
                   <ul>
                     {reports.map((page) => (
                       <TreeNode key={page.id} repo={repo} page={page} children={children} current={current} depth={0} />
                     ))}
                   </ul>
-                </div>
-              )}
+                )}
+              </div>
             </nav>
           )}
         </div>
