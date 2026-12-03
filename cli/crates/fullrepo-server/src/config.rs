@@ -54,6 +54,7 @@ pub struct Fullrepo {
     pub gc: Gc,
     pub automations: Automations,
     pub search: Search,
+    pub graph: Graph,
     pub web: Web,
     pub webhooks: Webhooks,
 }
@@ -273,6 +274,47 @@ impl Default for SnapshotCache {
     }
 }
 
+/// Repository map and code dependency graph.
+#[derive(Clone, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Graph {
+    pub enabled: bool,
+    pub interval_ms: u64,
+    pub max_stored_per_repo: usize,
+    pub request_build_timeout_ms: u64,
+    pub max_impact_depth: i64,
+    pub cache: GraphCache,
+}
+
+impl Default for Graph {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval_ms: 2000,
+            max_stored_per_repo: 8,
+            request_build_timeout_ms: 3000,
+            max_impact_depth: 5,
+            cache: GraphCache::default(),
+        }
+    }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct GraphCache {
+    pub max_entries: usize,
+    pub max_bytes: usize,
+}
+
+impl Default for GraphCache {
+    fn default() -> Self {
+        Self {
+            max_entries: 8,
+            max_bytes: 64 * 1024 * 1024,
+        }
+    }
+}
+
 /// Outgoing webhooks. Private, loopback and link-local targets are refused (SSRF) unless
 /// `allow-private` is set, e.g. for services inside your own network.
 #[derive(Clone, Deserialize)]
@@ -403,6 +445,13 @@ impl Config {
             "FULLREPO_SEARCH_SNAPSHOT_CACHE_MAX_ENTRIES" => config.fullrepo.search.snapshot_cache.max_entries,
             "FULLREPO_SEARCH_SNAPSHOT_CACHE_MAX_BYTES" => config.fullrepo.search.snapshot_cache.max_bytes,
             "FULLREPO_SEARCH_SNAPSHOT_CACHE_MAX_CONCURRENT_BUILDS" => config.fullrepo.search.snapshot_cache.max_concurrent_builds,
+            "FULLREPO_GRAPH_ENABLED" => config.fullrepo.graph.enabled,
+            "FULLREPO_GRAPH_INTERVAL_MS" => config.fullrepo.graph.interval_ms,
+            "FULLREPO_GRAPH_MAX_STORED_PER_REPO" => config.fullrepo.graph.max_stored_per_repo,
+            "FULLREPO_GRAPH_REQUEST_BUILD_TIMEOUT_MS" => config.fullrepo.graph.request_build_timeout_ms,
+            "FULLREPO_GRAPH_MAX_IMPACT_DEPTH" => config.fullrepo.graph.max_impact_depth,
+            "FULLREPO_GRAPH_CACHE_MAX_ENTRIES" => config.fullrepo.graph.cache.max_entries,
+            "FULLREPO_GRAPH_CACHE_MAX_BYTES" => config.fullrepo.graph.cache.max_bytes,
             "FULLREPO_WEBHOOKS_ENABLED" => config.fullrepo.webhooks.enabled,
             "FULLREPO_WEBHOOKS_ALLOW_PRIVATE" => config.fullrepo.webhooks.allow_private,
             "FULLREPO_WEBHOOKS_POLL_INTERVAL" => config.fullrepo.webhooks.poll_interval,

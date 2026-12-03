@@ -54,6 +54,7 @@ pub struct AppState {
     security: Arc<security::Security>,
     uploads: Arc<storage::Uploads>,
     search_cache: Arc<search::SnapshotCache>,
+    graph: Arc<graph::Runtime>,
     mcp_timeout: Duration,
     automation_event_slots: Arc<tokio::sync::Semaphore>,
 }
@@ -128,6 +129,15 @@ impl AppState {
             "fullrepo.search.snapshot-cache.max-concurrent-builds is outside the supported range"
         );
         let search_cache = Arc::new(search::SnapshotCache::new(search));
+        let graph_config = &config.fullrepo.graph;
+        ensure!(
+            graph_config.interval_ms > 0
+                && graph_config.request_build_timeout_ms > 0
+                && graph_config.max_stored_per_repo > 0
+                && graph_config.max_impact_depth > 0,
+            "Graph limits must be positive"
+        );
+        let graph = Arc::new(graph::Runtime::new(graph_config));
         let master_key = Arc::new(integrations::MasterKey::new(
             &config.fullrepo.security.master_key,
         )?);
@@ -144,6 +154,7 @@ impl AppState {
             security: Arc::default(),
             uploads: Arc::default(),
             search_cache,
+            graph,
             mcp_timeout,
             automation_event_slots: Arc::new(tokio::sync::Semaphore::new(2)),
         })
@@ -176,6 +187,7 @@ impl AppState {
             .merge(docs::routes())
             .merge(stats::routes())
             .merge(search::routes())
+            .merge(graph::routes())
             .merge(diff::routes())
             .merge(integrations::routes())
             .merge(mcp::routes(&self.config.fullrepo.mcp))
