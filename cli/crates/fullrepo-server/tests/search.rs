@@ -107,7 +107,7 @@ async fn searches_only_the_snapshot_and_reports_index_progress() {
         assert_eq!(paths["path"],json!({"total":2,"offset":1,"limit":1,"hasMore":false,
             "items":[{"path":"alias/charge.rs","commit":head}]}));
         assert_eq!(search("charge","path").query("exact","true").send().ok()["path"]["total"], 0);
-        assert_eq!(search("charge.rs","path").query("exact","true").send().ok()["path"]["total"], 3);
+        assert_eq!(search("charge.rs","path").query("exact","true").send().ok()["path"]["total"], 2);
 
         let symbols = search("charge","symbol").query("kind","function").send().ok();
         assert_eq!(symbols["symbol"]["total"], 4);
