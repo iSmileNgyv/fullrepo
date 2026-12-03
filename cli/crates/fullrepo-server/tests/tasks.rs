@@ -641,7 +641,7 @@ async fn mcp_task_tools_use_the_calling_token() {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(names.len(), 35);
+        assert_eq!(names.len(), 38);
         for name in ["get_task_scope", "finish_task", "get_task"] {
             assert!(names.iter().any(|candidate| candidate == name));
         }

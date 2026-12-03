@@ -17,7 +17,7 @@ async fn settle(state: &AppState) {
 }
 
 const UTIL_V1: &[u8] = b"export function greet(name: string) {\n  return \"hi \" + name;\n}\n\nexport function bye() {\n  return \"bye\";\n}\n";
-const UTIL_V2: &[u8] = b"// greeting helpers\n\nexport function greet(name: string) {\n  return \"hello \" + name;\n}\n\nexport function bye() {\n    return \"bye\";\n}\n\nexport function wave() {\n  return 1;\n}\n";
+const UTIL_V2: &[u8] = b"// greeting helpers\n\nexport function greet(name: string) {\n  return \"hello \" + name;\n}\n\nexport function bye() {\n  return \"bye\";\n}\n\nexport function wave() {\n  return 1;\n}\n";
 
 fn v1() -> Vec<(&'static str, &'static [u8])> {
     vec![
@@ -218,9 +218,15 @@ async fn changes_since_lists_files_symbols_renames_findings_and_docs() {
         let util = find(files, "src/util.ts");
         assert_eq!(util["previousHash"], json!(sha256_hex(UTIL_V1)));
         assert_eq!(util["hash"], json!(sha256_hex(UTIL_V2)));
-        // Only greet's body changed; bye was reindented (same hash), wave is new.
+        // Only greet's body changed; bye only moved (same hash), wave is new.
         assert_eq!(names(&util["symbols"]["changed"]), ["greet"]);
         assert_eq!(names(&util["symbols"]["added"]), ["wave"]);
+        // The new header comment is outside every symbol: reported so the client can read the diff.
+        assert_eq!(
+            util["outsideSymbols"][0],
+            json!({"line":1,"endLine":2}),
+            "{util}"
+        );
         assert_eq!(util["symbols"]["removed"], json!([]));
         assert!(util["linesAdded"].as_u64().unwrap() > 0);
         let greet = &util["symbols"]["changed"][0];
@@ -333,7 +339,7 @@ async fn freshness_tells_which_known_files_and_symbols_still_hold() {
         assert_eq!(status("files", 3), "deleted");
         assert_eq!(status("symbols", 0), "changed");
         assert_eq!(after["symbols"][0]["line"], 3);
-        // bye only moved and was reindented: still fresh, at its new lines.
+        // bye only moved: still fresh, at its new lines.
         assert_eq!(status("symbols", 1), "fresh");
         assert_eq!(
             (

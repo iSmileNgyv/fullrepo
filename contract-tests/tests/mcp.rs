@@ -214,7 +214,8 @@ fn tools_read_a_repository_and_audit_each_call() {
         file["structuredContent"],
         json!({
             "path":path, "ref":"feature/mcp", "commit":head.id, "size":22, "truncated":false,
-            "binary":false, "content":"private MCP file body\n"
+            "binary":false, "content":"private MCP file body\n",
+            "hash":sha256_hex(b"private MCP file body\n")
         })
     );
 
@@ -336,7 +337,8 @@ fn file_size_binary_detection_and_patch_cap() {
         json!({
             "path":"large.txt", "ref":"main", "commit":head.id, "size":large.len(), "truncated":true,
             "binary":false, "content":&large[..limit - 1], "partial":&large[..limit - 1],
-            "message":format!("Result exceeded {limit} bytes; narrow the request (e.g. path, limit, patch=false)")
+            "message":format!("Result exceeded {limit} bytes; narrow the request (e.g. path, limit, patch=false)"),
+            "hash":sha256_hex(large.as_bytes())
         })
     );
     for (path, size) in [("null.bin", 11), ("invalid.bin", 1)] {

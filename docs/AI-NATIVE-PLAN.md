@@ -338,11 +338,14 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
 - 2026-12-03: **M4 + M5 + J1 bitdi** (`main`, deploy olunmayıb). Yekun: `benchmarks/graph/results/2026-12-03/FINAL.md`.
   `resolved` precision 100% (6 layihə), recall 4–54%; incremental == full (real replay); agent: graph 5/5 vs search 4/5, xərc eyni.
   Testlər: workspace 508/508, contract 233/233. Backlog: "M backlog", J3.
-- 2026-12-03: **N bitdi** (branch `feat/n-context`, deploy olunmayıb). Müqavilə: `docs/AI-NATIVE-N-CONTRACT.md`. Migrasiya yoxdur.
+- 2026-12-03: **N bitdi və qəbul edildi** (`main`-də, deploy olunmayıb). Müqavilə: `docs/AI-NATIVE-N-CONTRACT.md`. Migrasiya yoxdur.
   `src/context.rs`: `GET /context/files` (budget paketi, `taskRef`), `GET /context/changes` (delta + symbol delta + impact),
   `POST /context/freshness`; `/content` `knownHash`/`If-None-Match` → 304 + `ETag`. MCP: `get_code_context`, `get_changes_since`,
   `check_freshness`, `read_file.knownHash` (38 alət). Agent yaddaşı/checkpoint FullRepo-da yoxdur (qərar 7).
   Ölçmə: `benchmarks/context/results/2026-12-03/RESULTS.md`.
+- 2026-12-03: N qəbulundan sonra: symbol hash-i daxili girintini saxlayır (Python blok dəyişiklikləri hash-i dəyişir, testlə
+  yoxlanıb); `get_changes_since` simvola düşməyən dəyişiklikləri `outsideSymbols` aralıqları ilə qaytarır. Testlər: server 337/337,
+  contract 234/234, clippy təmiz. Ölçmə təkrarlanmadı.
 - Növbəti addım: sahib M + N deploy-unu təsdiqləyir.
 
 ## 9. İş qaydası
