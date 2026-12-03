@@ -100,8 +100,16 @@ impl Request {
         Json(body)
     }
 
-    fn building(&self) -> Json<Value> {
-        Json(json!({"status":"building","commit":self.commit,"ref":self.reference}))
+    /// The graph is not available: building, or its build was aborted and is not retried yet.
+    fn unavailable(&self, state: &AppState) -> Json<Value> {
+        match state.graph.failure(self.repo.id, &self.commit) {
+            Some(reason) => self.failed(reason),
+            None => Json(json!({"status":"building","commit":self.commit,"ref":self.reference})),
+        }
+    }
+
+    fn failed(&self, reason: &str) -> Json<Value> {
+        Json(json!({"status":"failed","reason":reason,"commit":self.commit,"ref":self.reference}))
     }
 }
 
@@ -160,7 +168,7 @@ async fn graph_of(state: &AppState, repo: &Repository, commit: &str) -> Result<O
     let wait = Duration::from_millis(state.config.fullrepo.graph.request_build_timeout_ms);
     match ensure(state, repo.id, commit, Some(wait)).await? {
         Ensured::Ready(graph) => Ok(Some(graph)),
-        Ensured::Building => Ok(None),
+        Ensured::Building | Ensured::Failed(_) => Ok(None),
     }
 }
 
@@ -203,11 +211,20 @@ async fn status(
     let status = if building || index_complete(&state, &request).await? {
         // Starts the build when nobody has; a fast one is visible on the next call.
         let wait = Some(Duration::ZERO);
-        if let Ensured::Ready(graph) = ensure(&state, request.repo.id, commit, wait).await? {
-            return Ok(request.envelope(
-                &graph,
-                json!({"builtFrom":graph.built_from,"stats":graph.stats}),
-            ));
+        match ensure(&state, request.repo.id, commit, wait).await? {
+            Ensured::Ready(graph) => {
+                return Ok(request.envelope(
+                    &graph,
+                    json!({"builtFrom":graph.built_from,"stats":graph.stats}),
+                ));
+            }
+            Ensured::Failed(reason) => {
+                return Ok(Json(
+                    json!({"commit":commit,"ref":request.reference,"status":"failed","reason":reason,
+                    "coverage":Value::Null,"builtFrom":Value::Null,"stats":Value::Null}),
+                ));
+            }
+            Ensured::Building => {}
         }
         "building"
     } else {
@@ -262,7 +279,7 @@ async fn map(
         }
     }
     let Some(graph) = graph_of(&state, &request.repo, &request.commit).await? else {
-        return Ok(request.building());
+        return Ok(request.unavailable(&state));
     };
     let visible = |path: &str| visible(&request.repo, path);
     let body = query::map(&graph, base, depth, limit, &visible);
@@ -286,7 +303,7 @@ async fn file(
         return Err(missing_file(path, &request.reference));
     }
     let Some(graph) = graph_of(&state, &request.repo, &request.commit).await? else {
-        return Ok(request.building());
+        return Ok(request.unavailable(&state));
     };
     let visible = |path: &str| visible(&request.repo, path);
     let body = query::file(&graph, path, candidates, limit, &visible);
@@ -332,7 +349,7 @@ async fn symbol(
         return Err(missing_file(path, &request.reference));
     }
     let Some(graph) = graph_of(&state, &request.repo, &request.commit).await? else {
-        return Ok(request.building());
+        return Ok(request.unavailable(&state));
     };
     let entry = graph
         .entry(path)
@@ -487,12 +504,12 @@ async fn impact(
         None
     };
     let Some(graph) = graph_of(&state, &request.repo, &request.commit).await? else {
-        return Ok(request.building());
+        return Ok(request.unavailable(&state));
     };
     let base_graph = match &base_commit {
         Some(commit) => match graph_of(&state, &request.repo, commit).await? {
             Some(base) => Some(base),
-            None => return Ok(request.building()),
+            None => return Ok(request.unavailable(&state)),
         },
         None => None,
     };

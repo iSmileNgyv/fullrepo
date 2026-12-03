@@ -1,7 +1,7 @@
 //! Per-blob facts store (`fullrepo_graph_facts`) and the database-backed builder source.
 
 use super::{
-    build::{FactState, Source},
+    build::{Control, FactState, Source},
     model::{BlobFacts, Lang, EXTRACTOR_VERSION},
 };
 use crate::{auth::now, AppState};
@@ -17,6 +17,7 @@ const HASH_BATCH: usize = 1000;
 pub(crate) struct DbSource<'a> {
     pub state: &'a AppState,
     pub repo: i64,
+    pub control: &'a Control,
 }
 
 fn encode(facts: &BlobFacts) -> anyhow::Result<Vec<u8>> {
@@ -130,6 +131,7 @@ impl Source for DbSource<'_> {
             .map(|(key, _)| *key)
             .collect();
         for chunk in missing.chunks(EXTRACT_BATCH) {
+            self.control.check()?;
             let ids: Vec<i64> = chunk.iter().map(|(id, _)| *id).collect();
             let rows: Vec<(i64, Option<String>)> = sqlx::query_as(
                 "SELECT blob_id,content FROM fullrepo_search_blobs WHERE blob_id=ANY($1) AND status='text'",
@@ -142,6 +144,7 @@ impl Source for DbSource<'_> {
                 .filter_map(|(id, content)| Some((id, content?)))
                 .collect();
             for &(id, lang) in chunk {
+                self.control.check()?;
                 let keys = &text[&(id, lang)];
                 let Some(content) = contents.get(&id).cloned() else {
                     for key in keys {

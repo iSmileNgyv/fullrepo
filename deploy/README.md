@@ -63,9 +63,17 @@ can read the cache metrics at `GET /api/admin/search/snapshot-cache`.
 | `FULLREPO_GRAPH_INTERVAL_MS` | `2000`. Pause between worker passes. |
 | `FULLREPO_GRAPH_MAX_STORED_PER_REPO` | `8`. Stored graphs per repository: the default-branch tip plus the most recently used. |
 | `FULLREPO_GRAPH_REQUEST_BUILD_TIMEOUT_MS` | `3000`. How long a request waits for a build; then it answers `status: building` and the build continues. |
+| `FULLREPO_GRAPH_MAX_BUILD_MS` | `120000` (`fullrepo.graph.max-build-ms`). A build running longer is aborted, nothing is stored, one warning is logged, and that commit is not built again for 1 min, doubling up to 1 h (in memory). Meanwhile the API answers `status: failed`, `reason: timeout`. |
 | `FULLREPO_GRAPH_MAX_IMPACT_DEPTH` | `5`. Upper bound of the `depth` parameter of impact queries. |
 | `FULLREPO_GRAPH_CACHE_MAX_ENTRIES` | `8`. Loaded graphs kept in memory (LRU). `0` disables the cache. |
 | `FULLREPO_GRAPH_CACHE_MAX_BYTES` | `67108864` (64 MiB). Estimated bytes of cached and in-use graphs; larger graphs are served but not cached. |
+
+Background loops (graph worker, search indexer) back off after consecutive database errors: the pause doubles from
+their interval up to 60 s, with one warning per step, and resets after a success.
+
+| Variable | Default / meaning |
+|---|---|
+| `FULLREPO_SHUTDOWN_TIMEOUT_MS` | `10000` (`fullrepo.shutdown-timeout-ms`). On SIGTERM/SIGINT the server stops accepting requests and cancels graph builds and indexer batches; the process exits after this time even if a task does not stop. |
 
 Graphs and per-blob analysis facts are stored in PostgreSQL (`fullrepo_graph_snapshots`, `fullrepo_graph_facts`),
 per repository, compressed; facts are deleted with their blobs by GC. Platform admins can read the cache metrics at

@@ -194,11 +194,17 @@ changing its behavior; otherwise keep a separate small implementation.
 
 | Endpoint | Response |
 |---|---|
-| `GET /api/repositories/{key}/graph/status?ref` | `{commit, status: ready\|partial\|building\|pending_index, coverage, builtFrom, stats}` |
+| `GET /api/repositories/{key}/graph/status?ref` | `{commit, status: ready\|partial\|building\|pending_index\|failed, coverage, builtFrom, stats}` |
 | `GET …/graph/map?ref&path&depth` (depth 1–4, default 2) | `{commit, coverage, dirs:[{path, files, languages:{lang:n}, symbols, exported:[up to 10 names], entryPoints:[paths]}], dirDeps:[{from, to, edges}]}` — dirs under `path` to `depth`; `dirDeps` aggregated at that depth from exact+resolved edges only |
 | `GET …/graph/file?ref&path&include=candidates` | `{commit, coverage, path, lang, analyzed, symbols:[…], imports:[{spec, line, status, paths?, namespace?}], uses:[{path, symbol?, line, kind, confidence}], usedBy:[{path, symbol?, line, kind, confidence}], ambiguous:[{name, line, definitions}], dynamic:[{line, reason}]}` |
 | `GET …/graph/symbol?ref&path&name&include=candidates` | `{commit, coverage, definition:{…}, references:[{path, symbol?, line, kind, confidence}], ambiguous:{count}}` — `name` may be `Class.method` for methods; several matches in the file → 400 `ambiguous_symbol` listing them |
 | `GET …/graph/impact?ref&paths=a,b` / `&symbol=path#name` / `&base&head`, `&depth` (1–5, default 2) `&include=candidates` | `{commit, coverage, changed:[{path, symbols:[…], status: added\|modified\|deleted}], impacted:[{path, symbol?, distance, confidence, via:[path#symbol …]}], candidates:[…] (only with include), dynamic:[{path, line, reason}] (in impacted/changed files), notAnalyzed:[paths]}` |
+
+Build limits (J1): a build is aborted after `fullrepo.graph.max-build-ms` (default 120000) or at shutdown; nothing partial is
+stored. While it runs, requests that triggered it answer `status: "building"`. After a timeout every graph endpoint
+answers `{"status":"failed","reason":"timeout","commit","ref"}` (status adds `coverage/builtFrom/stats: null`) until a
+backoff has passed (1 min, doubling per repeated timeout, max 1 h, in memory); the next request or worker pass then
+builds again. MCP tools report it as a text result, not an error.
 
 Impact semantics: reverse BFS over edges; a hop's confidence = the weakest on the path; without `include=candidates`
 only exact/resolved paths are followed. Symbol start: references to that symbol; file start: every edge to the file
