@@ -668,6 +668,24 @@ details contain only `tool` and any applicable `ref`, `path`, or `id`. Internal 
 `repo.read` events.
 OAuth JWT calls to `/mcp` record `actorKind: ai` and `agent` from `azp` (trimmed to 100 characters, `oauth` if absent or unusable). REST JWT actions retain `actorKind: human` and `agent: null`.
 
+#### MCP compact answers (O, 2026-12-03)
+
+MCP answers drop repeated or derivable fields by default; the REST endpoints keep their shapes. No legacy mode: no client in
+this repository reads the dropped fields (web only builds connection config, VS Code and CLI use REST, benchmark scripts pass the
+text to the model).
+
+| Tool | Dropped | Source |
+|---|---|---|
+| `list_commits` | per commit `files` and null fields | `includeFiles: true`, `get_commit`, `get_tree` |
+| `get_tree` | `repoKey`, entry `url`, directory `blobHash: null` | `repo`; `/api/repositories/{repo}/blobs/{blobHash}` |
+| `search` | item `commit` | top-level `commit` |
+| graph and context tools | `path` inside symbol objects equal to the enclosing object's `path` | enclosing `path` |
+
+`read_files`: content is cut at whole lines when `maxBytes` (at most `max-response-bytes - 4096`) runs out; the cut item
+keeps `truncated` and its `endLine`, every later item is in `omitted` (request order); an item whose first line does not fit
+is omitted, not returned empty. Errors and `unchanged` items cost no content. `symbol` matches a plain name or `Class.method`
+(Rust methods also `Type.method`); several definitions -> `ambiguous_symbol` with `matches:[{name, line, endLine}]`.
+
 ### 4.11 Findings - `/api/repositories/{repoKey}/findings`
 
 Concrete issues reported by humans and AI agents. Findings are never deleted (`DELETE` on any findings path

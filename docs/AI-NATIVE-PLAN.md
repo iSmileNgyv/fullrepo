@@ -350,9 +350,12 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
 - 2026-12-03: N qəbulundan sonra: symbol hash-i daxili girintini saxlayır (Python blok dəyişiklikləri hash-i dəyişir, testlə
   yoxlanıb); `get_changes_since` simvola düşməyən dəyişiklikləri `outsideSymbols` aralıqları ilə qaytarır. Testlər: server 337/337,
   contract 234/234, clippy təmiz. Ölçmə təkrarlanmadı.
-- 2026-12-03: **O bitdi** (branch `feat/o-compact`, deploy olunmayıb). Müqavilə: `docs/AI-NATIVE-O-CONTRACT.md`. MCP 39 alət.
+- 2026-12-03: **O bitdi və qəbul edildi** (`main`-də, deploy olunmayıb). Müqavilə: `docs/AI-NATIVE-O-CONTRACT.md`. MCP 39 alət.
   Ölçmə: `benchmarks/mcp/results/2026-12-03/RESULTS.md` (`list_commits` −94%, `get_tree` −48%, `get_commit includeFiles:false` −93%).
-- Növbəti addım: sahib O-nu qəbul edir; M + N + O deploy-u sahibin təsdiqi ilə.
+- 2026-12-03: O qəbulundan sonra: client yoxlaması (çıxarılan sahələrdən asılı client yoxdur, legacy rejim yaradılmadı), MCP format
+  dəyişiklikləri sənədləşdirildi; `read_files` kəsmədən sonra sıranı qoruyur, ilk sətri sığmayan element `omitted`, `maxBytes` tavanı
+  başlıqlar üçün yer saxlayır, Rust `Type.method`. Ölçmə təkrarlanmadı.
+- Növbəti addım: M + N + O deploy-u sahibin təsdiqi ilə.
 
 ## 9. İş qaydası
 
