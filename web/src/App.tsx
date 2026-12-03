@@ -37,6 +37,7 @@ import DocView from './pages/docs/DocView'
 import ContextPage from './pages/docs/ContextPage'
 import { EditDoc, NewDoc } from './pages/docs/DocEditor'
 import NewReport from './pages/docs/NewReport'
+import MapPage from './pages/MapPage'
 import { BranchesPage, TagsPage } from './pages/RefLists'
 import { ThemeProvider } from './lib/theme'
 import { ApiError } from './lib/api'
@@ -79,6 +80,7 @@ export default function App() {
                 <Route path="findings" element={<FindingsPage />} />
                 <Route path="findings/:id" element={<FindingPage />} />
                 <Route path="search" element={<SearchPage />} />
+                <Route path="map" element={<MapPage />} />
                 <Route path="automations" element={<AutomationsPage />} />
                 <Route path="tasks" element={<TasksPage />} />
                 <Route path="tasks/:taskRef" element={<TaskPage />} />

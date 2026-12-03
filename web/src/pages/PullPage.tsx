@@ -10,6 +10,7 @@ import { useSelf } from '../lib/queries'
 import { commitUrl, compareUrl, findingsUrl, pullsUrl } from '../lib/refs'
 import { DiffView } from '../components/DiffView'
 import { FindingSeverityBadge, FindingStatusBadge } from '../components/findingParts'
+import { ImpactPanel } from '../components/graphParts'
 import { BranchFlow, PullStatusBadge } from '../components/pullParts'
 import { useRepoCtx } from '../components/RepoLayout'
 import { runName, RunOutputs } from '../components/automationRuns'
@@ -101,6 +102,19 @@ function Analysis({ repo, pr }: { repo: string; pr: PullRequest }) {
       )}
     </div>
   )
+}
+
+function PullImpact({ repo, pr }: { repo: string; pr: PullRequest }) {
+  // Compare against the merge base so changes that only landed on the target are not counted.
+  const a = useQuery({
+    queryKey: ['pull', repo, pr.id, 'analysis', pr.sourceHeadCommitId, pr.targetHeadCommitId],
+    queryFn: () => api.pullAnalysis(repo, pr.id),
+    retry: false,
+  })
+  if (a.isPending) return null
+  const head = pr.sourceHeadCommitId ?? pr.sourceBranch
+  const base = a.data?.mergeBase ?? pr.targetHeadCommitId ?? pr.targetBranch
+  return <ImpactPanel repo={repo} base={base} head={head} refName={head} />
 }
 
 function FindingsPanel({ repo, pr }: { repo: string; pr: PullRequest }) {
@@ -474,6 +488,7 @@ export default function PullPage() {
       {setStatus.isError && <ErrorBox error={setStatus.error} />}
 
       <ReviewRuns repo={key} pr={pr} />
+      <PullImpact repo={key} pr={pr} />
       <ReviewControls key={`${key}/${pr.id}`} repo={key} pr={pr} canPush={p?.canPush === true} canMerge={p?.canMerge === true} onDone={refresh} />
       {open && perms && !p?.canMerge && <p className="text-sm text-muted">You do not have permission to merge this pull request.</p>}
 
