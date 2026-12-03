@@ -732,12 +732,26 @@ struct Linker<'a> {
     view: &'a dyn View,
     paths: BTreeSet<String>,
     names: BTreeSet<String>,
+    scans: BTreeSet<String>,
 }
 
 impl<'a> Linker<'a> {
     fn exists(&mut self, path: &str) -> bool {
         self.paths.insert(path.into());
         self.view.exists(path)
+    }
+
+    /// Config files whose file name is one of `names`. The scan depends on which config files exist,
+    /// not only on their content, so the names are recorded in `deps_scans`.
+    fn config_files(&mut self, names: &[&str]) -> Vec<&'a str> {
+        self.scans
+            .extend(names.iter().map(|name| (*name).to_owned()));
+        let view = self.view;
+        view.config_paths()
+            .iter()
+            .map(String::as_str)
+            .filter(|path| names.contains(&path.rsplit('/').next().unwrap_or(path)))
+            .collect()
     }
 
     fn config(&mut self, path: &str) -> Option<&'a str> {
@@ -810,6 +824,7 @@ pub fn link(path: &str, lang: Lang, facts: &BlobFacts, view: &dyn View) -> FileL
         view,
         paths: BTreeSet::new(),
         names: BTreeSet::new(),
+        scans: BTreeSet::new(),
     };
     let mut result = FileLinks::default();
     // Individual targets matter for grouped imports resolving to more than one file.
@@ -847,6 +862,7 @@ pub fn link(path: &str, lang: Lang, facts: &BlobFacts, view: &dyn View) -> FileL
     result.edges.dedup();
     result.deps_paths = l.paths.into_iter().collect();
     result.deps_names = l.names.into_iter().collect();
+    result.deps_scans = l.scans.into_iter().collect();
     result
 }
 

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 /// Stored with every blob's facts; facts with another version are extracted again lazily.
 pub const EXTRACTOR_VERSION: i32 = 1;
 /// Stored with every commit graph; graphs with another version are rebuilt.
-pub const GRAPH_VERSION: i32 = 1;
+pub const GRAPH_VERSION: i32 = 2;
 
 pub const MAX_SYMBOLS: usize = 2000;
 pub const MAX_IMPORTS: usize = 500;
@@ -200,6 +200,10 @@ pub struct FileLinks {
     pub deps_paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deps_names: Vec<String>,
+    /// File names (`package.json`, `Cargo.toml`, ...) whose set of config paths was scanned through
+    /// `View::config_paths`: the file is linked again when a config file of that name is added or removed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deps_scans: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

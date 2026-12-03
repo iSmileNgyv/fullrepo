@@ -316,6 +316,9 @@
       ],
       "deps_names": [
         "duplicate"
+      ],
+      "deps_scans": [
+        "package.json"
       ]
     }
   },
