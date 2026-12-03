@@ -240,6 +240,7 @@ pub struct Search {
     pub max_file_bytes: usize,
     pub interval_ms: u64,
     pub timeout_ms: i32,
+    pub snapshot_cache: SnapshotCache,
 }
 
 impl Default for Search {
@@ -249,6 +250,25 @@ impl Default for Search {
             max_file_bytes: 1024 * 1024,
             interval_ms: 2000,
             timeout_ms: 3000,
+            snapshot_cache: SnapshotCache::default(),
+        }
+    }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct SnapshotCache {
+    pub max_entries: usize,
+    pub max_bytes: usize,
+    pub max_concurrent_builds: usize,
+}
+
+impl Default for SnapshotCache {
+    fn default() -> Self {
+        Self {
+            max_entries: 16,
+            max_bytes: 128 * 1024 * 1024,
+            max_concurrent_builds: 4,
         }
     }
 }
@@ -380,6 +400,9 @@ impl Config {
             "FULLREPO_SEARCH_MAX_FILE_BYTES" => config.fullrepo.search.max_file_bytes,
             "FULLREPO_SEARCH_INTERVAL_MS" => config.fullrepo.search.interval_ms,
             "FULLREPO_SEARCH_TIMEOUT_MS" => config.fullrepo.search.timeout_ms,
+            "FULLREPO_SEARCH_SNAPSHOT_CACHE_MAX_ENTRIES" => config.fullrepo.search.snapshot_cache.max_entries,
+            "FULLREPO_SEARCH_SNAPSHOT_CACHE_MAX_BYTES" => config.fullrepo.search.snapshot_cache.max_bytes,
+            "FULLREPO_SEARCH_SNAPSHOT_CACHE_MAX_CONCURRENT_BUILDS" => config.fullrepo.search.snapshot_cache.max_concurrent_builds,
             "FULLREPO_WEBHOOKS_ENABLED" => config.fullrepo.webhooks.enabled,
             "FULLREPO_WEBHOOKS_ALLOW_PRIVATE" => config.fullrepo.webhooks.allow_private,
             "FULLREPO_WEBHOOKS_POLL_INTERVAL" => config.fullrepo.webhooks.poll_interval,

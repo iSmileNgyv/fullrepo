@@ -16,6 +16,41 @@ use std::{
 };
 use tokio::sync::{watch, Notify};
 
+const SNAPSHOT_CACHE_ENDPOINT: &str = "/api/admin/search/snapshot-cache";
+
+#[tokio::test]
+async fn snapshot_cache_metrics_require_platform_admin() {
+    run(|http| {
+        let repo = http.new_repo();
+        http.req("GET", SNAPSHOT_CACHE_ENDPOINT)
+            .auth(&repo.owner.jwt())
+            .send()
+            .expect(403);
+        let admin = http.user_from(Spec::new("sub-cache-admin", "root@contract.test"));
+        let mut metrics = http
+            .req("GET", SNAPSHOT_CACHE_ENDPOINT)
+            .auth(&admin.jwt())
+            .send()
+            .ok();
+        // Other test servers in this process can hold live snapshots.
+        assert!(metrics
+            .as_object_mut()
+            .unwrap()
+            .remove("live_bytes")
+            .unwrap()
+            .is_u64());
+        assert_eq!(
+            metrics,
+            json!({
+                "hits": 0, "misses": 0, "evictions": 0, "oversize_rejections": 0,
+                "builds_waiting": 0, "entries": 0, "cached_bytes": 0,
+                "max_entries": 16, "max_bytes": 134217728, "max_concurrent_builds": 4,
+            })
+        );
+    })
+    .await;
+}
+
 fn coverage(pending: usize, binary: usize, too_large: usize, error: usize, paths: Value) -> Value {
     json!({"pending":pending,"skipped":{"binary":binary,"tooLarge":too_large,"error":error},
         "skippedPaths":paths,"maxFileBytes":512})
@@ -1920,6 +1955,7 @@ fn bench_print(report: &Value) {
             serde_json::to_string_pretty(plan).unwrap()
         );
     }
+    println!("\nSnapshot cache metrics {}", report["snapshot_cache"]);
     println!("=== End search benchmark ===");
     println!("BENCH_JSON {report}");
     println!(
@@ -2015,6 +2051,16 @@ async fn search_benchmark() {
     } else {
         Value::Null
     };
+    let http = Http::new(&server);
+    let snapshot_cache = tokio::task::spawn_blocking(move || {
+        let admin = http.user_from(Spec::new("sub-cache-admin", "root@contract.test"));
+        http.req("GET", SNAPSHOT_CACHE_ENDPOINT)
+            .auth(&admin.jwt())
+            .send()
+            .ok()
+    })
+    .await
+    .unwrap();
     server.close().await;
     bench_print(&json!({
         "settings": {
@@ -2032,5 +2078,6 @@ async fn search_benchmark() {
         "footprint": footprint,
         "duplication": duplication,
         "explain": explain,
+        "snapshot_cache": snapshot_cache,
     }));
 }

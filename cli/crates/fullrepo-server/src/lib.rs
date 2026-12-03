@@ -121,6 +121,12 @@ impl AppState {
                 && search.timeout_ms > 0,
             "Search limits must be positive and max-file-bytes must fit in an integer"
         );
+        ensure!(
+            (1..=tokio::sync::Semaphore::MAX_PERMITS)
+                .contains(&search.snapshot_cache.max_concurrent_builds),
+            "fullrepo.search.snapshot-cache.max-concurrent-builds is outside the supported range"
+        );
+        let search_cache = Arc::new(search::SnapshotCache::new(search));
         let master_key = Arc::new(integrations::MasterKey::new(
             &config.fullrepo.security.master_key,
         )?);
@@ -136,7 +142,7 @@ impl AppState {
             master_key,
             security: Arc::default(),
             uploads: Arc::default(),
-            search_cache: Arc::default(),
+            search_cache,
             mcp_timeout,
             automation_event_slots: Arc::new(tokio::sync::Semaphore::new(2)),
         })
