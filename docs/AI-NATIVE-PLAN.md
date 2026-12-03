@@ -170,6 +170,17 @@ auth.iso.com.az), security. Migrasiyalar: `0001_init` … `0004_task_tokens`.
 - [ ] I3. `fr task start <taskRef>` / `fr task finish` (xarici task üçün branch/token; FullRepo-da task yaratmır)
 - [ ] I4. `fr undo`: əvvəl əməliyyat jurnalı (reflog kimi) lazımdır, göründüyündən çətindir
 
+### K — Automation & Scheduled Workflows (müqavilə: `docs/AI-NATIVE-K-CONTRACT.md`)
+FullRepo AI işlətmir: automation təyini, cədvəl/hadisə trigger-i, run növbəsi, status, retry, audit FullRepo-dadır;
+işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pending → running → completed | failed | cancelled`.
+- [ ] K1. Sxem: automations + runs
+- [ ] K2. Scheduler (cron + timezone), event trigger-ləri (PR açıldı/yeniləndi, push), lease/timeout/retry
+- [ ] K3. Növ üzrə server konteksti + default təlimat şablonları
+- [ ] K4. REST API (admin idarə edir, AI token automation yarada bilməz), claim/heartbeat/complete, nəticələrin Findings/Reports/Docs-a bağlanması
+- [ ] K5. MCP: `list_automation_runs`, `claim_automation_run`, `complete_automation_run`
+- [ ] K6. Web UI: Automations (yarat, redaktə, aktiv/deaktiv, manual run) + Run history
+- [ ] K7. `docs/AUTOMATION.md` (icraçı qoşmaq)
+
 ### Sonra / bəlkə heç vaxt
 - [ ] Full Project Snapshots (DB schema, seed, storage, env)
 
