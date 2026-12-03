@@ -117,10 +117,10 @@ Dəyişməyən kodu yenidən oxumamaq üçün. FullRepo yalnız commit, blob və
 | Alət | Arqumentlər | Nə edir |
 |---|---|---|
 | `get_code_context` | `repo`, `ref?`, `paths?` (≤50), `taskRef?`, `budget?` (simvol, default 20000) | Verilən fayllar (və ya task branch-ının dəyişdirdiyi fayllar) üçün server faktları: fayl hash-i, sətir sayı, simvollar aralıq və hash ilə, `imports`/`usedBy` (exact/resolved), açıq findings, bağlı docs, aktiv qayda növləri, project context başlıqları, bir addım qonşuların hash-ləri. `budget` aşılanda əvvəl simvol siyahısı, sonra fayl atılır (`omitted`). |
-| `get_changes_since` | `repo`, `since`, `ref?`, `paths?`, `limit?` | `since` commit-indən bəri: dəyişən fayllar (status, hash, sətir sayı, rename), dəyişən/əlavə/silinən simvollar, təsirlənə bilən fayllar (1 addım), həmin fayllardakı findings və docs, dəyişən qaydalar. `asOf` növbəti `since`-dir. Patch qaytarmır. |
+| `get_changes_since` | `repo`, `since`, `ref?`, `paths?`, `limit?` | `since` commit-indən bəri: dəyişən fayllar (status, hash, sətir sayı, rename), dəyişən/əlavə/silinən simvollar, `outsideSymbols` (heç bir simvola düşməyən dəyişən sətir aralıqları: import-lar, top-level kod — lazım olsa `read_file` `startLine`/`endLine` və ya `compare` ilə oxuyun), təsirlənə bilən fayllar (1 addım), həmin fayllardakı findings və docs, dəyişən qaydalar. `asOf` növbəti `since`-dir. Patch qaytarmır. |
 | `check_freshness` | `repo`, `ref?`, `files?` (`[{path, hash}]`), `symbols?` (`[{path, name, hash}]`) | Bildiyiniz hələ doğrudurmu: hər element `fresh`, `changed` (yeni hash və simvolun indiki sətirləri), `deleted`, `moved` (eyni məzmun başqa path-da), `missing`, `not_analyzed`. |
 
-Symbol hash-i simvolun sətirlərindən hesablanır (hər sətir kənar boşluqsuz, boş sətirlər atılır): simvol yerini dəyişəndə və ya girintisi dəyişəndə hash eyni qalır, eyni fayldakı başqa funksiya dəyişəndə də. `read_file`-ın `knownHash` arqumenti eyni prinsiplə işləyir.
+Symbol hash-i simvolun sətirlərindən hesablanır (sətir sonu boşluqları və boş sətirlər atılır, ortaq girinti çıxılır): simvol yerini dəyişəndə, bütövlükdə sürüşəndə və eyni fayldakı başqa funksiya dəyişəndə hash eyni qalır; simvolun daxilində girinti dəyişəndə (məs. Python blokları) hash dəyişir. `read_file`-ın `knownHash` arqumenti eyni prinsiplə işləyir.
 
 ## AI necə axtarmalıdır
 

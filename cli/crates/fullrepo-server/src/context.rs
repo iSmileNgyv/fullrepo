@@ -75,18 +75,25 @@ impl Symbol {
     }
 }
 
-/// Hash of a symbol's lines that ignores indentation, trailing spaces and blank lines: moving or
-/// reindenting a symbol keeps it, any other edit of its lines changes it.
+/// Hash of a symbol's lines without their common indentation, trailing spaces and blank lines:
+/// moving the symbol or shifting it as a whole keeps the hash; any other edit, including a change of
+/// indentation inside it (a block in Python), changes it.
 fn range_hash(lines: &[&str], start: u32, end: u32) -> String {
     let mut hasher = Sha256::new();
     let from = (start as usize).saturating_sub(1);
     let to = (end.max(start) as usize).min(lines.len());
-    for line in lines.get(from..to).unwrap_or_default() {
-        let line = line.trim();
-        if !line.is_empty() {
-            hasher.update(line.as_bytes());
-            hasher.update(b"\n");
-        }
+    let lines: Vec<&str> = lines
+        .get(from..to)
+        .unwrap_or_default()
+        .iter()
+        .map(|line| line.trim_end())
+        .filter(|line| !line.is_empty())
+        .collect();
+    let indent = |line: &str| line.len() - line.trim_start_matches([' ', '\t']).len();
+    let common = lines.iter().map(|line| indent(line)).min().unwrap_or(0);
+    for line in lines {
+        hasher.update(&line.as_bytes()[common..]);
+        hasher.update(b"\n");
     }
     hasher.finalize()[..8]
         .iter()
@@ -478,16 +485,49 @@ fn symbol_delta(old: &[Symbol], new: &[Symbol]) -> Value {
     json!({"changed":changed,"added":added,"removed":removed})
 }
 
-fn line_counts(old: &str, new: &str) -> (usize, usize) {
+/// Added and removed line counts and the lines of the new text that changed; a deletion marks the
+/// line that follows it (the last line for a deletion at the end).
+fn line_delta(old: &str, new: &str) -> (usize, usize, BTreeSet<u32>) {
     let old: Vec<&str> = old.lines().collect();
     let new: Vec<&str> = new.lines().collect();
-    line_changes(&old, &new)
+    let last = new.len().max(1) as u32;
+    let (mut added, mut removed, mut line, mut lines) = (0, 0, 1u32, BTreeSet::new());
+    for change in line_changes(&old, &new) {
+        match change {
+            LineChange::Equal => line += 1,
+            LineChange::Insert => {
+                added += 1;
+                lines.insert(line);
+                line += 1;
+            }
+            LineChange::Delete => {
+                removed += 1;
+                lines.insert(line.min(last));
+            }
+        }
+    }
+    (added, removed, lines)
+}
+
+/// Changed lines that no symbol contains (imports, top-level code), as ranges of the new text.
+fn outside_symbols(lines: &BTreeSet<u32>, symbols: &[Symbol]) -> Vec<Value> {
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    for &line in lines {
+        if symbols
+            .iter()
+            .any(|symbol| symbol.line <= line && line <= symbol.end_line)
+        {
+            continue;
+        }
+        match ranges.last_mut() {
+            Some((_, end)) if *end + 1 == line => *end = line,
+            _ => ranges.push((line, line)),
+        }
+    }
+    ranges
         .into_iter()
-        .fold((0, 0), |(added, removed), change| match change {
-            LineChange::Insert => (added + 1, removed),
-            LineChange::Delete => (added, removed + 1),
-            LineChange::Equal => (added, removed),
-        })
+        .map(|(line, end)| json!({"line":line,"endLine":end}))
+        .collect()
 }
 
 async fn changes(
@@ -572,13 +612,18 @@ async fn changes(
             let key = |hash: &String| (path.to_owned(), hash.clone());
             if let (Some(before), Some(after)) = (analyzed.get(&key(old)), analyzed.get(&key(new)))
             {
+                let mut changed = None;
                 if let (Some(old_text), Some(new_text)) = (&before.text, &after.text) {
-                    let (added, removed) = line_counts(old_text, new_text);
+                    let (added, removed, lines) = line_delta(old_text, new_text);
                     item["linesAdded"] = json!(added);
                     item["linesRemoved"] = json!(removed);
+                    changed = Some(lines);
                 }
                 if let (Some(old), Some(new)) = (&before.symbols, &after.symbols) {
                     item["symbols"] = symbol_delta(old, new);
+                    if let Some(lines) = &changed {
+                        item["outsideSymbols"] = json!(outside_symbols(lines, new));
+                    }
                 }
             }
         }
@@ -850,7 +895,8 @@ mod tests {
             "a.ts",
             "export function a() {\n  return 1;\n}\n\nexport function b() {\n  return 2;\n}\n",
         );
-        let moved = symbols("a.ts", "// header\n\nexport function b() {\n      return 2;\n}\nexport function a() {\n  return 1;\n}\n");
+        // b shifted as a whole (all lines), a moved down.
+        let moved = symbols("a.ts", "// header\n\n    export function b() {\n      return 2;\n    }\nexport function a() {\n  return 1;\n}\n");
         let edited = symbols(
             "a.ts",
             "export function a() {\n  return 3;\n}\nexport function b() {\n  return 2;\n}\n",
@@ -863,6 +909,45 @@ mod tests {
         assert_ne!(hash(&first, "a"), hash(&edited, "a"));
         assert_eq!(hash(&first, "b"), hash(&edited, "b"));
         assert_eq!(hash(&first, "a").len(), 16);
+    }
+
+    #[test]
+    fn range_hash_sees_python_indentation_changes_inside_a_symbol() {
+        let hash = |text: &str, name: &str| {
+            symbols("a.py", text)
+                .into_iter()
+                .find(|s| s.name == name)
+                .unwrap()
+                .hash
+        };
+        let base = "def f(x):\n    if x:\n        a()\n        b()\n    return x\n";
+        // b() leaves the if block: same tokens, different meaning.
+        let dedented = "def f(x):\n    if x:\n        a()\n    b()\n    return x\n";
+        // return moves into the if block.
+        let nested = "def f(x):\n    if x:\n        a()\n        b()\n        return x\n";
+        assert_ne!(hash(base, "f"), hash(dedented, "f"));
+        assert_ne!(hash(base, "f"), hash(nested, "f"));
+        // The same function moved into a class body as a method, and blank lines added: unchanged.
+        let method = "class C:\n    def f(x):\n        if x:\n\n            a()\n            b()\n        return x\n";
+        assert_eq!(hash(base, "f"), hash(method, "C.f"));
+        // Tabs count as indentation too.
+        assert_ne!(
+            hash("def g():\n\tif y:\n\t\tc()\n\td()\n", "g"),
+            hash("def g():\n\tif y:\n\t\tc()\n\t\td()\n", "g")
+        );
+    }
+
+    #[test]
+    fn changed_lines_outside_symbols_are_reported_as_ranges() {
+        let old = "import a\nimport b\n\ndef f():\n    return 1\n";
+        let new = "import a\nimport c\nX = 2\n\ndef f():\n    return 2\n";
+        let (added, removed, lines) = line_delta(old, new);
+        assert_eq!((added, removed), (3, 2));
+        let outside = outside_symbols(&lines, &symbols("a.py", new));
+        assert_eq!(outside, vec![json!({"line":2,"endLine":3})]);
+        // A deletion at the end of the file marks the last line.
+        let (_, _, lines) = line_delta("x = 1\ny = 2\n", "x = 1\n");
+        assert_eq!(lines, BTreeSet::from([1]));
     }
 
     #[test]

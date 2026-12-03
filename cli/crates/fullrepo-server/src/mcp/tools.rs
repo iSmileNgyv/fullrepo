@@ -332,7 +332,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 38]> = LazyLock::new(|| {
         ),
         read(
             "get_changes_since",
-            "What changed between a commit you already know (since, e.g. the asOf or commit of an earlier answer) and a ref, in one answer: changed files with status, hashes and line counts (no patch), symbols changed, added or removed (with ranges and hashes), files one link away that can be affected (exact and resolved), findings and docs on the changed files, and rules changed since. asOf is the commit to use as since next time. paths limits the files to these files or folders.",
+            "What changed between a commit you already know (since, e.g. the asOf or commit of an earlier answer) and a ref, in one answer: changed files with status, hashes and line counts (no patch), symbols changed, added or removed (with ranges and hashes), outsideSymbols = changed line ranges that no symbol contains (imports, top-level code; read them with read_file startLine/endLine or compare), files one link away that can be affected (exact and resolved), findings and docs on the changed files, and rules changed since. asOf is the commit to use as since next time. paths limits the files to these files or folders.",
             ("/context/changes", None, &[], Shape::Context),
             (
                 &["repo", "since"],

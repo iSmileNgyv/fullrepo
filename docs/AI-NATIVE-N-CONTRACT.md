@@ -23,10 +23,12 @@ Tam forma: `contract-tests/API.md` → 4.3 (REST) və 4.10 (MCP). Qısa:
 |---|---|
 | `GET /content/{path}?knownHash=` / `If-None-Match` | Hash eynidirsə 304, məzmun yox. Hər cavabda `ETag` = blob hash. MCP `read_file`: `hash` sahəsi, `knownHash` → `unchanged: true`. |
 | `GET /context/files?paths\|taskRef&ref&budget` | Fayllar üçün server faktları: hash, sətir sayı, symbol-lar (aralıq + hash), exact/resolved `imports`/`usedBy`, aktiv findings, bağlı docs, aktiv qayda növləri, project context başlıqları, 1 addım qonşuların hash-ləri; `budget` simvol limiti, `omitted`. MCP `get_code_context`. |
-| `GET /context/changes?since&ref&paths&limit` | Delta: fayl statusu (rename daxil), hash-lər, sətir sayları, symbol delta (changed/added/removed), qraf impact-i (depth 1), findings, docs, dəyişən qaydalar; `asOf`. MCP `get_changes_since`. |
+| `GET /context/changes?since&ref&paths&limit` | Delta: fayl statusu (rename daxil), hash-lər, sətir sayları, symbol delta (changed/added/removed), `outsideSymbols`, qraf impact-i (depth 1), findings, docs, dəyişən qaydalar; `asOf`. MCP `get_changes_since`. |
 | `POST /context/freshness` | Client-in bildiyi fayl/symbol hash-lərinin statusu: fresh / changed / deleted / moved / missing / not_analyzed. MCP `check_freshness` (read-only). |
 
-Symbol hash: SHA-256-nın ilk 16 hex-i; symbol-un `line..endLine` sətirləri, hər sətir `trim`, boş sətirlər atılır.
+Symbol hash: SHA-256-nın ilk 16 hex-i; symbol-un `line..endLine` sətirləri, sətir sonu boşluqları və boş sətirlər atılır,
+ortaq girinti çıxılır (daxili girinti saxlanılır: Python-da blokdan çıxan sətir hash-i dəyişir; test edilib). Symbol-a
+düşməyən dəyişikliklər `/context/changes`-də `outsideSymbols` aralıqları kimi qaytarılır.
 Symbol-lar M analizatorunun `extract`-ı ilə blob-un özündən çıxarılır (qrafın hazır olmasını gözləmir). Fayl hash-i =
 blob hash (məzmun ünvanlı). Limitlər: 50 path, 500 freshness elementi, sorğu başına 100 analiz olunan blob, blob ≤
 `fullrepo.search.max-file-bytes`.

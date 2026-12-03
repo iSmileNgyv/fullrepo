@@ -21,4 +21,8 @@ sabitlər) və oxunmur. Belə fayllar cavabda `linesAdded`/`linesRemoved` ilə g
 **Nəticə.** Ən ucuz və tam dəqiq yol `read_file` + `knownHash`dir (−65..86% bayt); `get_changes_since` + simvol aralıqları
 −87..96% bayt verir, top-level dəyişikliklərin bir hissəsini əhatə etmir. Server heç bir agent vəziyyəti saxlamır.
 
+Qeyd (ölçmədən sonra): symbol hash-i daxili girintini saxlayacaq şəkildə dəqiqləşdirildi və `get_changes_since` cavabına
+`outsideSymbols` (simvola düşməyən dəyişən aralıqlar) əlavə olundu; yuxarıdakı 8%-lik boşluğu agent artıq görür. Ölçmə
+təkrarlanmadı (sahibin qərarı).
+
 Ölçülməyənlər: LLM agentinin real task-da qərar keyfiyyəti (M5 agent benchmark-ı kimi); bu mərhələdə tələb olunmadı.
