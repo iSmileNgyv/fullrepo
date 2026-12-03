@@ -1,19 +1,25 @@
 //! Loading, building and storing commit graphs; the background worker.
 
 use super::{
-    build::{build, Analyzers, Base, Input},
+    build::{build, Aborted, Analyzers, Base, Control, Input},
     cache::{GraphCache, Key},
     facts::DbSource,
     model::GRAPH_VERSION,
     store::{decode, encode, Graph},
 };
-use crate::{auth::now, browse::load_commit, error::ApiError, AppState};
+use crate::{
+    auth::now,
+    backoff::{delay, Backoff},
+    browse::load_commit,
+    error::ApiError,
+    AppState,
+};
 use anyhow::{anyhow, Context};
 use sqlx::Row;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -22,12 +28,54 @@ use tokio_util::sync::CancellationToken;
 const ANCESTOR_LIMIT: i32 = 50;
 const WORKER_BATCH: i64 = 20;
 
-type BuildResult = Option<Result<Arc<Graph>, String>>;
+/// Pause before a (repository, commit) whose build timed out may be built again: 1 min, doubling, 1 h.
+const RETRY_BASE: Duration = Duration::from_secs(60);
+const RETRY_MAX: Duration = Duration::from_secs(3600);
+/// The worker's pause after consecutive database errors never exceeds this.
+const WORKER_BACKOFF_MAX: Duration = Duration::from_secs(60);
+
+#[derive(Clone)]
+enum BuildError {
+    Timeout,
+    Cancelled,
+    Failed(String),
+}
+
+type BuildResult = Option<Result<Arc<Graph>, BuildError>>;
+
+/// In-memory record of builds that timed out: no new attempt before `until`.
+#[derive(Default)]
+struct Retries {
+    entries: HashMap<Key, (u32, Instant)>,
+}
+
+impl Retries {
+    fn blocked(&self, key: &Key, now: Instant) -> bool {
+        self.entries.get(key).is_some_and(|(_, until)| now < *until)
+    }
+
+    fn timed_out(&mut self, key: Key, now: Instant) -> Duration {
+        // Forget old entries so the map cannot grow without bound.
+        self.entries
+            .retain(|_, (_, until)| *until + RETRY_MAX > now);
+        let failures = self.entries.get(&key).map_or(0, |(count, _)| *count) + 1;
+        let pause = delay(RETRY_BASE, RETRY_MAX, failures);
+        self.entries.insert(key, (failures, now + pause));
+        pause
+    }
+
+    fn forget(&mut self, key: &Key) {
+        self.entries.remove(key);
+    }
+}
 
 pub(crate) struct Runtime {
     pub cache: GraphCache,
     // One build per (repository, commit); later requests wait on the same one.
     builds: Mutex<HashMap<Key, watch::Receiver<BuildResult>>>,
+    retries: Mutex<Retries>,
+    /// Cancelled at shutdown; every build holds a child token.
+    cancel: CancellationToken,
 }
 
 impl Runtime {
@@ -35,7 +83,18 @@ impl Runtime {
         Self {
             cache: GraphCache::new(&config.cache),
             builds: Mutex::default(),
+            retries: Mutex::default(),
+            cancel: CancellationToken::new(),
         }
+    }
+
+    /// Why a build of this commit is not attempted now (it timed out recently).
+    pub(crate) fn failure(&self, repo: i64, commit: &str) -> Option<&'static str> {
+        self.retries
+            .lock()
+            .unwrap()
+            .blocked(&(repo, commit.to_owned()), Instant::now())
+            .then_some("timeout")
     }
 
     pub(crate) fn is_building(&self, repo: i64, commit: &str) -> bool {
@@ -61,6 +120,20 @@ pub(crate) enum Ensured {
     Ready(Arc<Graph>),
     /// The build is still running; it continues in the background.
     Building,
+    /// The build was aborted (`reason`: `timeout`) and is not retried yet.
+    Failed(&'static str),
+}
+
+/// Cancels every running graph build (shutdown).
+pub fn cancel_builds(state: &AppState) {
+    state.graph.cancel.cancel();
+}
+
+/// Waits until the cancelled builds have left (they notice between files); the caller bounds it.
+pub async fn drain_builds(state: &AppState) {
+    while !state.graph.builds.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 /// A stored graph of the current version, from the cache or the database.
@@ -167,6 +240,9 @@ async fn ensure_built(
             return Ok((Ensured::Ready(graph), false));
         }
     }
+    if let Some(reason) = state.graph.failure(repo, commit) {
+        return Ok((Ensured::Failed(reason), false));
+    }
     let mut receiver = start(state, repo, commit);
     let finished = async {
         receiver
@@ -183,7 +259,9 @@ async fn ensure_built(
     };
     match result {
         Ok(Ok(graph)) => Ok((Ensured::Ready(graph), true)),
-        Ok(Err(message)) => Err(ApiError::internal(message)),
+        Ok(Err(BuildError::Timeout)) => Ok((Ensured::Failed("timeout"), false)),
+        Ok(Err(BuildError::Cancelled)) => Err(ApiError::internal("graph build cancelled")),
+        Ok(Err(BuildError::Failed(message))) => Err(ApiError::internal(message)),
         Err(error) => Err(ApiError::internal(error)),
     }
 }
@@ -204,12 +282,47 @@ fn start(state: &AppState, repo: i64, commit: &str) -> watch::Receiver<BuildResu
             key,
         };
         let commit = _inflight.key.1.clone();
-        let result = build_and_store(&state, repo, &commit)
-            .await
-            .map_err(|error| {
+        let config = &state.config.fullrepo.graph;
+        let cancel = state.graph.cancel.child_token();
+        let deadline = Instant::now() + Duration::from_millis(config.max_build_ms);
+        let control = Control::new(
+            cancel.clone(),
+            deadline,
+            Duration::from_millis(config.debug_link_delay_ms),
+        );
+        let outcome = tokio::select! {
+            result = build_and_store(&state, repo, &commit, &control) => result,
+            _ = tokio::time::sleep_until(deadline.into()) => Err(Aborted::Timeout.into()),
+            _ = cancel.cancelled() => Err(Aborted::Cancelled.into()),
+        };
+        let key = _inflight.key.clone();
+        let result = outcome.map_err(|error| match error.downcast_ref::<Aborted>() {
+            Some(Aborted::Timeout) => {
+                let pause = state
+                    .graph
+                    .retries
+                    .lock()
+                    .unwrap()
+                    .timed_out(key.clone(), Instant::now());
+                tracing::warn!(
+                    repository_id = repo, commit_id = %commit,
+                    max_build_ms = config.max_build_ms, retry_in_s = pause.as_secs(),
+                    "graph build aborted: exceeded max-build-ms"
+                );
+                BuildError::Timeout
+            }
+            Some(Aborted::Cancelled) => {
+                tracing::info!(repository_id = repo, commit_id = %commit, "graph build cancelled");
+                BuildError::Cancelled
+            }
+            None => {
                 tracing::warn!(repository_id = repo, commit_id = %commit, %error, "graph build failed");
-                format!("graph build failed: {error:#}")
-            });
+                BuildError::Failed(format!("graph build failed: {error:#}"))
+            }
+        });
+        if result.is_ok() {
+            state.graph.retries.lock().unwrap().forget(&key);
+        }
         // Leave the map before announcing, so a waiter that retries finds the stored graph.
         drop(_inflight);
         let _ = sender.send(Some(result));
@@ -243,7 +356,12 @@ async fn nearest_stored(
     .await?)
 }
 
-async fn build_and_store(state: &AppState, repo: i64, commit: &str) -> anyhow::Result<Arc<Graph>> {
+async fn build_and_store(
+    state: &AppState,
+    repo: i64,
+    commit: &str,
+    control: &Control,
+) -> anyhow::Result<Arc<Graph>> {
     let snapshot = load_commit(&state.pool, repo, commit)
         .await
         .map_err(|error| anyhow!(error.message().to_owned()))?
@@ -261,7 +379,11 @@ async fn build_and_store(state: &AppState, repo: i64, commit: &str) -> anyhow::R
         },
         None => None,
     };
-    let source = DbSource { state, repo };
+    let source = DbSource {
+        state,
+        repo,
+        control,
+    };
     let (stored, mut stats) = build(
         &source,
         &Analyzers,
@@ -272,6 +394,7 @@ async fn build_and_store(state: &AppState, repo: i64, commit: &str) -> anyhow::R
                 graph: &graph.stored,
                 files,
             }),
+            control,
         },
     )
     .await?;
@@ -349,15 +472,22 @@ pub async fn build_default_tips(state: &AppState) -> anyhow::Result<usize> {
     .fetch_all(&state.pool)
     .await?;
     let mut built = 0;
-    for (repo, commit) in tips {
-        match ensure_built(state, repo, &commit, None).await {
+    let mut failed = 0;
+    let mut last_error = None;
+    for (repo, commit) in &tips {
+        match ensure_built(state, *repo, commit, None).await {
             // A partial graph whose pending blobs are still not indexed is not rebuilt.
             Ok((_, true)) => built += 1,
             Ok(_) => {}
             Err(error) => {
-                tracing::warn!(repository_id = repo, commit_id = %commit, error = error.message(), "graph worker");
+                failed += 1;
+                last_error = Some(error.message().to_owned());
             }
         }
+    }
+    // Every attempt failed (e.g. the database went away): let the caller back off.
+    if let (0, true, Some(message)) = (built, failed == tips.len(), last_error) {
+        return Err(anyhow!(message));
     }
     Ok(built)
 }
@@ -369,16 +499,65 @@ pub async fn run(state: AppState, stop: CancellationToken) -> anyhow::Result<()>
         return Ok(());
     }
     let interval = Duration::from_millis(config.interval_ms);
+    let mut backoff = Backoff::new(interval, WORKER_BACKOFF_MAX.max(interval));
     while !stop.is_cancelled() {
-        match build_default_tips(&state).await {
-            Ok(count) if count > 0 => continue,
-            Ok(_) => {}
-            Err(error) => tracing::warn!(%error, "graph worker batch failed"),
-        }
+        let outcome = tokio::select! {
+            _ = stop.cancelled() => break,
+            outcome = build_default_tips(&state) => outcome,
+        };
+        let pause = match outcome {
+            Ok(count) => {
+                backoff.success();
+                if count > 0 {
+                    continue;
+                }
+                interval
+            }
+            Err(error) => {
+                let step = backoff.failure();
+                if step.log {
+                    tracing::warn!(%error, failures = backoff.failures(), retry_in_s = step.delay.as_secs(), "graph worker batch failed");
+                }
+                step.delay
+            }
+        };
         tokio::select! {
             _ = stop.cancelled() => break,
-            _ = tokio::time::sleep(interval) => {}
+            _ = tokio::time::sleep(pause) => {}
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_timed_out_commit_waits_out_an_exponential_pause() {
+        let mut retries = Retries::default();
+        let key: Key = (1, "abc".into());
+        let start = Instant::now();
+        assert!(!retries.blocked(&key, start));
+        assert_eq!(
+            retries.timed_out(key.clone(), start),
+            Duration::from_secs(60)
+        );
+        assert!(retries.blocked(&key, start + Duration::from_secs(59)));
+        assert!(!retries.blocked(&key, start + Duration::from_secs(61)));
+        // Other commits are not affected.
+        assert!(!retries.blocked(&(1, "other".into()), start));
+        let later = start + Duration::from_secs(61);
+        assert_eq!(
+            retries.timed_out(key.clone(), later),
+            Duration::from_secs(120)
+        );
+        let mut pause = Duration::ZERO;
+        for _ in 0..10 {
+            pause = retries.timed_out(key.clone(), later);
+        }
+        assert_eq!(pause, RETRY_MAX);
+        retries.forget(&key);
+        assert!(!retries.blocked(&key, later));
+    }
 }

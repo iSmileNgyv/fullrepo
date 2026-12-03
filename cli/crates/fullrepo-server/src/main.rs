@@ -1,5 +1,5 @@
 use fullrepo_server::{config::Config, AppState};
-use std::net::SocketAddr;
+use std::{net::SocketAddr, time::Duration};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -12,6 +12,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
     let config = Config::load()?;
     let port = config.server.port;
+    let timeout = Duration::from_millis(config.fullrepo.shutdown_timeout_ms);
     let state = AppState::connect(config).await?;
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
     tracing::info!(address = %listener.local_addr()?, "FullRepo listening");
@@ -30,13 +31,25 @@ async fn main() -> anyhow::Result<()> {
             .router()?
             .into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown())
+    .with_graceful_shutdown({
+        let stop = stop.clone();
+        let state = state.clone();
+        async move {
+            shutdown().await;
+            tracing::info!("shutting down");
+            // Stop background work first; running builds notice the cancellation between files.
+            stop.cancel();
+            fullrepo_server::graph::cancel_builds(&state);
+            exit_after(timeout);
+        }
+    })
     .await;
     stop.cancel();
     collector.await??;
     sender.await??;
     indexer.await??;
     grapher.await??;
+    fullrepo_server::graph::drain_builds(&state).await;
     scheduler.await??;
     result?;
     state.pool.close().await;
@@ -56,4 +69,17 @@ async fn shutdown() {
         }
     }
     let _ = tokio::signal::ctrl_c().await;
+}
+
+/// Exits the process after `timeout` even when a task does not stop. A plain thread, so that
+/// tasks hogging the async workers cannot delay it.
+fn exit_after(timeout: Duration) {
+    std::thread::spawn(move || {
+        std::thread::sleep(timeout);
+        tracing::error!(
+            timeout_ms = timeout.as_millis() as u64,
+            "shutdown timed out; exiting"
+        );
+        std::process::exit(1);
+    });
 }

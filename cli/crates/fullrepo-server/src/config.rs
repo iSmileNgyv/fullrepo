@@ -41,7 +41,7 @@ impl Default for Database {
     }
 }
 
-#[derive(Clone, Default, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Fullrepo {
     pub database: Database,
@@ -57,6 +57,29 @@ pub struct Fullrepo {
     pub graph: Graph,
     pub web: Web,
     pub webhooks: Webhooks,
+    /// Grace period after SIGTERM/SIGINT before the process exits even if a task does not stop.
+    pub shutdown_timeout_ms: u64,
+}
+
+impl Default for Fullrepo {
+    fn default() -> Self {
+        Self {
+            database: Database::default(),
+            storage: Storage::default(),
+            security: Security::default(),
+            auth: Auth::default(),
+            mcp: Mcp::default(),
+            cors: Cors::default(),
+            rate_limits: RateLimits::default(),
+            gc: Gc::default(),
+            automations: Automations::default(),
+            search: Search::default(),
+            graph: Graph::default(),
+            web: Web::default(),
+            webhooks: Webhooks::default(),
+            shutdown_timeout_ms: 10_000,
+        }
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -283,6 +306,11 @@ pub struct Graph {
     pub max_stored_per_repo: usize,
     pub request_build_timeout_ms: u64,
     pub max_impact_depth: i64,
+    /// A graph build running longer than this is aborted and not retried before a backoff.
+    pub max_build_ms: u64,
+    /// Test hook: blocking pause per linked file, to simulate a CPU-bound build.
+    #[doc(hidden)]
+    pub debug_link_delay_ms: u64,
     pub cache: GraphCache,
 }
 
@@ -294,6 +322,8 @@ impl Default for Graph {
             max_stored_per_repo: 8,
             request_build_timeout_ms: 3000,
             max_impact_depth: 5,
+            max_build_ms: 120_000,
+            debug_link_delay_ms: 0,
             cache: GraphCache::default(),
         }
     }
@@ -450,6 +480,9 @@ impl Config {
             "FULLREPO_GRAPH_MAX_STORED_PER_REPO" => config.fullrepo.graph.max_stored_per_repo,
             "FULLREPO_GRAPH_REQUEST_BUILD_TIMEOUT_MS" => config.fullrepo.graph.request_build_timeout_ms,
             "FULLREPO_GRAPH_MAX_IMPACT_DEPTH" => config.fullrepo.graph.max_impact_depth,
+            "FULLREPO_GRAPH_MAX_BUILD_MS" => config.fullrepo.graph.max_build_ms,
+            "FULLREPO_GRAPH_DEBUG_LINK_DELAY_MS" => config.fullrepo.graph.debug_link_delay_ms,
+            "FULLREPO_SHUTDOWN_TIMEOUT_MS" => config.fullrepo.shutdown_timeout_ms,
             "FULLREPO_GRAPH_CACHE_MAX_ENTRIES" => config.fullrepo.graph.cache.max_entries,
             "FULLREPO_GRAPH_CACHE_MAX_BYTES" => config.fullrepo.graph.cache.max_bytes,
             "FULLREPO_WEBHOOKS_ENABLED" => config.fullrepo.webhooks.enabled,

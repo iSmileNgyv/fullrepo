@@ -82,7 +82,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 35]> = LazyLock::new(|| {
         "description":"Also list candidate links: guesses by unique name, not proven. Never treat them as facts."});
     let graph_output = |extra: Value| {
         let mut properties = json!({"commit":string,"ref":string,"coverage":object,
-            "status":{"type":"string","enum":["ready","partial","building"]}});
+            "status":{"type":"string","enum":["ready","partial","building","failed"]}});
         properties
             .as_object_mut()
             .unwrap()
@@ -923,6 +923,16 @@ impl Tool {
                             object.remove("imports");
                         }
                         _ => {}
+                    }
+                }
+                if value["status"] == "failed" {
+                    let text = format!(
+                        "The graph of commit {} could not be built ({}); it is retried later.",
+                        value["commit"].as_str().unwrap_or_default(),
+                        value["reason"].as_str().unwrap_or("unknown")
+                    );
+                    if text.len() <= limit {
+                        return Ok(success(&text, value));
                     }
                 }
                 if value["status"] == "building" {

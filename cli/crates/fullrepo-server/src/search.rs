@@ -5,6 +5,7 @@ mod symbols;
 use self::symbols::symbols;
 use crate::{
     auth::{now, User},
+    backoff::Backoff,
     browse::{
         branch_tip, commit_id, commit_not_found, commit_ref_target, load_commit, path_name,
         valid_ref,
@@ -90,25 +91,47 @@ pub async fn run(state: AppState, stop: CancellationToken) -> anyhow::Result<()>
         return Ok(());
     }
     let interval = Duration::from_millis(config.interval_ms);
+    let mut backoff = Backoff::new(interval, BACKOFF_MAX.max(interval));
     while !stop.is_cancelled() {
-        match index_pending(&state).await {
-            Ok(count) if count > 0 => continue,
-            Ok(_) => {}
-            Err(error) => {
-                let sqlstate = error
-                    .downcast_ref::<sqlx::Error>()
-                    .and_then(sqlx::Error::as_database_error)
-                    .and_then(|error| error.code());
-                tracing::warn!(?sqlstate, "search indexing batch failed");
+        let outcome = tokio::select! {
+            _ = stop.cancelled() => break,
+            outcome = index_pending(&state) => outcome,
+        };
+        let pause = match outcome {
+            Ok(count) => {
+                backoff.success();
+                if count > 0 {
+                    continue;
+                }
+                interval
             }
-        }
+            Err(error) => {
+                let step = backoff.failure();
+                if step.log {
+                    let sqlstate = error
+                        .downcast_ref::<sqlx::Error>()
+                        .and_then(sqlx::Error::as_database_error)
+                        .and_then(|error| error.code());
+                    tracing::warn!(
+                        ?sqlstate,
+                        failures = backoff.failures(),
+                        retry_in_s = step.delay.as_secs(),
+                        "search indexing batch failed"
+                    );
+                }
+                step.delay
+            }
+        };
         tokio::select! {
             _ = stop.cancelled() => break,
-            _ = tokio::time::sleep(interval) => {}
+            _ = tokio::time::sleep(pause) => {}
         }
     }
     Ok(())
 }
+
+/// The indexer's pause after consecutive database errors never exceeds this.
+const BACKOFF_MAX: Duration = Duration::from_secs(60);
 
 #[derive(sqlx::FromRow)]
 struct Blob {

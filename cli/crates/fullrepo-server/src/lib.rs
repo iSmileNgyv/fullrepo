@@ -5,6 +5,7 @@ mod auth;
 mod authoring;
 mod authors;
 pub mod automations;
+pub mod backoff;
 mod branches;
 mod browse;
 mod commits;
@@ -133,6 +134,7 @@ impl AppState {
         ensure!(
             graph_config.interval_ms > 0
                 && graph_config.request_build_timeout_ms > 0
+                && graph_config.max_build_ms > 0
                 && graph_config.max_stored_per_repo > 0
                 && graph_config.max_impact_depth > 0,
             "Graph limits must be positive"

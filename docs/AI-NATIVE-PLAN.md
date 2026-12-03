@@ -182,7 +182,7 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
 - [x] K7. `docs/AUTOMATION.md` (icraçı qoşmaq)
 
 ### J — Security & Stability
-- [ ] J1. Qraf build-inin vaxt/CPU limiti yoxdur və dayandırıla bilmir: DB bağlantısı itəndə də CPU-bound build davam edir,
+- [x] J1. Qraf build-inin vaxt/CPU limiti yoxdur və dayandırıla bilmir: DB bağlantısı itəndə də CPU-bound build davam edir,
   graceful shutdown onu gözləyir (2026-12-03 M5: yetim server SIGTERM-dən sonra 12 s+ cavab vermədi, SIGKILL lazım oldu,
   39 dəq ~90% CPU). Lazımdır: build-ə deadline (`fullrepo.graph.max-build-ms`), linkləmə dövrəsində cancellation yoxlaması,
   shutdown-da build-i ləğv etmək, ardıcıl DB xətalarında backoff. Test: uzun build zamanı SIGTERM → server limit daxilində çıxır.

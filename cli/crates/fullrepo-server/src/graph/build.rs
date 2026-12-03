@@ -9,8 +9,59 @@ use crate::path_rules::changed_paths;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
+use tokio_util::sync::CancellationToken;
+
+/// Why a build stopped before it finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Aborted {
+    Cancelled,
+    Timeout,
+}
+
+impl std::fmt::Display for Aborted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Cancelled => "graph build cancelled",
+            Self::Timeout => "graph build exceeded fullrepo.graph.max-build-ms",
+        })
+    }
+}
+
+impl std::error::Error for Aborted {}
+
+/// Cancellation signal and deadline that the CPU-bound loops of a build check between files.
+#[derive(Clone, Default)]
+pub(crate) struct Control {
+    cancel: CancellationToken,
+    deadline: Option<Instant>,
+    /// Test hook (`fullrepo.graph.debug-link-delay-ms`): blocking pause per linked file.
+    link_delay: Duration,
+}
+
+impl Control {
+    pub fn new(cancel: CancellationToken, deadline: Instant, link_delay: Duration) -> Self {
+        Self {
+            cancel,
+            deadline: Some(deadline),
+            link_delay,
+        }
+    }
+
+    pub fn check(&self) -> Result<(), Aborted> {
+        if self.cancel.is_cancelled() {
+            return Err(Aborted::Cancelled);
+        }
+        if self
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            return Err(Aborted::Timeout);
+        }
+        Ok(())
+    }
+}
 
 /// Project config files the linkers may read (contract `View::config`).
 const CONFIG_NAMES: [&str; 6] = [
@@ -66,6 +117,7 @@ pub(crate) struct Input<'a> {
     pub commit: &'a str,
     pub files: &'a Files,
     pub base: Option<Base<'a>>,
+    pub control: &'a Control,
 }
 
 fn present(files: &Files) -> BTreeMap<String, &str> {
@@ -172,6 +224,20 @@ fn names(facts: &BlobFacts) -> impl Iterator<Item = &str> {
     facts.symbols.iter().map(|symbol| symbol.name.as_str())
 }
 
+/// Files linked between two yields (and two blocking-section hand-offs).
+const LINK_CHUNK: usize = 8;
+
+/// Runs CPU-bound work so that it does not take the async runtime's I/O driver and signal handling
+/// with it (on a multi-thread runtime; a current-thread runtime just runs it).
+fn cpu_bound<T>(work: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(work)
+        }
+        _ => work(),
+    }
+}
+
 pub(crate) async fn build<S: Source, L: Linker>(
     source: &S,
     linker: &L,
@@ -228,6 +294,7 @@ pub(crate) async fn build<S: Source, L: Linker>(
         distinct.into_iter().collect()
     };
     let mut states = source.facts(&wanted(&fresh)).await?;
+    input.control.check()?;
 
     // Files that must be linked again although their own blob did not change.
     let mut relink: Vec<&str> = Vec::new();
@@ -292,6 +359,7 @@ pub(crate) async fn build<S: Source, L: Linker>(
             }
         }
         let more = source.facts(&wanted(&relink)).await?;
+        input.control.check()?;
         states.extend(more);
     }
 
@@ -346,18 +414,25 @@ pub(crate) async fn build<S: Source, L: Linker>(
     let view = BuildView::new(input.files, &entries, configs, config_paths);
 
     let relinked = to_link.len();
-    for (count, path) in to_link.into_iter().enumerate() {
-        let (hash, lang) = supported[path];
+    for chunk in to_link.chunks(LINK_CHUNK) {
         // Reduced facts (no references) are enough for files that were not freshly extracted only
         // when the file is relinked from the base graph; those were loaded above as well.
-        let Some(FactState::Ready(facts)) = states.get(&(hash.to_owned(), lang)) else {
-            continue;
-        };
-        let links = linker.link(path, lang, facts, &view);
-        entries.get_mut(path).unwrap().links = links;
-        if count % 64 == 63 {
-            tokio::task::yield_now().await;
-        }
+        cpu_bound(|| {
+            for &path in chunk {
+                input.control.check()?;
+                let (hash, lang) = supported[path];
+                let Some(FactState::Ready(facts)) = states.get(&(hash.to_owned(), lang)) else {
+                    continue;
+                };
+                if !input.control.link_delay.is_zero() {
+                    std::thread::sleep(input.control.link_delay);
+                }
+                let links = linker.link(path, lang, facts, &view);
+                entries.get_mut(path).unwrap().links = links;
+            }
+            Ok::<(), Aborted>(())
+        })?;
+        tokio::task::yield_now().await;
     }
 
     let stored = StoredGraph {
@@ -614,6 +689,7 @@ mod tests {
                 commit,
                 files: &world.files,
                 base: None,
+                control: &Control::default(),
             },
         )
         .await
@@ -636,6 +712,7 @@ mod tests {
                     graph: &before.0,
                     files: &before.1,
                 }),
+                control: &Control::default(),
             },
         )
         .await
@@ -849,6 +926,7 @@ mod tests {
                 commit: "c1",
                 files: &world.files,
                 base: None,
+                control: &Control::default(),
             },
         )
         .await
@@ -861,5 +939,50 @@ mod tests {
             (edge.to_path.as_str(), edge.confidence),
             ("src/view.ts", Confidence::Candidate)
         );
+    }
+
+    async fn aborted_with(control: &Control) -> Option<Aborted> {
+        let world = project();
+        let error = build(
+            &world.source(&[]),
+            &Toy,
+            Input {
+                commit: "c1",
+                files: &world.files,
+                base: None,
+                control,
+            },
+        )
+        .await
+        .err()?;
+        error.downcast_ref::<Aborted>().copied()
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_build_stops_before_linking() {
+        let cancel = CancellationToken::new();
+        let control = Control::new(
+            cancel.clone(),
+            Instant::now() + Duration::from_secs(60),
+            Duration::ZERO,
+        );
+        assert_eq!(aborted_with(&control).await, None);
+        cancel.cancel();
+        assert_eq!(aborted_with(&control).await, Some(Aborted::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn a_build_past_its_deadline_is_aborted() {
+        let control = Control::new(CancellationToken::new(), Instant::now(), Duration::ZERO);
+        assert_eq!(aborted_with(&control).await, Some(Aborted::Timeout));
+    }
+
+    #[test]
+    fn control_reports_cancellation_before_the_deadline() {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let control = Control::new(cancel, Instant::now(), Duration::ZERO);
+        assert_eq!(control.check(), Err(Aborted::Cancelled));
+        assert_eq!(Control::default().check(), Ok(()));
     }
 }

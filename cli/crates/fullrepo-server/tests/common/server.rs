@@ -153,6 +153,20 @@ impl Server {
         }
     }
 
+    /// Connection URL of this server's isolated schema, for a separately started process.
+    #[allow(dead_code)]
+    pub fn database_url(&self) -> String {
+        format!(
+            "{DATABASE}?options=-c%20search_path%3D{},public",
+            self.schema
+        )
+    }
+
+    #[allow(dead_code)]
+    pub fn blob_path(&self) -> &std::path::Path {
+        self._directory.path()
+    }
+
     pub fn base(&self) -> String {
         format!("http://{}", self.address)
     }
