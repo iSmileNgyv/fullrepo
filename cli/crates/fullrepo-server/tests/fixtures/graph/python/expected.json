@@ -255,6 +255,10 @@
       ],
       "deps_names": [
         "duplicate"
+      ],
+      "deps_scans": [
+        "pyproject.toml",
+        "setup.py"
       ]
     }
   },

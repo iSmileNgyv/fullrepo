@@ -346,12 +346,7 @@ fn workspace_root(l: &mut Linker<'_>, name: &str) -> Option<String> {
         return None;
     }
     let mut matches = Vec::new();
-    for config in l
-        .view
-        .config_paths()
-        .iter()
-        .filter(|p| p.rsplit('/').next() == Some("Cargo.toml"))
-    {
+    for config in l.config_files(&["Cargo.toml"]) {
         let Some(data) = manifest(l, config) else {
             continue;
         };

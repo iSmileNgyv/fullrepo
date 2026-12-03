@@ -236,6 +236,10 @@ class Bench:
 
     # --- lifecycle
     def start_pg(self):
+        if self.a.reuse_pg:
+            subprocess.run(["docker", "exec", PG_NAME, "psql", "-U", PG_USER, "-d", "postgres", "-c", f"DROP DATABASE IF EXISTS {DB}"], check=True, capture_output=True)
+            subprocess.run(["docker", "exec", PG_NAME, "psql", "-U", PG_USER, "-d", "postgres", "-c", f"CREATE DATABASE {DB}"], check=True, capture_output=True)
+            return
         subprocess.run(["docker", "rm", "-f", PG_NAME], capture_output=True)
         sh(["docker", "run", "-d", "--name", PG_NAME, "-p", f"127.0.0.1:{self.a.pg_port}:5432", "-e", f"POSTGRES_USER={PG_USER}",
             "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-e", f"POSTGRES_DB={DB}", "postgres:17"])
@@ -681,14 +685,17 @@ def to_md(res):
 
 
 def main():
+    global DB
     ap = argparse.ArgumentParser()
     ap.add_argument("--work", required=True); ap.add_argument("--out", required=True)
     ap.add_argument("--server-bin", default=str(ROOT / "cli/target/release/fullrepo-server"))
     ap.add_argument("--cli-bin", default=str(ROOT / "cli/target/release/fullrepo"))
     ap.add_argument("--pg-port", type=int, default=55433); ap.add_argument("--port", type=int, default=0); ap.add_argument("--idp-port", type=int, default=0)
+    ap.add_argument("--db", default=DB); ap.add_argument("--reuse-pg", action="store_true", help="use the running container PG_NAME: only create --db in it (never removes the container)")
     ap.add_argument("--env-file"); ap.add_argument("--history-project"); ap.add_argument("--history-repo"); ap.add_argument("--history-commits", type=int, default=30)
     ap.add_argument("projects", nargs="+", help="NAME=PATH")
     a = ap.parse_args()
+    DB = a.db
     free = shutil.disk_usage("/").free / 2**30
     if free < 10: raise SystemExit(f"only {free:.1f} GiB free")
     Path(a.work).mkdir(parents=True, exist_ok=True); Path(a.out).mkdir(parents=True, exist_ok=True)

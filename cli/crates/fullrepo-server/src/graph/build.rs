@@ -339,6 +339,16 @@ pub(crate) async fn build<S: Source, L: Linker>(
                 old_names.extend(entry.symbols.iter().map(|symbol| symbol.name.as_str()));
             }
         }
+        // Config files added or removed (content changes are covered by `deps_paths`).
+        let before = present(base.files);
+        let scan_names: HashSet<&str> = changed
+            .iter()
+            .map(String::as_str)
+            .filter(|path| {
+                is_config(path) && before.contains_key(*path) != present_files.contains_key(*path)
+            })
+            .filter_map(|path| path.rsplit('/').next())
+            .collect();
         let changed_names: HashSet<&str> = old_names.union(&new_names).copied().collect();
         for path in &reusable {
             let entry = &base.graph.files[*path];
@@ -354,6 +364,10 @@ pub(crate) async fn build<S: Source, L: Linker>(
                     .deps_names
                     .iter()
                     .any(|name| changed_names.contains(name.as_str()))
+                || links
+                    .deps_scans
+                    .iter()
+                    .any(|name| scan_names.contains(name.as_str()))
             {
                 relink.push(path);
             }
@@ -866,6 +880,124 @@ mod tests {
             relinked_less,
             "no step relinked fewer files than a full build"
         );
+    }
+
+    /// Resolves `ws-<name>` imports through the workspace package whose `package.json` has that name,
+    /// like the JS linker: it scans the set of config paths.
+    struct Workspace;
+
+    impl Linker for Workspace {
+        fn link(&self, _: &str, _: Lang, facts: &BlobFacts, view: &dyn View) -> FileLinks {
+            let mut links = FileLinks::default();
+            let mut deps_paths = BTreeSet::new();
+            for import in &facts.imports {
+                links.deps_scans = vec!["package.json".into()];
+                let mut target = None;
+                for config in view
+                    .config_paths()
+                    .iter()
+                    .filter(|path| path.ends_with("package.json"))
+                {
+                    deps_paths.insert(config.clone());
+                    if view.config(config) == Some(import.spec.as_str()) {
+                        target = Some(config.replace("package.json", "index.ts"));
+                    }
+                }
+                match target {
+                    Some(target) => {
+                        links.imports.push(ImportLink::Exact {
+                            paths: vec![target.clone()],
+                        });
+                        links.edges.push(Edge {
+                            from_symbol: None,
+                            line: import.line,
+                            kind: "import".into(),
+                            to_path: target,
+                            to_symbol: None,
+                            confidence: Confidence::Exact,
+                        });
+                    }
+                    None => links.imports.push(ImportLink::External),
+                }
+            }
+            links.deps_paths = deps_paths.into_iter().collect();
+            links
+        }
+    }
+
+    #[tokio::test]
+    async fn adding_or_removing_a_config_file_changes_what_a_scanning_linker_sees() {
+        let mut world = World::default();
+        world.put(
+            "web/app.ts",
+            1,
+            facts(&[("a", 1)], vec![import("ws-ui", &[])], vec![]),
+        );
+        world.put("web/other.ts", 1, facts(&[("b", 1)], vec![], vec![]));
+        world.put("ui/index.ts", 1, facts(&[("u", 1)], vec![], vec![]));
+        world.config("web/package.json", "web", 1);
+        let steps: Vec<Step> = vec![
+            (
+                "add the package",
+                Box::new(|w| w.config("ui/package.json", "ws-ui", 1)),
+            ),
+            (
+                "add an unrelated package",
+                Box::new(|w| w.config("x/package.json", "x", 1)),
+            ),
+            (
+                "rename the package",
+                Box::new(|w| w.config("ui/package.json", "ws-ui2", 2)),
+            ),
+            (
+                "restore the package",
+                Box::new(|w| w.config("ui/package.json", "ws-ui", 3)),
+            ),
+            (
+                "remove the package",
+                Box::new(|w| w.remove("ui/package.json")),
+            ),
+        ];
+        let build_with = |world: &World, before: Option<&(StoredGraph, Files)>| {
+            let source = world.source(&[]);
+            let files = world.files.clone();
+            let graph = before.map(|b| b.0.clone());
+            let base_files = before.map(|b| b.1.clone());
+            async move {
+                build(
+                    &source,
+                    &Workspace,
+                    Input {
+                        commit: "c",
+                        files: &files,
+                        base: graph
+                            .as_ref()
+                            .zip(base_files.as_ref())
+                            .map(|(graph, files)| Base { graph, files }),
+                        control: &Control::default(),
+                    },
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let mut previous = (build_with(&world, None).await.0, world.files.clone());
+        for (name, edit) in &steps {
+            edit(&mut world);
+            let full_build = build_with(&world, None).await;
+            let incremental_build = build_with(&world, Some(&previous)).await;
+            assert_eq!(incremental_build.0, full_build.0, "{name}");
+            // The importing file relinks; the file without imports never needs to.
+            assert_eq!(incremental_build.1.relinked, 1, "{name}");
+            let links = &incremental_build.0.files["web/app.ts"].links;
+            let resolves = world.files.contains_key("ui/package.json")
+                && world
+                    .configs
+                    .contains_key(&world.files["ui/package.json"].clone().unwrap())
+                && world.configs[&world.files["ui/package.json"].clone().unwrap()] == "ws-ui";
+            assert_eq!(links.edges.len(), usize::from(resolves), "{name}");
+            previous = (incremental_build.0, world.files.clone());
+        }
     }
 
     #[tokio::test]

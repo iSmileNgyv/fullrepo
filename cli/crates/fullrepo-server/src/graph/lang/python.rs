@@ -185,12 +185,7 @@ pub(super) fn resolve(
         }
         roots = vec![root.into()];
     } else {
-        for config in l
-            .view
-            .config_paths()
-            .iter()
-            .filter(|p| matches!(p.rsplit('/').next(), Some("pyproject.toml" | "setup.py")))
-        {
+        for config in l.config_files(&["pyproject.toml", "setup.py"]) {
             l.exists(config);
             let root = dir(config).to_owned();
             if !roots.contains(&root) {

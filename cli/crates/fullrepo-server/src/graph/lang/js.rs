@@ -399,12 +399,7 @@ pub(super) fn resolve(l: &mut Linker<'_>, path: &str, import: &ImportFact) -> Im
     };
     let subpath = segments.next();
     let mut packages = Vec::new();
-    for config in l
-        .view
-        .config_paths()
-        .iter()
-        .filter(|p| p.rsplit('/').next() == Some("package.json"))
-    {
+    for config in l.config_files(&["package.json"]) {
         let Some(value) = l.config(config).and_then(jsonc) else {
             continue;
         };
