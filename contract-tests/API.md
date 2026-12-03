@@ -371,6 +371,25 @@ read access. Task tokens are scoped to their own repository.
 `path` is required and `ref` defaults to the repository's default branch. The response is
 `{path, ref, commit, indexed, status, symbols: [{name, kind, line}]}` with symbols ordered by
 1-based line. `indexed` has the same coverage shape as search's `index` for this one file.
+
+#### Snapshot cache metrics
+
+`GET /api/admin/search/snapshot-cache` returns 200 for authenticated system administrators
+(`isAdmin`), 403 for other authenticated callers, and 401 for unauthenticated requests.
+
+The JSON object contains counters `hits` (including requests that join an in-flight build),
+`misses` (including requests with caching disabled), `evictions`, and `oversize_rejections`.
+Gauges are `builds_waiting` (waiting for a build permit), `entries`, `cached_bytes`, and
+`live_bytes` (all live snapshots in the process, including those held by active requests).
+
+The response also includes `max_entries`, `max_bytes`, and `max_concurrent_builds`.
+Configure them under `fullrepo.search.snapshot-cache` with kebab-case keys or use the
+`FULLREPO_SEARCH_SNAPSHOT_CACHE_MAX_ENTRIES`, `FULLREPO_SEARCH_SNAPSHOT_CACHE_MAX_BYTES`,
+and `FULLREPO_SEARCH_SNAPSHOT_CACHE_MAX_CONCURRENT_BUILDS` environment variables.
+The defaults are 16 entries, 128 MiB, and 4 concurrent builds. Setting either cache size limit
+to zero disables caching and shared builds. The byte budget covers estimated snapshot
+memory. Active requests can temporarily exceed it, and the rest of the process, including
+snapshot loading and parsing, uses additional memory.
 `status` is `text`, `binary`, `too_large`, `error`, or `pending`. A missing file returns 404 `file_not_found`.
 
 ### 4.4 Sync protocol - `/api/repositories/{repoKey}/sync`

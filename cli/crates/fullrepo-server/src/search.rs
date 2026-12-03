@@ -10,6 +10,7 @@ use crate::{
         valid_ref,
     },
     commits::Snapshot,
+    config,
     error::{ApiError, Result},
     files::{missing_file, read_stored_blob},
     repositories::{authorized, Access, Repository},
@@ -30,10 +31,15 @@ use std::{
     borrow::Cow,
     cmp::Reverse,
     collections::{BTreeMap, HashMap, VecDeque},
-    sync::{Arc, Mutex, OnceLock},
+    future::Future,
+    mem::size_of,
+    sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        Arc, LazyLock, Mutex, OnceLock,
+    },
     time::{Duration, Instant},
 };
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) const TYPES: [&str; 9] = [
@@ -54,13 +60,28 @@ const KINDS: [&str; 10] = [
 ];
 const CODE_FILE_LIMIT: usize = 1000;
 const SKIPPED_PATH_LIMIT: usize = 20;
-const SNAPSHOT_CACHE_SIZE: usize = 16;
 const HASH_FILTER_LIMIT: usize = 1000;
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/repositories/{key}/search", get(search))
         .route("/api/repositories/{key}/outline", get(outline))
+        .route(
+            "/api/admin/search/snapshot-cache",
+            get(snapshot_cache_metrics),
+        )
+}
+
+async fn snapshot_cache_metrics(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+) -> Result<Json<Value>> {
+    if !user.is_admin {
+        return Err(ApiError::forbidden(
+            "System administrator access is required",
+        ));
+    }
+    Ok(Json(state.search_cache.metrics()))
 }
 
 pub async fn run(state: AppState, stop: CancellationToken) -> anyhow::Result<()> {
@@ -494,43 +515,286 @@ type PathsByHash = HashMap<Arc<str>, Vec<Arc<str>>>;
 type SnapshotKey = (i64, String);
 type SnapshotSlot = Arc<OnceCell<Arc<CachedSnapshot>>>;
 
+static LIVE_SNAPSHOT_BYTES: LazyLock<Arc<AtomicUsize>> = LazyLock::new(Arc::default);
+
 #[derive(Default)]
-pub(crate) struct SnapshotCache(Mutex<VecDeque<(SnapshotKey, SnapshotSlot)>>);
+struct SnapshotEntries {
+    // Keep in-flight slots separate so eviction cannot start a duplicate build.
+    flights: HashMap<SnapshotKey, SnapshotSlot>,
+    lru: VecDeque<(SnapshotKey, Arc<CachedSnapshot>)>,
+    hits: u64,
+    misses: u64,
+    evictions: u64,
+    oversize_rejections: u64,
+}
+
+pub(crate) struct SnapshotCache {
+    entries: Mutex<SnapshotEntries>,
+    limits: config::SnapshotCache,
+    live_bytes: Arc<AtomicUsize>,
+    builds: Semaphore,
+    builds_waiting: AtomicUsize,
+    wait_timeout: Duration,
+}
 
 impl SnapshotCache {
-    fn slot(&self, repo: i64, id: &str) -> SnapshotSlot {
-        let mut entries = self.0.lock().unwrap();
-        let entry = match entries.iter().position(|((r, c), _)| *r == repo && c == id) {
-            Some(index) => entries.remove(index).unwrap(),
-            None => ((repo, id.to_owned()), Arc::default()),
-        };
-        let slot = Arc::clone(&entry.1);
-        entries.push_front(entry);
-        if entries.len() > SNAPSHOT_CACHE_SIZE {
-            // Drop large snapshots outside the cache lock.
-            let evicted = entries.pop_back();
-            drop(entries);
-            drop(evicted);
+    pub(crate) fn new(search: &config::Search) -> Self {
+        Self {
+            entries: Mutex::default(),
+            limits: search.snapshot_cache.clone(),
+            live_bytes: Arc::clone(&LIVE_SNAPSHOT_BYTES),
+            builds: Semaphore::new(search.snapshot_cache.max_concurrent_builds),
+            builds_waiting: AtomicUsize::default(),
+            wait_timeout: Duration::from_millis(search.timeout_ms as u64),
         }
-        slot
+    }
+
+    async fn get(
+        &self,
+        repo: i64,
+        id: &str,
+        load: impl Future<Output = Result<Snapshot>>,
+    ) -> Result<Arc<CachedSnapshot>> {
+        let deadline = tokio::time::Instant::now() + self.wait_timeout;
+        let key = (repo, id.to_owned());
+        let enabled = self.limits.max_entries != 0 && self.limits.max_bytes != 0;
+        let flight = {
+            let mut entries = self.entries.lock().unwrap();
+            if let Some(index) = entries.lru.iter().position(|(cached, _)| *cached == key) {
+                let entry = entries.lru.remove(index).unwrap();
+                let snapshot = Arc::clone(&entry.1);
+                entries.lru.push_front(entry);
+                entries.hits += 1;
+                return Ok(snapshot);
+            }
+            if let Some(slot) = entries.flights.get(&key).cloned() {
+                entries.hits += 1;
+                Some(SnapshotFlight {
+                    cache: self,
+                    key: &key,
+                    slot: Some(slot),
+                })
+            } else {
+                entries.misses += 1;
+                enabled.then(|| SnapshotFlight {
+                    cache: self,
+                    key: &key,
+                    slot: Some(Arc::clone(entries.flights.entry(key.clone()).or_default())),
+                })
+            }
+        };
+        let Some(flight) = flight else {
+            return self.build(load, deadline).await;
+        };
+        flight
+            .slot
+            .as_ref()
+            .unwrap()
+            .get_or_try_init(|| async {
+                let snapshot = self.build(load, deadline).await?;
+                self.admit(&key, &snapshot);
+                Ok(snapshot)
+            })
+            .await
+            .cloned()
+    }
+
+    async fn build(
+        &self,
+        load: impl Future<Output = Result<Snapshot>>,
+        deadline: tokio::time::Instant,
+    ) -> Result<Arc<CachedSnapshot>> {
+        let _permit = match self.builds.try_acquire() {
+            Ok(permit) => permit,
+            Err(_) => {
+                self.builds_waiting.fetch_add(1, Relaxed);
+                let _waiting = WaitingBuild(&self.builds_waiting);
+                tokio::time::timeout_at(deadline, self.builds.acquire())
+                    .await
+                    .map_err(|_| search_timeout())?
+                    .expect("snapshot build semaphore is never closed")
+            }
+        };
+        Ok(Arc::new(CachedSnapshot::new(load.await?, &self.live_bytes)))
+    }
+
+    fn admit(&self, key: &SnapshotKey, snapshot: &Arc<CachedSnapshot>) {
+        let mut entries = self.entries.lock().unwrap();
+        entries.flights.remove(key);
+        let weight = snapshot.weight();
+        let oversize = weight > self.limits.max_bytes;
+        if oversize {
+            entries.oversize_rejections += 1;
+            tracing::info!(repository_id = key.0, commit_id = %key.1, weight,
+                max_bytes = self.limits.max_bytes, "oversize search snapshot");
+        }
+        let (fits, evicted) = self.trim(&mut entries, usize::from(!oversize), key.0, &key.1);
+        if !oversize && fits {
+            entries.lru.push_front((key.clone(), Arc::clone(snapshot)));
+        }
+        drop(entries);
+        drop(evicted);
+    }
+
+    fn trim(
+        &self,
+        entries: &mut SnapshotEntries,
+        additional_entries: usize,
+        repo: i64,
+        id: &str,
+    ) -> (bool, Vec<Arc<CachedSnapshot>>) {
+        let mut live = self.live_bytes.load(Relaxed);
+        let mut evicted = Vec::new();
+        // Dropping a pinned entry would leave its bytes live. Walk from the LRU
+        // end and reclaim only snapshots for which the cache owns the last Arc.
+        for index in (0..entries.lru.len()).rev() {
+            if live <= self.limits.max_bytes
+                && entries.lru.len() + additional_entries <= self.limits.max_entries
+            {
+                break;
+            }
+            if Arc::strong_count(&entries.lru[index].1) == 1 {
+                let (_, snapshot) = entries.lru.remove(index).unwrap();
+                live -= snapshot.weight();
+                evicted.push(snapshot);
+            }
+        }
+        if !evicted.is_empty() {
+            entries.evictions += evicted.len() as u64;
+            tracing::info!(
+                repository_id = repo,
+                commit_id = id,
+                count = evicted.len(),
+                "evicted search snapshots"
+            );
+        }
+        let fits = live <= self.limits.max_bytes
+            && entries.lru.len() + additional_entries <= self.limits.max_entries;
+        (fits, evicted)
+    }
+
+    fn store_coverage(
+        &self,
+        repo: i64,
+        snapshot: &CachedSnapshot,
+        skipped: HashMap<String, String>,
+    ) {
+        let coverage = (Instant::now(), skipped);
+        if coverage.1.capacity() == 0 {
+            let _ = snapshot.complete_coverage.set(coverage);
+            return;
+        }
+        let mut entries = self.entries.lock().unwrap();
+        if snapshot.complete_coverage.get().is_some() {
+            return;
+        }
+        let weight = coverage.1.capacity() * 2 * size_of::<(String, String)>()
+            + coverage
+                .1
+                .iter()
+                .map(|(hash, status)| hash.capacity() + status.capacity())
+                .sum::<usize>();
+        let mut pinned_bytes = 0;
+        let mut cached = false;
+        for (_, entry) in &entries.lru {
+            if Arc::strong_count(entry) > 1 {
+                pinned_bytes += entry.weight();
+            }
+            cached |= std::ptr::eq(entry.as_ref(), snapshot);
+        }
+        // Coverage is a memoization. Skip it if it would push pinned cache
+        // entries alone over budget before they can be reclaimed.
+        if cached && pinned_bytes + weight > self.limits.max_bytes {
+            return;
+        }
+        if snapshot.complete_coverage.set(coverage).is_ok() {
+            snapshot.weight.fetch_add(weight, Relaxed);
+            snapshot.live_bytes.fetch_add(weight, Relaxed);
+        }
+        let (_, evicted) = self.trim(&mut entries, 0, repo, &snapshot.id);
+        drop(entries);
+        drop(evicted);
+    }
+
+    fn metrics(&self) -> Value {
+        let entries = self.entries.lock().unwrap();
+        json!({
+            "hits": entries.hits, "misses": entries.misses, "evictions": entries.evictions,
+            "oversize_rejections": entries.oversize_rejections,
+            "builds_waiting": self.builds_waiting.load(Relaxed),
+            "entries": entries.lru.len(),
+            "cached_bytes": entries.lru.iter().map(|(_, snapshot)| snapshot.weight()).sum::<usize>(),
+            "live_bytes": self.live_bytes.load(Relaxed),
+            "max_entries": self.limits.max_entries, "max_bytes": self.limits.max_bytes,
+            "max_concurrent_builds": self.limits.max_concurrent_builds,
+        })
     }
 }
+
+struct SnapshotFlight<'a> {
+    cache: &'a SnapshotCache,
+    key: &'a SnapshotKey,
+    slot: Option<SnapshotSlot>,
+}
+
+impl Drop for SnapshotFlight<'_> {
+    fn drop(&mut self) {
+        let slot = self.slot.take().unwrap();
+        if slot.get().is_some() {
+            // Publication follows removal from the flight map.
+            return;
+        }
+        let mut entries = self.cache.entries.lock().unwrap();
+        if entries
+            .flights
+            .get(self.key)
+            .is_some_and(|current| Arc::ptr_eq(current, &slot))
+        {
+            if Arc::strong_count(&slot) == 2 {
+                entries.flights.remove(self.key);
+            }
+            // Release this registration before another waiter tests the count.
+            drop(slot);
+        }
+    }
+}
+
+struct WaitingBuild<'a>(&'a AtomicUsize);
+
+impl Drop for WaitingBuild<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
+    }
+}
+
+// 240 bytes per file on 64-bit targets. Count a BTreeMap entry, a reverse
+// HashMap entry with one Vec item, and two Arc refcount headers. Double the
+// layout size to allow for map node/bucket slack, Vec capacity and alignment.
+const SNAPSHOT_FILE_OVERHEAD: usize = 2
+    * (size_of::<(Arc<str>, Arc<str>)>()
+        + size_of::<(Arc<str>, Vec<Arc<str>>)>()
+        + size_of::<Arc<str>>()
+        + 4 * size_of::<usize>());
 
 struct CachedSnapshot {
     id: String,
     files: BTreeMap<Arc<str>, Arc<str>>,
     paths_by_hash: PathsByHash,
     complete_coverage: OnceLock<(Instant, HashMap<String, String>)>,
+    weight: AtomicUsize,
+    live_bytes: Arc<AtomicUsize>,
 }
 
-impl From<Snapshot> for CachedSnapshot {
-    fn from(snapshot: Snapshot) -> Self {
+impl CachedSnapshot {
+    fn new(snapshot: Snapshot, live_bytes: &Arc<AtomicUsize>) -> Self {
+        let mut weight = size_of::<Self>() + 2 * size_of::<usize>() + snapshot.id.capacity();
         let mut paths_by_hash = PathsByHash::new();
         let files = snapshot
             .files
             .into_iter()
             .filter_map(|(path, hash)| {
                 let (path, hash): (Arc<str>, Arc<str>) = (path.into(), hash?.into());
+                weight += path.len() + hash.len() + SNAPSHOT_FILE_OVERHEAD;
                 paths_by_hash
                     .entry(Arc::clone(&hash))
                     .or_default()
@@ -538,16 +802,20 @@ impl From<Snapshot> for CachedSnapshot {
                 Some((path, hash))
             })
             .collect();
+        live_bytes.fetch_add(weight, Relaxed);
         Self {
             id: snapshot.id,
             files,
             paths_by_hash,
             complete_coverage: OnceLock::new(),
+            weight: AtomicUsize::new(weight),
+            live_bytes: Arc::clone(live_bytes),
         }
     }
-}
+    fn weight(&self) -> usize {
+        self.weight.load(Relaxed)
+    }
 
-impl CachedSnapshot {
     fn paths(&self, repo: &Repository, filters: Option<&Options>) -> Cow<'_, PathsByHash> {
         if filters.is_none_or(|options| options.prefix.is_empty() && options.extensions.is_empty())
             && self.files.keys().all(|path| visible(repo, path))
@@ -564,6 +832,12 @@ impl CachedSnapshot {
             }
         }
         Cow::Owned(paths)
+    }
+}
+
+impl Drop for CachedSnapshot {
+    fn drop(&mut self) {
+        self.live_bytes.fetch_sub(self.weight(), Relaxed);
     }
 }
 
@@ -604,15 +878,13 @@ async fn snapshot(
     .await;
     let slot = match resolved {
         Ok(id) => {
-            let slot = cache.slot(repo.id, &id);
-            slot.get_or_try_init(|| async {
-                load_commit(&mut *conn, repo.id, &id)
-                    .await?
-                    .map(|commit| Arc::new(CachedSnapshot::from(commit)))
-                    .ok_or_else(|| commit_not_found(&id))
-            })
-            .await
-            .cloned()
+            cache
+                .get(repo.id, &id, async {
+                    load_commit(&mut *conn, repo.id, &id)
+                        .await?
+                        .ok_or_else(|| commit_not_found(&id))
+                })
+                .await
         }
         Err(error) => Err(error),
     };
@@ -704,6 +976,7 @@ fn small_hash_filter(paths: &PathsByHash) -> Option<Vec<&str>> {
 
 async fn index_coverage<'a>(
     conn: &mut PgConnection,
+    cache: &SnapshotCache,
     repo: i64,
     commit: Option<&CachedSnapshot>,
     paths: &'a PathsByHash,
@@ -760,7 +1033,7 @@ async fn index_coverage<'a>(
     }
     if remaining == 0 {
         // All other hashes are indexed as text. GC retains blobs referenced by commits.
-        let _ = commit.complete_coverage.set((Instant::now(), skipped));
+        cache.store_coverage(repo, commit, skipped);
     }
     Ok(coverage)
 }
@@ -787,7 +1060,15 @@ async fn search(
         || Cow::Owned(PathsByHash::new()),
         |commit| commit.paths(&repo, snapshot_scope.then_some(&options)),
     );
-    let coverage = index_coverage(&mut tx, repo.id, commit, &paths, started).await?;
+    let coverage = index_coverage(
+        &mut tx,
+        &state.search_cache,
+        repo.id,
+        commit,
+        &paths,
+        started,
+    )
+    .await?;
     let commit_id = commit.map(|commit| commit.id.as_str());
     let mut response = json!({
         "query":options.query,"type":options.result_type,"ref":reference,
@@ -1285,20 +1566,228 @@ async fn outline(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::{pending, ready};
 
-    #[test]
-    fn snapshot_cache_is_repository_scoped_and_evicts_the_least_recently_used_slot() {
-        let cache = SnapshotCache::default();
-        let first = cache.slot(1, "same-commit");
-        let second = cache.slot(2, "same-commit");
-        assert!(!Arc::ptr_eq(&first, &second));
-        for repo in 3..=SNAPSHOT_CACHE_SIZE as i64 {
-            cache.slot(repo, "same-commit");
+    fn test_cache(
+        max_entries: usize,
+        max_bytes: usize,
+        max_concurrent_builds: usize,
+    ) -> SnapshotCache {
+        let mut cache = SnapshotCache::new(&config::Search {
+            snapshot_cache: config::SnapshotCache {
+                max_entries,
+                max_bytes,
+                max_concurrent_builds,
+            },
+            ..Default::default()
+        });
+        // Isolate gauges from other unit tests running in this process.
+        cache.live_bytes = Arc::default();
+        cache
+    }
+
+    fn fixture(id: &str, path: String) -> Snapshot {
+        Snapshot {
+            id: id.into(),
+            files: BTreeMap::from([(path, Some("f".repeat(64)))]),
+            ..Default::default()
         }
-        assert!(Arc::ptr_eq(&cache.slot(1, "same-commit"), &first));
-        cache.slot(1, "another-commit");
-        assert!(!Arc::ptr_eq(&cache.slot(2, "same-commit"), &second));
-        assert!(Arc::ptr_eq(&cache.slot(1, "same-commit"), &first));
+    }
+
+    async fn test_snapshot(
+        cache: &SnapshotCache,
+        repo: i64,
+        id: &str,
+        path: String,
+    ) -> Arc<CachedSnapshot> {
+        cache
+            .get(repo, id, ready(Ok(fixture(id, path))))
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn snapshot_cache_is_repository_scoped_and_evicts_least_recently_used_by_count() {
+        let cache = test_cache(2, 8192, 4);
+        let first = test_snapshot(&cache, 1, "same", "first".into()).await;
+        let second = test_snapshot(&cache, 2, "same", "second".into()).await;
+        assert!(!Arc::ptr_eq(&first, &second));
+        let weight = first.weight();
+        drop(second);
+        let hit = cache
+            .get(1, "same", async { panic!("cache miss") })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&first, &hit));
+        drop((first, hit));
+        let third = test_snapshot(&cache, 1, "next", "third".into()).await;
+        assert_eq!(
+            cache.metrics(),
+            json!({
+                "hits": 1, "misses": 3, "evictions": 1, "oversize_rejections": 0, "builds_waiting": 0,
+                "entries": 2, "cached_bytes": weight + third.weight(), "live_bytes": weight + third.weight(),
+                "max_entries": 2, "max_bytes": 8192, "max_concurrent_builds": 4,
+            })
+        );
+        assert_eq!(cache.entries.lock().unwrap().lru[1].0, (1, "same".into()));
+    }
+
+    #[tokio::test]
+    async fn snapshot_cache_counts_oversize_and_other_uncached_live_bytes() {
+        let gauge = Arc::default();
+        let weight = |path| CachedSnapshot::new(fixture("a", path), &gauge).weight();
+        let cache = test_cache(4, weight("a".repeat(400)) + weight("d".into()), 4);
+        drop(test_snapshot(&cache, 1, "a", "a".repeat(400)).await);
+        let pinned = test_snapshot(&cache, 1, "b", "b".repeat(400)).await;
+        assert_eq!(cache.metrics()["evictions"], 1);
+        let oversized = test_snapshot(&cache, 1, "c", "c".repeat(1500)).await;
+        let other = test_snapshot(&cache, 1, "d", "d".into()).await;
+        let metrics = cache.metrics();
+        assert_eq!(metrics["oversize_rejections"], 1);
+        assert_eq!(metrics["entries"], 1);
+        assert_eq!(metrics["cached_bytes"], pinned.weight());
+        assert_eq!(
+            metrics["live_bytes"],
+            pinned.weight() + oversized.weight() + other.weight()
+        );
+        drop((pinned, oversized));
+        // Without the unadmitted d, both b and e would fit.
+        let next = test_snapshot(&cache, 1, "e", "e".into()).await;
+        assert_eq!(cache.metrics()["evictions"], 2);
+        assert_eq!(cache.metrics()["entries"], 1);
+        drop(other);
+        assert_eq!(cache.metrics()["live_bytes"], next.weight());
+        assert_eq!(
+            cache.metrics()["live_bytes"],
+            cache.metrics()["cached_bytes"]
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshot_cache_either_zero_limit_disables_reuse() {
+        for (max_entries, max_bytes) in [(0, 8192), (2, 0)] {
+            let cache = test_cache(max_entries, max_bytes, 2);
+            let load = || async {
+                tokio::task::yield_now().await;
+                Ok(fixture("a", "file".into()))
+            };
+            let (first, second) =
+                tokio::join!(cache.get(1, "a", load()), cache.get(1, "a", load()));
+            let (first, second) = (first.unwrap(), second.unwrap());
+            assert!(!Arc::ptr_eq(&first, &second));
+            assert_eq!(cache.metrics()["misses"], 2);
+            assert_eq!(cache.metrics()["entries"], 0);
+            assert_eq!(
+                cache.metrics()["live_bytes"],
+                first.weight() + second.weight()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn snapshot_cache_adds_coverage_weight_once_and_trims() {
+        let fixture_weight =
+            CachedSnapshot::new(fixture("a", "a".repeat(300)), &Arc::default()).weight();
+        let cache = test_cache(4, 2 * fixture_weight, 4);
+        drop(test_snapshot(&cache, 1, "a", "a".repeat(300)).await);
+        let snapshot = test_snapshot(&cache, 1, "b", "b".repeat(300)).await;
+        assert_eq!(cache.metrics()["entries"], 2);
+        let base = snapshot.weight();
+        let skipped = HashMap::from([("f".repeat(64), "binary".into())]);
+        cache.store_coverage(1, &snapshot, skipped.clone());
+        cache.store_coverage(1, &snapshot, skipped);
+        assert!(snapshot.weight() > base);
+        assert_eq!(cache.metrics()["entries"], 1);
+        assert_eq!(cache.metrics()["cached_bytes"], snapshot.weight());
+        assert_eq!(cache.metrics()["live_bytes"], snapshot.weight());
+        drop(snapshot);
+        let gauge = Arc::clone(&cache.live_bytes);
+        drop(cache);
+        assert_eq!(gauge.load(Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn snapshot_cache_preserves_flights_and_build_bound_under_pressure() {
+        use tokio::sync::Barrier;
+
+        let cache = test_cache(1, 900, 2);
+        let uncached = test_cache(0, 900, 2);
+        let start = Barrier::new(24);
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let loads: [AtomicUsize; 3] = Default::default();
+        let requests = (0..24).map(|index| {
+            let (cache, start, active, peak, loads) = (&cache, &start, &active, &peak, &loads);
+            async move {
+                let commit = index % loads.len();
+                let id = commit.to_string();
+                start.wait().await;
+                cache
+                    .get(1, &id, async {
+                        loads[commit].fetch_add(1, Relaxed);
+                        peak.fetch_max(active.fetch_add(1, Relaxed) + 1, Relaxed);
+                        // Let every request reach its flight before any build finishes.
+                        tokio::task::yield_now().await;
+                        active.fetch_sub(1, Relaxed);
+                        Ok(fixture(&id, "needle".repeat(100)))
+                    })
+                    .await
+                    .unwrap()
+            }
+        });
+        let results = tokio::time::timeout(
+            Duration::from_secs(5),
+            futures_util::future::join_all(requests),
+        )
+        .await
+        .unwrap();
+        assert_eq!(peak.load(Relaxed), 2);
+        for (commit, load) in loads.iter().enumerate() {
+            let id = commit.to_string();
+            let baseline = test_snapshot(&uncached, 1, &id, "needle".repeat(100)).await;
+            for item in results.iter().skip(commit).step_by(loads.len()) {
+                assert!(Arc::ptr_eq(item, &results[commit]));
+                assert_eq!(item.id, baseline.id);
+                let search = |snapshot: &CachedSnapshot| {
+                    path_matches(
+                        snapshot.files.keys().map(AsRef::as_ref),
+                        &Options::parse(Some("q=needle&type=path")).unwrap(),
+                        Some(&snapshot.id),
+                    )
+                };
+                assert_eq!(search(item), search(&baseline));
+            }
+            assert_eq!(load.load(Relaxed), 1);
+        }
+        drop(results);
+        assert_eq!(cache.metrics()["oversize_rejections"], 3);
+        assert_eq!(cache.metrics()["builds_waiting"], 0);
+        assert_eq!(
+            cache.metrics()["live_bytes"],
+            cache.metrics()["cached_bytes"]
+        );
+        assert_eq!(uncached.metrics()["entries"], 0);
+    }
+
+    #[tokio::test]
+    async fn snapshot_cache_cleans_up_cancelled_build_waiters() {
+        let cache = test_cache(2, 8192, 1);
+        let permit = cache.builds.acquire().await.unwrap();
+        let mut builder = Box::pin(cache.get(1, "queued", pending()));
+        let mut waiter = Box::pin(cache.get(1, "queued", pending()));
+        assert!(futures_util::poll!(&mut builder).is_pending());
+        assert!(futures_util::poll!(&mut waiter).is_pending());
+        assert_eq!(cache.metrics()["builds_waiting"], 1);
+        drop(builder);
+        assert_eq!(cache.metrics()["builds_waiting"], 0);
+        assert!(futures_util::poll!(&mut waiter).is_pending());
+        assert_eq!(cache.metrics()["builds_waiting"], 1);
+        drop(waiter);
+        assert!(cache.entries.lock().unwrap().flights.is_empty());
+        assert_eq!(cache.metrics()["builds_waiting"], 0);
+        drop(permit);
+        test_snapshot(&cache, 1, "queued", "file".into()).await;
+        assert_eq!(cache.metrics()["entries"], 1);
     }
 
     #[test]

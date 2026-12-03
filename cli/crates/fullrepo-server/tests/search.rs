@@ -6,6 +6,7 @@ use fullrepo_server::{
     search::{index_pending, index_pending_batch},
     AppState,
 };
+use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
 use serde_json::{json, Value};
 use sqlx::{Connection, PgConnection, PgPool};
 use std::{
@@ -15,6 +16,54 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{watch, Notify};
+
+const SNAPSHOT_CACHE_ENDPOINT: &str = "/api/admin/search/snapshot-cache";
+
+fn snapshot_cache_admin(http: &Http) -> Auth {
+    http.user_from(Spec::new("sub-cache-admin", "root@contract.test"))
+        .jwt()
+}
+
+fn snapshot_cache_metrics(http: &Http, auth: &Auth) -> Value {
+    http.req("GET", SNAPSHOT_CACHE_ENDPOINT)
+        .auth(auth)
+        .send()
+        .ok()
+}
+
+fn metric(metrics: &Value, key: &str) -> u64 {
+    metrics[key]
+        .as_u64()
+        .unwrap_or_else(|| panic!("missing numeric metric {key}: {metrics}"))
+}
+
+#[tokio::test]
+async fn snapshot_cache_metrics_require_platform_admin() {
+    run(|http| {
+        let repo = http.new_repo();
+        http.req("GET", SNAPSHOT_CACHE_ENDPOINT)
+            .auth(&repo.owner.jwt())
+            .send()
+            .expect(403);
+        let mut metrics = snapshot_cache_metrics(&http, &snapshot_cache_admin(&http));
+        // Other test servers in this process can hold live snapshots.
+        assert!(metrics
+            .as_object_mut()
+            .unwrap()
+            .remove("live_bytes")
+            .unwrap()
+            .is_u64());
+        assert_eq!(
+            metrics,
+            json!({
+                "hits": 0, "misses": 0, "evictions": 0, "oversize_rejections": 0,
+                "builds_waiting": 0, "entries": 0, "cached_bytes": 0,
+                "max_entries": 16, "max_bytes": 134217728, "max_concurrent_builds": 4,
+            })
+        );
+    })
+    .await;
+}
 
 fn coverage(pending: usize, binary: usize, too_large: usize, error: usize, paths: Value) -> Value {
     json!({"pending":pending,"skipped":{"binary":binary,"tooLarge":too_large,"error":error},
@@ -1008,16 +1057,20 @@ async fn expensive_nested_regex_is_bounded_by_statement_timeout() {
     );
 }
 
-fn bench_setting(name: &str, default: usize) -> usize {
+fn integer_setting(name: &str, default: usize) -> usize {
     match std::env::var(name) {
         Ok(value) => value
             .parse::<usize>()
-            .ok()
-            .filter(|&n| n > 0)
-            .unwrap_or_else(|| panic!("{name} must be a positive integer")),
+            .unwrap_or_else(|_| panic!("{name} must be an unsigned integer")),
         Err(std::env::VarError::NotPresent) => default,
         Err(error) => panic!("{name}: {error}"),
     }
+}
+
+fn bench_setting(name: &str, default: usize) -> usize {
+    let value = integer_setting(name, default);
+    assert!(value > 0, "{name} must be a positive integer");
+    value
 }
 
 const BENCH_PATH: &str = "src/benchmark_needle.rs";
@@ -1119,13 +1172,17 @@ const LEDGER_BATCH_{i}: usize = 128;
     .unwrap()
 }
 
-const BENCH_SEARCHES: [(&str, &str, &str, &str); 5] = [
+type BenchSearch = (&'static str, &'static str, &'static str, &'static str);
+
+const BENCH_SEARCHES: [BenchSearch; 5] = [
     ("code_text", "code", "text", "benchmark_needle"),
     ("code_regex", "code", "regex", "^fn benchmark_needle"),
     ("symbol", "symbol", "text", "benchmark_needle"),
     ("path", "path", "text", "benchmark_needle"),
     ("all", "all", "text", "benchmark_needle"),
 ];
+const SNAPSHOT_SEARCHES: [BenchSearch; 3] =
+    [BENCH_SEARCHES[0], BENCH_SEARCHES[3], BENCH_SEARCHES[2]];
 const MIXED_PUSHES: usize = 20;
 const MIXED_FILES: usize = 200;
 const SAMPLE_MS: u64 = 250;
@@ -1186,18 +1243,28 @@ fn bench_search(
     endpoint: &str,
     token: &str,
     reference: &str,
-    (_, kind, mode, term): (&str, &str, &str, &str),
+    search: BenchSearch,
 ) -> BenchSample {
     bench_http(
-        agent
-            .get(endpoint)
-            .set("Authorization", token)
-            .query("type", kind)
-            .query("mode", mode)
-            .query("q", term)
-            .query("ref", reference),
+        search_request(agent, endpoint, token, reference, search),
         None,
     )
+}
+
+fn search_request(
+    agent: &ureq::Agent,
+    endpoint: &str,
+    token: &str,
+    reference: &str,
+    (_, kind, mode, term): BenchSearch,
+) -> ureq::Request {
+    agent
+        .get(endpoint)
+        .set("Authorization", token)
+        .query("type", kind)
+        .query("mode", mode)
+        .query("q", term)
+        .query("ref", reference)
 }
 
 fn bench_latency(samples: &[BenchSample]) -> Value {
@@ -1225,8 +1292,8 @@ fn bench_latency(samples: &[BenchSample]) -> Value {
     })
 }
 
-fn bench_search_report(samples: &[Vec<BenchSample>; BENCH_SEARCHES.len()]) -> Value {
-    BENCH_SEARCHES
+fn bench_search_report(searches: &[BenchSearch], samples: &[Vec<BenchSample>]) -> Value {
+    searches
         .iter()
         .zip(samples)
         .map(|((label, ..), samples)| (label.to_string(), bench_latency(samples)))
@@ -1236,7 +1303,8 @@ fn bench_search_report(samples: &[Vec<BenchSample>; BENCH_SEARCHES.len()]) -> Va
 
 async fn bench_clients(
     repo: &Repo,
-    reference: &str,
+    references: &[&str],
+    searches: &'static [BenchSearch],
     users: usize,
     rounds: usize,
     writer: Option<(Arc<Notify>, watch::Receiver<bool>)>,
@@ -1245,27 +1313,33 @@ async fn bench_clients(
     let token = format!("Bearer {}", repo.owner.access);
     let started = Instant::now();
     let (ready, done) = writer.unzip();
-    let reference = reference.to_owned();
+    let references = references.iter().map(|&r| r.to_owned()).collect::<Vec<_>>();
     let samples = tokio::task::spawn_blocking(move || {
         // Keep blocking HTTP clients off Tokio's blocking pool, which the indexer uses.
         let start = Barrier::new(users);
         std::thread::scope(|scope| {
             let jobs = (0..users)
                 .map(|client| {
-                    let (endpoint, token, reference, done) = (&endpoint, &token, &reference, &done);
+                    let (endpoint, token, references, done) =
+                        (&endpoint, &token, &references, &done);
                     let (ready, start) = (&ready, &start);
                     scope.spawn(move || {
                         let agent = bench_agent();
+                        let mut rng = StdRng::seed_from_u64(client as u64);
                         start.wait();
                         if let Some(ready) = ready.as_ref().filter(|_| client == 0) {
                             ready.notify_one();
                         }
-                        let mut timings = BENCH_SEARCHES.map(|_| Vec::with_capacity(rounds));
+                        let mut timings = searches
+                            .iter()
+                            .map(|_| Vec::with_capacity(rounds))
+                            .collect::<Vec<_>>();
                         let mut completed = 0;
                         while completed < rounds
                             || done.as_ref().is_some_and(|done| !*done.borrow())
                         {
-                            for (sample, search) in timings.iter_mut().zip(BENCH_SEARCHES) {
+                            for (sample, &search) in timings.iter_mut().zip(searches) {
+                                let reference = references.choose(&mut rng).unwrap();
                                 sample
                                     .push(bench_search(&agent, endpoint, token, reference, search));
                             }
@@ -1275,7 +1349,7 @@ async fn bench_clients(
                     })
                 })
                 .collect::<Vec<_>>();
-            let mut samples = BENCH_SEARCHES.map(|_| Vec::new());
+            let mut samples = searches.iter().map(|_| Vec::new()).collect::<Vec<_>>();
             for job in jobs {
                 for (combined, client) in samples.iter_mut().zip(job.join().unwrap()) {
                     combined.extend(client);
@@ -1289,7 +1363,7 @@ async fn bench_clients(
     let elapsed = started.elapsed().as_secs_f64();
     let requests: usize = samples.iter().map(Vec::len).sum();
     json!({
-        "search": bench_search_report(&samples),
+        "search": bench_search_report(searches, &samples),
         "requests": requests,
         "requests_per_second": requests as f64 / elapsed,
         "elapsed_seconds": elapsed,
@@ -1319,6 +1393,181 @@ async fn bench_index_all(state: &AppState) -> anyhow::Result<usize> {
             return Ok(total);
         }
         total += count;
+    }
+}
+
+async fn push_snapshot_history(
+    repo: Repo,
+    mut head: Cm,
+    commits: usize,
+    files_per_commit: usize,
+) -> (Repo, Cm, Vec<String>) {
+    tokio::task::spawn_blocking(move || {
+        let mut refs = Vec::with_capacity(commits);
+        for version in 0..commits {
+            let needle = format!("fn benchmark_needle_{version}() {{}}\n");
+            let service = format!("fn benchmark_needle_service_{version}() {{}}\n");
+            let changes = [
+                (BENCH_PATH, needle.as_bytes()),
+                ("src/service_00001.rs", service.as_bytes()),
+            ];
+            let next = bench_commit(
+                &head,
+                "main",
+                &format!("snapshot cache fixture {version}"),
+                &changes[..files_per_commit],
+            );
+            push_ok(&repo, "main", Some(&head.id), &[&next]);
+            refs.push(next.id.clone());
+            head = next;
+        }
+        (repo, head, refs)
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn snapshot_cache_concurrent_searches() {
+    const CHILD: &str = "FULLREPO_SNAPSHOT_CACHE_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // The live-bytes gauge is process-wide. Run alone without serializing the suite.
+        let output = tokio::time::timeout(
+            Duration::from_secs(90),
+            tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "snapshot_cache_concurrent_searches"])
+                .env(CHILD, "1")
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .expect("concurrent snapshot cache test exceeded 90 seconds")
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+
+    const FILES: usize = 300;
+    const COMMITS: usize = 8;
+    const CLIENTS: usize = 16;
+    const SEARCHES: usize = 10;
+    const MAX_BYTES: usize = 200 * 1024;
+    let server = Server::start_config(|config| {
+        let limits = &mut config.fullrepo.search.snapshot_cache;
+        limits.max_entries = 2;
+        limits.max_bytes = MAX_BYTES;
+        limits.max_concurrent_builds = 2;
+    })
+    .await;
+    let (repo, initial) = seed_benchmark(&server, FILES).await;
+    let (repo, _, refs) = push_snapshot_history(repo, initial, COMMITS, 2).await;
+    assert_eq!(
+        bench_index_all(&server.state).await.unwrap(),
+        FILES + 2 * COMMITS
+    );
+
+    // Serve the same repository and credentials through a second router with its own cache.
+    let mut config = (*server.state.config).clone();
+    config.fullrepo.search.snapshot_cache.max_entries = 0;
+    let uncached = AppState::new(server.state.pool.clone(), config)
+        .unwrap()
+        .router()
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let uncached_endpoint = format!(
+        "http://{}{}",
+        listener.local_addr().unwrap(),
+        repo.api("/search")
+    );
+    let uncached_server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            uncached.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let metrics = tokio::task::spawn_blocking(move || {
+        let endpoint = format!("{}{}", repo.http.base(), repo.api("/search"));
+        let token = format!("Bearer {}", repo.owner.access);
+        let search =
+            |agent: &ureq::Agent, endpoint: &str, reference: &str, query: BenchSearch| -> Value {
+                search_request(agent, endpoint, &token, reference, query)
+                    .call()
+                    .unwrap_or_else(|error| panic!("{} search at {reference}: {error}", query.0))
+                    .into_json()
+                    .unwrap()
+            };
+        let agent = bench_agent();
+        let expected: Vec<_> = refs
+            .iter()
+            .map(|reference| {
+                SNAPSHOT_SEARCHES.map(|query| {
+                    let response = search(&agent, &uncached_endpoint, reference, query);
+                    assert_eq!(response["commit"], *reference);
+                    assert_eq!(response["index"]["pending"], 0);
+                    assert!(response[query.1]["total"].as_u64().unwrap() > 0);
+                    response
+                })
+            })
+            .collect();
+
+        let start = Barrier::new(CLIENTS);
+        std::thread::scope(|scope| {
+            for client in 0..CLIENTS {
+                let (start, endpoint, refs, expected, search) =
+                    (&start, &endpoint, &refs, &expected, &search);
+                scope.spawn(move || {
+                    let mut rng = StdRng::seed_from_u64(client as u64);
+                    let mut order: Vec<_> = (0..COMMITS).collect();
+                    order.shuffle(&mut rng);
+                    order.extend((COMMITS..SEARCHES).map(|_| rng.gen_range(0..COMMITS)));
+                    let agent = bench_agent();
+                    start.wait();
+                    for commit in order {
+                        let kind = rng.gen_range(0..SNAPSHOT_SEARCHES.len());
+                        let query = SNAPSHOT_SEARCHES[kind];
+                        assert_eq!(
+                            search(&agent, endpoint, &refs[commit], query),
+                            expected[commit][kind],
+                            "client {client}, {} search at {}",
+                            query.0,
+                            refs[commit],
+                        );
+                    }
+                });
+            }
+        });
+        repo.http
+            .req("GET", SNAPSHOT_CACHE_ENDPOINT)
+            .auth(&repo.owner.jwt())
+            .send()
+            .expect(403);
+        snapshot_cache_metrics(&repo.http, &snapshot_cache_admin(&repo.http))
+    })
+    .await;
+    uncached_server.abort();
+    let _ = uncached_server.await;
+    server.close().await;
+    let metrics = metrics.unwrap();
+    assert_eq!(
+        metric(&metrics, "live_bytes"),
+        metric(&metrics, "cached_bytes"),
+        "{metrics}"
+    );
+    assert!(metric(&metrics, "entries") <= 2, "{metrics}");
+    assert!(
+        metric(&metrics, "cached_bytes") <= MAX_BYTES as u64,
+        "{metrics}"
+    );
+    for counter in ["evictions", "misses", "hits"] {
+        assert!(metric(&metrics, counter) > 0, "{metrics}");
     }
 }
 
@@ -1454,7 +1703,8 @@ async fn bench_mixed(
     let (mut search, (pushes, last_success), drain) = tokio::join!(
         bench_clients(
             &repo,
-            "main",
+            &["main"],
+            &BENCH_SEARCHES,
             users,
             rounds,
             Some((ready.clone(), finished.clone()))
@@ -1512,6 +1762,86 @@ async fn bench_process() -> Option<(f64, f64)> {
     let rss_kib: f64 = values.next()?.parse().ok()?;
     let cpu_pct: f64 = values.next()?.parse().ok()?;
     Some((rss_kib / 1024.0, cpu_pct))
+}
+
+async fn bench_cache_metrics(http: &Http, admin: &Auth) -> Value {
+    let (http, admin) = (http.clone(), admin.clone());
+    tokio::task::spawn_blocking(move || snapshot_cache_metrics(&http, &admin))
+        .await
+        .unwrap()
+}
+
+async fn bench_sample_cache(
+    http: &Http,
+    admin: &Auth,
+    before: &Value,
+    mut done: watch::Receiver<bool>,
+) -> Value {
+    const GAUGES: [&str; 4] = ["entries", "cached_bytes", "live_bytes", "builds_waiting"];
+    let mut peaks = GAUGES.map(|key| metric(before, key));
+    let mut rss = BenchGauge::default();
+    let mut interval = tokio::time::interval(Duration::from_millis(SAMPLE_MS));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let after = loop {
+        let finished = tokio::select! {
+            biased;
+            _ = done.wait_for(|done| *done) => true,
+            _ = interval.tick() => false,
+        };
+        let (metrics, process) = tokio::join!(bench_cache_metrics(http, admin), bench_process());
+        if let Some((rss_mib, _)) = process {
+            rss.record(rss_mib);
+        }
+        for (key, peak) in GAUGES.into_iter().zip(&mut peaks) {
+            *peak = (*peak).max(metric(&metrics, key));
+        }
+        if finished {
+            break metrics;
+        }
+    };
+    let deltas = ["hits", "misses", "evictions", "oversize_rejections"]
+        .into_iter()
+        .map(|key| (key, metric(&after, key) - metric(before, key)))
+        .collect::<BTreeMap<_, _>>();
+    let limits = ["max_entries", "max_bytes", "max_concurrent_builds"]
+        .into_iter()
+        .map(|key| (key, metric(before, key)))
+        .collect::<BTreeMap<_, _>>();
+    json!({
+        "rss_mib": rss.report(),
+        "cache_peaks": GAUGES.into_iter().zip(peaks).collect::<BTreeMap<_, _>>(),
+        "cache_deltas": deltas,
+        "cache_limits": limits,
+    })
+}
+
+async fn bench_snapshot_history(
+    server: &Server,
+    repo: &Repo,
+    refs: &[String],
+    users: usize,
+    rounds: usize,
+) -> Value {
+    let http = Http::new(server);
+    let admin = tokio::task::spawn_blocking({
+        let http = http.clone();
+        move || snapshot_cache_admin(&http)
+    })
+    .await
+    .unwrap();
+    let before = bench_cache_metrics(&http, &admin).await;
+    let (stop, done) = watch::channel(false);
+    let references: Vec<_> = refs.iter().map(String::as_str).collect();
+    let workload = async {
+        let result =
+            bench_clients(repo, &references, &SNAPSHOT_SEARCHES, users, rounds, None).await;
+        stop.send_replace(true);
+        result
+    };
+    let (mut result, resources) =
+        tokio::join!(workload, bench_sample_cache(&http, &admin, &before, done));
+    result["resources"] = resources;
+    result
 }
 
 async fn bench_sampler(
@@ -1868,12 +2198,16 @@ fn bench_print(report: &Value) {
     );
     println!("{}", report["cold_definition"].as_str().unwrap());
     println!("{}", report["measurement_notes"].as_str().unwrap());
-    for phase in ["seed", "cold", "warm", "mixed"] {
+    for phase in ["seed", "commit_working_set", "cold", "warm", "mixed"] {
         let result = &report[phase];
         if result.is_null() {
             continue;
         }
-        println!("\n{phase}");
+        if phase == "commit_working_set" {
+            println!("\nRandom searches across {} commits", settings["commits"]);
+        } else {
+            println!("\n{phase}");
+        }
         if let Some(searches) = result["search"].as_object() {
             println!(
                 "  {:<11} {:>8} {:>8} {:>8} {:>8} {:>14}",
@@ -1920,6 +2254,7 @@ fn bench_print(report: &Value) {
             serde_json::to_string_pretty(plan).unwrap()
         );
     }
+    println!("\nSnapshot cache metrics {}", report["snapshot_cache"]);
     println!("=== End search benchmark ===");
     println!("BENCH_JSON {report}");
     println!(
@@ -1938,9 +2273,24 @@ async fn search_benchmark() {
     let files = bench_setting("FULLREPO_SEARCH_BENCH_FILES", 3000);
     let users = bench_setting("FULLREPO_SEARCH_BENCH_USERS", 1);
     let rounds = bench_setting("FULLREPO_SEARCH_BENCH_ROUNDS", 10);
+    let commits = integer_setting("FULLREPO_SEARCH_BENCH_COMMITS", 0);
     let mixed = bench_enabled("FULLREPO_SEARCH_BENCH_MIXED");
     let duplicate = bench_enabled("FULLREPO_SEARCH_BENCH_DUP");
-    let server = Server::start().await;
+    // The test server uses Config::default instead of the production CLI config loader.
+    let server = Server::start_config(|config| {
+        let limits = &mut config.fullrepo.search.snapshot_cache;
+        limits.max_entries = integer_setting(
+            "FULLREPO_SEARCH_SNAPSHOT_CACHE_MAX_ENTRIES",
+            limits.max_entries,
+        );
+        limits.max_bytes =
+            integer_setting("FULLREPO_SEARCH_SNAPSHOT_CACHE_MAX_BYTES", limits.max_bytes);
+        limits.max_concurrent_builds = bench_setting(
+            "FULLREPO_SEARCH_SNAPSHOT_CACHE_MAX_CONCURRENT_BUILDS",
+            limits.max_concurrent_builds,
+        );
+    })
+    .await;
     let pool = &server.state.pool;
     let ((repo, original, indexed), seed_resources) = bench_phase(pool, async {
         let (repo, original) = seed_benchmark(&server, files).await;
@@ -1959,7 +2309,16 @@ async fn search_benchmark() {
     .unwrap();
     assert_eq!(hashes.len(), files);
 
-    let (repo, head, refs) = bench_cold_refs(repo, original.clone()).await;
+    let footprint = bench_footprint(pool, repo_id).await;
+    let (repo, history_head, commit_working_set) = if commits > 0 {
+        let (repo, head, refs) = push_snapshot_history(repo, original.clone(), commits, 1).await;
+        assert_eq!(bench_index_all(&server.state).await.unwrap(), commits);
+        let report = bench_snapshot_history(&server, &repo, &refs, users, rounds).await;
+        (repo, head, report)
+    } else {
+        (repo, original.clone(), Value::Null)
+    };
+    let (repo, head, refs) = bench_cold_refs(repo, history_head).await;
     let (cold, cold_resources) = bench_phase(pool, async {
         let endpoint = format!("{}{}", repo.http.base(), repo.api("/search"));
         let token = format!("Bearer {}", repo.owner.access);
@@ -1975,17 +2334,19 @@ async fn search_benchmark() {
                     search,
                 )]
             });
-            bench_search_report(&samples)
+            bench_search_report(&BENCH_SEARCHES, &samples)
         })
         .await
         .unwrap()
     })
     .await;
-    let (mut warm, warm_resources) =
-        bench_phase(pool, bench_clients(&repo, &head.id, users, rounds, None)).await;
+    let (mut warm, warm_resources) = bench_phase(
+        pool,
+        bench_clients(&repo, &[&head.id], &BENCH_SEARCHES, users, rounds, None),
+    )
+    .await;
     warm["resources"] = warm_resources;
     let explain = bench_explain(pool, repo_id, &hashes).await;
-    let footprint = bench_footprint(pool, repo_id).await;
     let repo = Arc::new(repo);
     let mixed_report = if mixed {
         let (mut result, resources) = bench_phase(
@@ -2015,22 +2376,31 @@ async fn search_benchmark() {
     } else {
         Value::Null
     };
+    let http = Http::new(&server);
+    let snapshot_cache = tokio::task::spawn_blocking(move || {
+        snapshot_cache_metrics(&http, &snapshot_cache_admin(&http))
+    })
+    .await
+    .unwrap();
     server.close().await;
     bench_print(&json!({
         "settings": {
-            "files": files, "users": users, "rounds": rounds, "sample_interval_ms": SAMPLE_MS,
+            "files": files, "users": users, "rounds": rounds, "commits": commits,
+            "sample_interval_ms": SAMPLE_MS,
             "runtime_worker_threads": tokio::runtime::Handle::current().metrics().num_workers(),
             "mixed_enabled": mixed, "mixed_pushes": MIXED_PUSHES, "mixed_files_per_push": MIXED_FILES,
             "duplicate_enabled": duplicate,
         },
-        "cold_definition": "Cold is the first search for a distinct, freshly seeded commit per kind on a newly started server. PostgreSQL buffers and the OS cache can already be warm.",
+        "cold_definition": "Cold is the first search for a distinct, freshly seeded commit per kind. PostgreSQL buffers and the OS cache can already be warm.",
         "measurement_notes": "HTTP timings include response bodies and failed attempts. ps CPU% is OS-reported. PostgreSQL counters cover the test database and can include other sessions and boundary queries. Size deltas use allocated relation bytes.",
         "seed": {"indexed_blobs": indexed, "resources": seed_resources},
+        "commit_working_set": commit_working_set,
         "cold": {"search": cold, "resources": cold_resources},
         "warm": warm,
         "mixed": mixed_report,
         "footprint": footprint,
         "duplication": duplication,
         "explain": explain,
+        "snapshot_cache": snapshot_cache,
     }));
 }
