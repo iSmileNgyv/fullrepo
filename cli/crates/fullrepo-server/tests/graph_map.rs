@@ -1,5 +1,4 @@
 //! Repository map and dependency graph: builds, endpoints, MCP tools and repository isolation.
-//! Tests marked `needs M part A` depend on the real analyzers and are ignored until they are merged.
 mod common;
 
 use common::*;
@@ -952,7 +951,6 @@ fn has(items: &[Value], expected: Value) -> bool {
 }
 
 #[tokio::test]
-#[ignore = "needs M part A"]
 async fn real_analysis_links_imports_references_and_impact() {
     let server = Server::start().await;
     let http = Http::new(&server);
@@ -996,17 +994,18 @@ async fn real_analysis_links_imports_references_and_impact() {
         let dynamic = graph(&repo, "file", &[("path", "src/dyn.ts")]);
         assert_eq!(listed(&dynamic, "dynamic").len(), 1, "{dynamic}");
 
-        // PHP: PSR-4 resolution; a method call on a variable is at most a candidate.
+        // PHP: PSR-4 resolution; a method call on a variable is never guessed.
         let notify = graph(&repo, "file", &[("path", "app/Controller/Notify.php")]);
         assert!(has(&listed(&notify, "imports"), json!({"status":"exact","paths":["app/Service/Mailer.php"]})), "{notify}");
         assert!(has(&listed(&notify, "uses"), json!({"path":"app/Service/Mailer.php","symbol":"Mailer","confidence":"resolved"})));
         let mailer = graph(&repo, "file", &[("path", "app/Service/Mailer.php")]);
         assert!(!has(&listed(&mailer, "usedBy"), json!({"toSymbol":"Mailer.send"})));
         let guessed = graph(&repo, "file", &[("path", "app/Service/Mailer.php"), ("include", "candidates")]);
-        assert!(has(&listed(&guessed, "usedBy"), json!({"path":"app/Controller/Notify.php","toSymbol":"Mailer.send","confidence":"candidate"})), "{guessed}");
+        // A method call on a variable of unknown type is not guessed at all, not even as a candidate.
+        assert!(!has(&listed(&guessed, "usedBy"), json!({"path":"app/Controller/Notify.php","toSymbol":"Mailer.send"})), "{guessed}");
         let impact = graph(&repo, "impact", &[("symbol", "app/Service/Mailer.php#Mailer.send"), ("include", "candidates")]);
         assert!(listed(&impact, "impacted").iter().all(|hit| hit["confidence"] != "candidate"));
-        assert!(has(&listed(&impact, "candidates"), json!({"path":"app/Controller/Notify.php","confidence":"candidate"})), "{impact}");
+        assert!(!has(&listed(&impact, "candidates"), json!({"path":"app/Controller/Notify.php"})), "{impact}");
 
         // Rust: module tree and `use crate::…`.
         let lib = graph(&repo, "file", &[("path", "src/lib.rs")]);
@@ -1020,7 +1019,6 @@ async fn real_analysis_links_imports_references_and_impact() {
 }
 
 #[tokio::test]
-#[ignore = "needs M part A"]
 async fn real_analysis_incremental_graph_equals_a_full_build() {
     let server = Server::start().await;
     let http = Http::new(&server);
@@ -1118,7 +1116,6 @@ async fn real_analysis_incremental_graph_equals_a_full_build() {
 }
 
 #[tokio::test]
-#[ignore = "needs M part A"]
 async fn real_analysis_compare_impact_uses_symbol_ranges_removed_symbols_and_deletions() {
     let server = Server::start().await;
     let http = Http::new(&server);
@@ -1195,7 +1192,6 @@ async fn real_analysis_compare_impact_uses_symbol_ranges_removed_symbols_and_del
 }
 
 #[tokio::test]
-#[ignore = "needs M part A"]
 async fn real_analysis_never_links_across_repositories() {
     let server = Server::start().await;
     let http = Http::new(&server);
@@ -1266,7 +1262,6 @@ async fn real_analysis_never_links_across_repositories() {
 }
 
 #[tokio::test]
-#[ignore = "needs M part A"]
 async fn real_analysis_mcp_tools_answer_with_the_same_facts_as_rest() {
     let server = Server::start().await;
     let http = Http::new(&server);
@@ -1318,7 +1313,7 @@ async fn real_analysis_mcp_tools_answer_with_the_same_facts_as_rest() {
         );
         assert_eq!(
             map["result"]["structuredContent"]["coverage"]["analyzed"],
-            15
+            12
         );
     })
     .await;

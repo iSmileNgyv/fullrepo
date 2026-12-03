@@ -241,14 +241,6 @@
           "confidence": "resolved"
         },
         {
-          "from_symbol": 0,
-          "line": 10,
-          "kind": "call",
-          "to_path": "packages/ui/src/index.ts",
-          "to_symbol": 0,
-          "confidence": "candidate"
-        },
-        {
           "line": 12,
           "kind": "import",
           "to_path": "src/boot.ts",
@@ -288,13 +280,21 @@
         "@example/ui/index.mts",
         "@example/ui/index.ts",
         "@example/ui/index.tsx",
+        "Cargo.toml",
+        "composer.json",
         "config/base",
         "config/base.json",
+        "package.json",
         "packages/ui/package.json",
         "packages/ui/src/index.ts",
+        "pyproject.toml",
+        "src/Cargo.toml",
         "src/boot",
         "src/boot.ts",
+        "src/composer.json",
         "src/jsconfig.json",
+        "src/package.json",
+        "src/pyproject.toml",
         "src/shape.ts",
         "src/tools",
         "src/tools.cjs",
@@ -306,13 +306,16 @@
         "src/tools.mts",
         "src/tools.ts",
         "src/tools.tsx",
+        "src/tools/Cargo.toml",
+        "src/tools/composer.json",
         "src/tools/index.ts",
+        "src/tools/package.json",
+        "src/tools/pyproject.toml",
         "src/tsconfig.json",
         "tsconfig.json"
       ],
       "deps_names": [
-        "duplicate",
-        "paint"
+        "duplicate"
       ]
     }
   },

@@ -245,24 +245,18 @@
         },
         {
           "from_symbol": 2,
-          "line": 13,
+          "line": 14,
           "kind": "call",
-          "to_path": "app/src/net.rs",
+          "to_path": "app/src/renamed.rs",
           "to_symbol": 1,
           "confidence": "candidate"
-        }
-      ],
-      "ambiguous": [
-        {
-          "name": "duplicate",
-          "line": 14,
-          "definitions": 2
         }
       ],
       "deps_paths": [
         "Cargo.toml",
         "app/Cargo.toml",
         "app/src/Cargo.toml",
+        "app/src/composer.json",
         "app/src/lib.rs",
         "app/src/main.rs",
         "app/src/net.rs",
@@ -272,21 +266,25 @@
         "app/src/net/http/request/mod.rs",
         "app/src/net/src/lib.rs",
         "app/src/net/src/main.rs",
+        "app/src/package.json",
+        "app/src/pyproject.toml",
         "app/src/renamed.rs",
         "app/src/src/lib.rs",
         "app/src/src/main.rs",
         "math/Cargo.toml",
         "math/code/Cargo.toml",
+        "math/code/composer.json",
         "math/code/double.rs",
         "math/code/double/mod.rs",
+        "math/code/package.json",
+        "math/code/pyproject.toml",
         "math/code/root.rs",
         "math/code/src/lib.rs",
         "math/code/src/main.rs",
         "math/src/main.rs"
       ],
       "deps_names": [
-        "duplicate",
-        "retry"
+        "duplicate"
       ]
     }
   },

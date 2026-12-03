@@ -184,7 +184,8 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
 ### L — Installer (təxirə salınıb: hələ yerləşdirmə yeri yoxdur)
 
 ### M — Repository Map & Code Dependency Graph (plan: `docs/AI-NATIVE-MN-PLAN.md`)
-- [ ] M1 lexer + blob faktları, M2 resolver + incremental qraf, M3 REST, M4 MCP + web, M5 dəqiqlik/benchmark
+- [x] M1 lexer + blob faktları, M2 resolver + incremental qraf, M3 REST, M4 MCP (35 tool)
+- [ ] M4 web panellər, M5 dəqiqlik (real PHP/TS/Rust/Python/C# layihələr) + benchmark
 
 ### N — Incremental AI Context (plan: `docs/AI-NATIVE-MN-PLAN.md`)
 - [ ] N1 entry sxemi, N2 freshness, N3 `knownHash` + changes, N4 budget paketi, N5 MCP, N6 web, N7 ölçmə
@@ -303,7 +304,13 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
   sahibin istəyi: backup/image zibili yığılmasın — hər deploy-da yalnız sonuncu backup və bir `prev` image qalsın).
   İndeksator prod-da mövcud 9 768 blob-u fonda indeksləyir (xəta yoxdur, server RAM ~40 MiB).
 - 2026-12-03: L (installer) təxirə salındı. M + N planı yazıldı: `docs/AI-NATIVE-MN-PLAN.md`, sahibin 6 suala cavabını gözləyir.
-- Növbəti addım: sahib qərar verəcək.
+- 2026-12-03: **M round 1 bitdi** (`main`-də, prod-a deploy olunmayıb). Migrasiya `0015_graph`, `src/graph/`: analizatorlar
+  (PHP, TS/JS, Rust, Python, C#), blob faktları (`fullrepo_graph_facts`), commit qrafı tam + incremental
+  (`fullrepo_graph_snapshots`, incremental == full testi), fon worker-i (default branch), weighted LRU, REST `/graph/*`,
+  4 MCP tool (cəmi 35). Review zamanı düzəldildi: xarici import-un adı guess almır, Rust multi-bin / auto-target root-lar,
+  tanınmayan receiver-ə guess yoxdur, candidate layihə root-undan çıxmır. Testlər: server hamısı keçir (graph_map 16,
+  lang 43), contract 233/233, clippy təmiz.
+- Növbəti addım: M4 web + M5 dəqiqlik/benchmark, sonra N.
 
 ## 9. İş qaydası
 

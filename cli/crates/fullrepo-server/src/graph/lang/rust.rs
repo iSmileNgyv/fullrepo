@@ -255,10 +255,28 @@ fn roots(l: &mut Linker<'_>, dir: &str, data: Option<&Value>) -> Vec<String> {
     if let Some(p) = join(dir, "src/main.rs").filter(|p| l.exists(p)) {
         paths.push(p);
     }
+    paths.sort();
+    paths.dedup();
     paths
 }
 
 fn crate_root(l: &mut Linker<'_>, path: &str) -> Option<String> {
+    // Cargo auto-targets: every file directly in tests/, examples/, benches/ or src/bin/ is its own crate root.
+    let parent = dir(path);
+    for target in ["tests", "examples", "benches", "src/bin"] {
+        let base = if parent == target {
+            Some("")
+        } else {
+            parent
+                .strip_suffix(target)
+                .and_then(|b| b.strip_suffix('/'))
+        };
+        if let Some(manifest) = base.and_then(|base| join(base, "Cargo.toml")) {
+            if l.exists(&manifest) {
+                return Some(path.to_owned());
+            }
+        }
+    }
     for base in ancestors(path) {
         let config = join(base, "Cargo.toml")?;
         let data = manifest(l, &config);
@@ -268,6 +286,30 @@ fn crate_root(l: &mut Linker<'_>, path: &str) -> Option<String> {
         }
         if let [root] = roots.as_slice() {
             return Some(root.clone());
+        }
+        // Several targets (e.g. two [[bin]]s): the file belongs to the one whose `mod` declares its top module.
+        let mut declaring = Vec::new();
+        for root in &roots {
+            let base = dir(root);
+            let Some(rest) = (if base.is_empty() {
+                Some(path)
+            } else {
+                path.strip_prefix(base).and_then(|r| r.strip_prefix('/'))
+            }) else {
+                continue;
+            };
+            let top = rest.split('/').next().unwrap_or(rest);
+            let top = top.strip_suffix(".rs").unwrap_or(top);
+            if l.facts(root, Lang::Rust).is_some_and(|f| {
+                f.imports
+                    .iter()
+                    .any(|i| i.kind == ImportKind::ModDecl && i.spec == top)
+            }) {
+                declaring.push(root);
+            }
+        }
+        if let [root] = declaring.as_slice() {
+            return Some((*root).clone());
         }
         if !roots.is_empty() || data.as_ref().is_some_and(|d| d.get("package").is_some()) {
             return None;

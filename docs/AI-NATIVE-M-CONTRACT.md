@@ -103,8 +103,13 @@ Reference linking, for each ref in order (first rule that applies):
    ambiguous.
 4. `view.definitions(lang, name)`: exactly one outside this file → `Candidate`; several → `Ambiguous{definitions:n}`;
    none → nothing (external/builtin).
-- Receivers that are variables (`obj.f()` where obj is not an imported/known type) skip rules 2–3 (go to 4 → at most
-  Candidate). Never upgrade a Candidate to Resolved by name similarity.
+- Receivers that are variables (`obj.f()` / `$obj->f()` where obj is not an imported/known type) get **no edge at all**,
+  not even a Candidate (decided after the real-code check: such guesses were almost always wrong). Rule 4 only looks at
+  definitions in the same project root (directory of the nearest `Cargo.toml`/`package.json`/`composer.json`/
+  `pyproject.toml`). Never upgrade a Candidate to Resolved by name similarity. A name bound by an external/unresolved
+  import never gets a Candidate.
+- Rust crate roots: `[lib]`/`[[bin]]`/default targets (deduplicated); with several targets the file belongs to the one
+  whose `mod` declares its top module; every file directly in `tests/`, `examples/`, `benches/`, `src/bin/` is its own root.
 - Output deterministic; edges sorted by (line, to_path, to_symbol).
 
 ### A tests
@@ -231,3 +236,15 @@ says so in one line. Update the server MCP instructions: "Don't read the whole r
 - `cargo clippy --workspace -D warnings`, `cargo test -p fullrepo-server`, contract tests green.
 
 Non-goals for round 1: web UI, intra-file call edges, languages outside the five, tree-sitter, cross-repository graphs.
+
+## Implementation notes (round 1, 2026-12-03)
+Deviations accepted from Part B: bad parameters → 400 `invalid_request` with `field` (same as search); unanalyzed file
+→ key `reason`; `truncated` keyed per list `{list: {total, shown}}`; `FileEntry` also keeps `imports`; `StoredGraph.skipped`
+(binary/too large); 404 `symbol_not_found`; impact `candidates` always a separate list; the incremental builder does not
+relink dependents of a file whose symbols/imports/namespace/dynamic facts are unchanged (safe: linkers never read other
+files' `refs`). Golden fixtures can be regenerated with `GRAPH_BLESS=1 cargo test -p fullrepo-server --lib golden`.
+
+Real-code check (FullRepo's own code): web TS — 64 files, 334 exact imports, 404 resolved refs, a sample of 40 resolved
+edges all correct, unresolved only `.png`/`.css` assets. Rust workspace — 178 files; fixes made during review: duplicate
+crate roots, multi-bin crates, Cargo auto-target roots (unresolved imports 662 → 1), no candidates for variable receivers
+or across project roots. Formal precision/recall measurement and PHP/Python/C# real projects: M5.

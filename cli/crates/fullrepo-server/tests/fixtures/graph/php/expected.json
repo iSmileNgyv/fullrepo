@@ -144,13 +144,6 @@
           "to_path": "src/Service/functions.php",
           "to_symbol": 0,
           "confidence": "resolved"
-        },
-        {
-          "line": 10,
-          "kind": "call",
-          "to_path": "src/Service/Clock.php",
-          "to_symbol": 1,
-          "confidence": "candidate"
         }
       ],
       "ambiguous": [
@@ -174,7 +167,6 @@
       ],
       "deps_names": [
         "duplicate",
-        "read",
         "tick"
       ]
     }

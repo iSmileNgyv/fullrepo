@@ -205,10 +205,18 @@
         }
       ],
       "deps_paths": [
+        "App/Cargo.toml",
         "App/First.cs",
         "App/Program.cs",
         "App/Second.cs",
-        "Services/Clock.cs"
+        "App/composer.json",
+        "App/package.json",
+        "App/pyproject.toml",
+        "Cargo.toml",
+        "Services/Clock.cs",
+        "composer.json",
+        "package.json",
+        "pyproject.toml"
       ],
       "deps_names": [
         "Base",

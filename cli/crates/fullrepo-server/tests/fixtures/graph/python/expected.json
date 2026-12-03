@@ -222,14 +222,6 @@
           "to_path": "src/sample/util.py",
           "to_symbol": 0,
           "confidence": "resolved"
-        },
-        {
-          "from_symbol": 1,
-          "line": 16,
-          "kind": "call",
-          "to_path": "src/sample/util.py",
-          "to_symbol": 0,
-          "confidence": "candidate"
         }
       ],
       "ambiguous": [
@@ -240,19 +232,29 @@
         }
       ],
       "deps_paths": [
+        "Cargo.toml",
+        "composer.json",
+        "package.json",
         "pyproject.toml",
         "sample/util.py",
         "sample/util.pyi",
         "sample/util/__init__.py",
+        "src/Cargo.toml",
+        "src/composer.json",
+        "src/package.json",
+        "src/pyproject.toml",
+        "src/sample/Cargo.toml",
         "src/sample/__init__.py",
+        "src/sample/composer.json",
         "src/sample/models.py",
         "src/sample/models.pyi",
         "src/sample/models/__init__.py",
+        "src/sample/package.json",
+        "src/sample/pyproject.toml",
         "src/sample/util.py"
       ],
       "deps_names": [
-        "duplicate",
-        "work"
+        "duplicate"
       ]
     }
   },

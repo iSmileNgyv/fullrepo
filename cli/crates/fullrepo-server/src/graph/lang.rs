@@ -707,6 +707,23 @@ fn join(base: &str, path: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
+/// Directory of the nearest package manifest (Cargo.toml, package.json, composer.json, pyproject.toml), "" if none.
+fn project_root(l: &mut Linker<'_>, path: &str) -> String {
+    for base in ancestors(path) {
+        for name in [
+            "Cargo.toml",
+            "package.json",
+            "composer.json",
+            "pyproject.toml",
+        ] {
+            if join(base, name).is_some_and(|manifest| l.exists(&manifest)) {
+                return base.to_owned();
+            }
+        }
+    }
+    String::new()
+}
+
 fn ancestors(path: &str) -> impl Iterator<Item = &str> {
     std::iter::successors(Some(dir(path)), |d| (!d.is_empty()).then(|| dir(d)))
 }
@@ -986,19 +1003,31 @@ fn link_reference(
     if found.is_empty() {
         // A name (or receiver) bound by an external/unresolved import is not ours to guess.
         let head = q.and_then(|q| q.split([':', '.', '\\']).find(|s| !s.is_empty()));
-        if facts.imports.iter().zip(&result.imports).any(|(import, status)| {
-            !matches!(status, ImportLink::Exact { .. })
-                && import
-                    .names
-                    .iter()
-                    .any(|name| bound(name) == r.name || Some(bound(name)) == head)
-        }) {
+        if facts
+            .imports
+            .iter()
+            .zip(&result.imports)
+            .any(|(import, status)| {
+                !matches!(status, ImportLink::Exact { .. })
+                    && import
+                        .names
+                        .iter()
+                        .any(|name| bound(name) == r.name || Some(bound(name)) == head)
+            })
+        {
             return;
         }
         confidence = Confidence::Candidate;
+        // `x.f()` on a receiver of unknown type says nothing about which `f`: no guess at all.
+        // A guess never crosses a project root either.
+        if q.is_some_and(|q| !q.contains("::") && !q.contains('\\')) && !self_receiver {
+            return;
+        }
         l.names.insert(r.name.clone());
-        for definition in l.view.definitions(lang, &r.name) {
-            if definition.path == path {
+        let view = l.view;
+        let root = project_root(l, path);
+        for definition in view.definitions(lang, &r.name) {
+            if definition.path == path || project_root(l, definition.path) != root {
                 continue;
             }
             found.insert((definition.path.to_owned(), definition.symbol));
@@ -1244,6 +1273,10 @@ mod tests {
             })
             .collect();
         let actual = serde_json::to_value(actual).unwrap();
+        if std::env::var_os("GRAPH_BLESS").is_some() {
+            let text = serde_json::to_string_pretty(&actual).unwrap() + "\n";
+            fs::write(root.join("expected.json"), text).unwrap();
+        }
         let expected: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(root.join("expected.json")).unwrap()).unwrap();
         assert_eq!(actual, expected, "{}", lang.as_str());
@@ -1418,13 +1451,12 @@ export const apply = (arg: T) => { return {value: T}; };",
         );
         assert_eq!(
             links.edges.iter().map(|e| e.confidence).collect::<Vec<_>>(),
-            [
-                Confidence::Exact,
-                Confidence::Candidate,
-                Confidence::Resolved
-            ]
+            // `obj.paint()`: unknown receiver, no guess.
+            [Confidence::Exact, Confidence::Resolved]
         );
-        assert_eq!(links.deps_paths, ["a", "a.ts"]);
-        assert_eq!(links.deps_names, ["duplicate", "paint"]);
+        for path in ["a", "a.ts", "package.json"] {
+            assert!(links.deps_paths.iter().any(|d| d == path), "{path}");
+        }
+        assert_eq!(links.deps_names, ["duplicate"]);
     }
 }
