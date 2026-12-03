@@ -347,8 +347,10 @@ async fn indexer_rolls_back_failed_batch_and_resumes_after_restart() {
     assert_eq!(constraint, Some("fail_second_blob"));
     let counts = || {
         sqlx::query_as::<_, (i64, i64)>(
+            // Symbols are stored for every language candidate and filtered by extension at query time,
+            // so count blobs that have symbols rather than symbol rows.
             "SELECT (SELECT count(*) FROM fullrepo_search_blobs),
-                    (SELECT count(*) FROM fullrepo_search_symbols)",
+                    (SELECT count(DISTINCT blob_id) FROM fullrepo_search_symbols)",
         )
         .fetch_one(pool)
     };
@@ -386,7 +388,8 @@ async fn indexer_rolls_back_failed_batch_and_resumes_after_restart() {
     );
     let rows: Vec<IndexedRow> = sqlx::query_as(
         "SELECT s.blob_id,s.indexed_at::text,s.status,s.content,y.name,y.line
-             FROM fullrepo_search_blobs s LEFT JOIN fullrepo_search_symbols y ON s.blob_id=y.blob_id
+             FROM fullrepo_search_blobs s
+             LEFT JOIN (SELECT DISTINCT blob_id,name,line FROM fullrepo_search_symbols) y ON s.blob_id=y.blob_id
              ORDER BY s.blob_id",
     )
     .fetch_all(&restarted.pool)
