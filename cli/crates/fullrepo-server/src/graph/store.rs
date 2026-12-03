@@ -26,6 +26,9 @@ pub struct StoredGraph {
     pub skipped: Vec<String>,
     /// Files of languages without an analyzer.
     pub unsupported: u32,
+    /// Supported files that `.gitattributes` marks `linguist-generated` (not analyzed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generated: Vec<String>,
 }
 
 impl StoredGraph {}
@@ -227,6 +230,13 @@ impl Graph {
             Some("pending")
         } else if self.stored.skipped.iter().any(|skipped| skipped == path) {
             Some("skipped")
+        } else if self
+            .stored
+            .generated
+            .iter()
+            .any(|generated| generated == path)
+        {
+            Some("generated")
         } else {
             None
         }
@@ -242,7 +252,7 @@ impl Graph {
             .count();
         json!({"files":analyzed + stored.pending.len() + stored.skipped.len(),
             "analyzed":analyzed,"pending":stored.pending.len(),"skipped":stored.skipped.len(),
-            "unsupported":stored.unsupported,"truncated":truncated,
+            "unsupported":stored.unsupported,"generated":stored.generated.len(),"truncated":truncated,
             "languages":self.languages().into_iter().collect::<Vec<_>>(),
             "graph":if self.is_partial() { "partial" } else { "ready" }})
     }

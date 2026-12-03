@@ -97,7 +97,7 @@ Matching:
 Response:
 ```json
 {"query": "charge", "type": "all", "ref": "main", "commit": "<id>",
- "index": {"pending": 0, "skipped": {"binary": 1, "tooLarge": 0, "error": 0},
+ "index": {"pending": 0, "skipped": {"binary": 1, "tooLarge": 0, "error": 0, "generated": 0},
            "skippedPaths": [{"path": "assets/logo.bin", "reason": "binary"}], "maxFileBytes": 1048576},
  "code":     {"total": 7, "truncated": false, "items": [
    {"path": "src/payments/charge.rs", "matchCount": 3,
@@ -118,6 +118,9 @@ Response:
   with their classification as `reason`. Multiple paths may point to the same skipped blob. `maxFileBytes`
   is the configured byte limit. Skipped blobs are excluded from code and symbol results. Path search still
   lists their paths. `commit` is the resolved commit ID.
+- `index.skipped.generated` (Q) counts visible paths that the snapshot's `.gitattributes` marks
+  `linguist-generated` (rules in `src/generated.rs`); they are excluded from code and symbol results like skipped
+  blobs, listed in `skippedPaths` with reason `generated`, and still found by path search.
 - Audit: one event `search` per request (details `{type, ref}` only — **never the query text**, it can
   contain secrets). MCP calls are already audited as `mcp.call`; do not add a second event for them.
 

@@ -1,0 +1,24 @@
+commit   analyzed  changed  linked  full
+e241218       268       12      87   268
+7c6a315       268        0       0   268
+b8bc582       268        4      70   268
+6c06cbc       268        2       9   268
+c616243       268        2       4   268
+e83ef91       268        2       2   268
+56283e3       268        2      50   268
+e67037d       268        1       6   268
+f951302       268        4       5   268
+7fc4d18       268        9      52   268
+e5f02ab       268        0       0   268
+d9b5079       268        8      14   268
+7dd3383       268        2      78   268
+8a3638f       268        3       6   268
+a5514c8       268        1      35   268
+c22b2dc       270        2      32   270
+fdb93ae       270        2       4   270
+b123626       270        1       2   270
+2bc8b5e       270        2      65   270
+ed271aa       271        9      93   271
+total    changed 68  linked 614  full 5371
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 98 filtered out; finished in 6.45s

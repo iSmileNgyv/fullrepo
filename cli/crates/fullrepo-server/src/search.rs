@@ -14,6 +14,7 @@ use crate::{
     config,
     error::{ApiError, Result},
     files::{missing_file, read_stored_blob},
+    generated::{is_attributes, Generated},
     repositories::{authorized, Access, Repository},
     stats::invalid_field,
     AppState,
@@ -953,6 +954,7 @@ struct IndexCoverage<'a> {
     binary: usize,
     too_large: usize,
     error: usize,
+    generated: usize,
     skipped_paths: Vec<(&'a str, &'static str)>,
 }
 
@@ -972,6 +974,7 @@ impl<'a> IndexCoverage<'a> {
             "binary" => (&mut self.binary, "binary"),
             "too_large" => (&mut self.too_large, "too_large"),
             "error" => (&mut self.error, "error"),
+            "generated" => (&mut self.generated, "generated"),
             _ => return,
         };
         *counter += count;
@@ -988,7 +991,8 @@ impl<'a> IndexCoverage<'a> {
             .map(|(path, reason)| json!({"path":path,"reason":reason}))
             .collect();
         json!({"pending":self.pending,
-            "skipped":{"binary":self.binary,"tooLarge":self.too_large,"error":self.error},
+            "skipped":{"binary":self.binary,"tooLarge":self.too_large,"error":self.error,
+                "generated":self.generated},
             "skippedPaths":skipped_paths,"maxFileBytes":max_file_bytes})
     }
 }
@@ -1083,7 +1087,12 @@ async fn search(
         || Cow::Owned(PathsByHash::new()),
         |commit| commit.paths(&repo, snapshot_scope.then_some(&options)),
     );
-    let coverage = index_coverage(
+    let rules = match commit {
+        Some(commit) => generated_rules(&mut tx, repo.id, commit).await?,
+        None => Generated::default(),
+    };
+    let (paths, generated) = without_generated(paths, &rules);
+    let mut coverage = index_coverage(
         &mut tx,
         &state.search_cache,
         repo.id,
@@ -1092,6 +1101,11 @@ async fn search(
         started,
     )
     .await?;
+    coverage.record_skipped(
+        "generated",
+        generated.len(),
+        generated.iter().map(AsRef::as_ref),
+    );
     let commit_id = commit.map(|commit| commit.id.as_str());
     let mut response = json!({
         "query":options.query,"type":options.result_type,"ref":reference,
@@ -1121,6 +1135,59 @@ async fn search(
     tx.commit().await.map_err(query_error)?;
     let details = json!({"type":options.result_type,"ref":reference});
     Ok((Extension(SearchAudit(details)), Json(response)).into_response())
+}
+
+/// The `.gitattributes` rules of a snapshot (an attributes file not indexed yet adds no rules).
+async fn generated_rules(
+    conn: &mut PgConnection,
+    repo: i64,
+    commit: &CachedSnapshot,
+) -> Result<Generated> {
+    let files: Vec<(&str, &str)> = commit
+        .files
+        .iter()
+        .filter(|(path, _)| is_attributes(path))
+        .map(|(path, hash)| (path.as_ref(), hash.as_ref()))
+        .collect();
+    if files.is_empty() {
+        return Ok(Generated::default());
+    }
+    let hashes: Vec<&str> = files.iter().map(|(_, hash)| *hash).collect();
+    let texts: HashMap<String, String> = sqlx::query_as(
+        "SELECT hash,content FROM fullrepo_search_blobs
+         WHERE repository_id=$1 AND hash=ANY($2) AND status='text'",
+    )
+    .bind(repo)
+    .bind(&hashes)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(query_error)?
+    .into_iter()
+    .collect();
+    Ok(Generated::parse(files.iter().filter_map(|(path, hash)| {
+        Some((*path, texts.get(*hash)?.as_str()))
+    })))
+}
+
+/// Leaves generated files out of code and symbol search; returns them for the coverage report.
+fn without_generated<'a>(
+    paths: Cow<'a, PathsByHash>,
+    rules: &Generated,
+) -> (Cow<'a, PathsByHash>, Vec<Arc<str>>) {
+    if rules.is_empty() {
+        return (paths, Vec::new());
+    }
+    let mut generated = Vec::new();
+    let mut kept = PathsByHash::new();
+    for (hash, list) in paths.iter() {
+        let (marked, other): (Vec<_>, Vec<_>) =
+            list.iter().cloned().partition(|path| rules.matches(path));
+        generated.extend(marked);
+        if !other.is_empty() {
+            kept.insert(Arc::clone(hash), other);
+        }
+    }
+    (Cow::Owned(kept), generated)
 }
 
 fn path_matches<'a>(

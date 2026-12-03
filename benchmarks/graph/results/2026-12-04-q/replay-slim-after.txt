@@ -1,0 +1,24 @@
+commit   analyzed  changed  linked  full
+402fcbc       125        1      11   125
+e12cb05       125        2       4   125
+8dea5df       125        1       4   125
+0da7dd2       125        0       0   125
+80900fb       125        0       0   125
+df489a9       125        2       4   125
+8e77282       125        2       4   125
+17a97f1       125        2       4   125
+c08e7da       125        1       1   125
+73274eb       125        0       0   125
+3675bf6       125        2      12   125
+7eb95c9       125        0       0   125
+3620b97       125        2       4   125
+009bfd2       125        0       0   125
+1c4aead       125        0       0   125
+4764a32       125        0       0   125
+8d872ae       125        0       0   125
+e257f61       125        5       6   125
+45873cb       125        4      11   125
+74fd3af       125        1       1   125
+total    changed 25  linked 66  full 2500
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 98 filtered out; finished in 3.05s

@@ -111,10 +111,6 @@
       ],
       "dynamic": [
         {
-          "line": 18,
-          "reason": "getattr"
-        },
-        {
           "line": 19,
           "reason": "importlib.import_module"
         },
@@ -249,6 +245,7 @@
         "src/sample/models.py",
         "src/sample/models.pyi",
         "src/sample/models/__init__.py",
+        "src/sample/other.py",
         "src/sample/package.json",
         "src/sample/pyproject.toml",
         "src/sample/util.py"

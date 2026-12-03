@@ -168,21 +168,18 @@ impl Source for DbSource<'_> {
         Ok(result)
     }
 
-    async fn configs(&self, hashes: &[String]) -> anyhow::Result<HashMap<String, String>> {
+    async fn configs(&self, hashes: &[String]) -> anyhow::Result<HashMap<String, Option<String>>> {
         let mut result = HashMap::new();
         for chunk in hashes.chunks(HASH_BATCH) {
             let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-                "SELECT hash,content FROM fullrepo_search_blobs
-                 WHERE repository_id=$1 AND hash=ANY($2) AND status='text'",
+                "SELECT hash,CASE WHEN status='text' THEN content END FROM fullrepo_search_blobs
+                 WHERE repository_id=$1 AND hash=ANY($2)",
             )
             .bind(self.repo)
             .bind(chunk)
             .fetch_all(&self.state.pool)
             .await?;
-            result.extend(
-                rows.into_iter()
-                    .filter_map(|(hash, text)| Some((hash, text?))),
-            );
+            result.extend(rows);
         }
         Ok(result)
     }

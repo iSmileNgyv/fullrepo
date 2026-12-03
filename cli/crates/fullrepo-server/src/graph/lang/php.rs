@@ -76,6 +76,23 @@ pub(super) fn imports(e: &mut Extraction<'_>, i: usize, member: bool) -> Option<
             }
             Some(end + 1)
         }
+        // `use SoftDeletes, Searchable;` inside a class body: the class takes over the traits' members.
+        "use" if member => {
+            let end = c.until(i + 1, &[";", "{", "}"]);
+            let next = if c.at(end) == "{" {
+                c.pair(end).map_or(end, |close| close + 1)
+            } else {
+                end + 1
+            };
+            let traits: Vec<_> = (i + 1..end)
+                .filter(|&j| matches!(c.at(j + 1), "," | ";" | "{"))
+                .filter_map(|j| Some((j, c.name(j)?, qualifier(c, j))))
+                .collect();
+            for (j, name, qualifier) in traits {
+                e.reference(j, name, qualifier, RefKind::Extends);
+            }
+            Some(next)
+        }
         "require" | "require_once" | "include" | "include_once" => {
             let mut start = i + 1;
             let end = if c.at(start) == "(" {
@@ -239,7 +256,7 @@ pub(super) fn namespace_target(
         .namespace(lang, &import.spec, &name.name)
         .into_iter()
         .filter(|(path, index)| {
-            lang != Lang::Csharp
+            !matches!(lang, Lang::Csharp | Lang::Java)
                 || l.facts(path, lang).is_some_and(|f| {
                     matches!(
                         f.symbols[*index as usize].kind.as_str(),

@@ -4,9 +4,9 @@
 use serde::{Deserialize, Serialize};
 
 /// Stored with every blob's facts; facts with another version are extracted again lazily.
-pub const EXTRACTOR_VERSION: i32 = 1;
+pub const EXTRACTOR_VERSION: i32 = 2;
 /// Stored with every commit graph; graphs with another version are rebuilt.
-pub const GRAPH_VERSION: i32 = 2;
+pub const GRAPH_VERSION: i32 = 3;
 
 pub const MAX_SYMBOLS: usize = 2000;
 pub const MAX_IMPORTS: usize = 500;
@@ -22,10 +22,18 @@ pub enum Lang {
     Rust,
     Python,
     Csharp,
+    Java,
 }
 
 impl Lang {
-    pub const ALL: [Lang; 5] = [Lang::Php, Lang::Js, Lang::Rust, Lang::Python, Lang::Csharp];
+    pub const ALL: [Lang; 6] = [
+        Lang::Php,
+        Lang::Js,
+        Lang::Rust,
+        Lang::Python,
+        Lang::Csharp,
+        Lang::Java,
+    ];
 
     pub fn from_path(path: &str) -> Option<Lang> {
         let name = path.rsplit('/').next().unwrap_or(path);
@@ -36,6 +44,7 @@ impl Lang {
             "rs" => Lang::Rust,
             "py" | "pyi" => Lang::Python,
             "cs" => Lang::Csharp,
+            "java" => Lang::Java,
             _ => return None,
         })
     }
@@ -47,6 +56,7 @@ impl Lang {
             Lang::Rust => "rust",
             Lang::Python => "python",
             Lang::Csharp => "csharp",
+            Lang::Java => "java",
         }
     }
 }
@@ -64,7 +74,7 @@ pub struct BlobFacts {
     pub refs: Vec<RefFact>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dynamic: Vec<DynamicFact>,
-    /// PHP `namespace A\B;`, C# `namespace A.B` (first/file-scoped). Separator kept as in source.
+    /// PHP `namespace A\B;`, C# `namespace A.B` (first/file-scoped), Java `package a.b;`. Separator kept as in source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
     /// A MAX_* limit cut something off.
@@ -84,6 +94,9 @@ pub struct SymbolFact {
     pub exported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container: Option<u32>,
+    /// JS/TS: the module's default export (`export default function F`, `export default F;`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default_export: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

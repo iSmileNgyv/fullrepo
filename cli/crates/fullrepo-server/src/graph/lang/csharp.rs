@@ -193,11 +193,9 @@ pub(super) fn resolve(
     ambiguous: &mut Vec<Ambiguous>,
 ) -> ImportLink {
     if import.names.is_empty() {
-        let paths = l.view.namespace_files(Lang::Csharp, &import.spec);
-        if paths.is_empty() {
+        if !l.namespace_exists(Lang::Csharp, &import.spec) {
             return ImportLink::External;
         }
-        l.paths.extend(paths.into_iter().map(str::to_owned));
         return ImportLink::Namespace {
             namespace: import.spec.clone(),
         };

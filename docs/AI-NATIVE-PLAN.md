@@ -200,6 +200,9 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
 - [x] M4 web panellər (brauzerdə yoxlanıb), M5 dəqiqlik + resurs + AI agent benchmark (`benchmarks/graph/results/2026-12-03/FINAL.md`)
 
 ### M backlog (M5 ölçmələrindən; sahib qərar verənə qədər edilmir)
+- **Q-də edildi:** JSX, parametr tipləri, PHP `use Trait;`, glob/re-export, builtin/std, lexical scope, öz class, PHP closure,
+  namespace relink, generated fayllar. **Qalır:** dəyər istinadları (`P.x`, `request.form`), partial qraf davranışı, web Impact
+  siyahısı, PAT latency.
 - Recall: `exact`/`resolved` recall 4–54% (M5 judging). Səbəblər: TSX elementləri atributla çıxarılmır (TS buraxılmaların ~56%-i),
   dəyər istinadları (`P.x`, `request.form`) və parametr tipləri (PHP/Rust/C#), PHP `use Trait;`, glob/eyni namespace istinadları.
 - Precision (yalnız gizli səviyyələr): `candidate` 52.6%, `ambiguous` 3.4%, dinamik 42.9%. Səbəblər: builtin/std/global helper-lər
@@ -223,6 +226,13 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
 - [x] 39 MCP alətinin ad/təsvir/sxem auditi: təsvirlər məqsəd + oxşar alətdən fərq + məhdudiyyət, "ilk çağır" əmrləri çıxarıldı,
   təsvirsiz parametrlərə (ref, kursorlar, filtr dəyərləri, default-lar) qısa izah, `initialize` instructions məqsəd üzrə alət xəritəsi;
   yeni alət, discovery sistemi, skill registry yoxdur
+
+### Q — Search & Graph Quality (müqavilə: `docs/AI-NATIVE-Q-CONTRACT.md`)
+- [x] precision (lokal adlar, növ uyğunluğu, eyni fayl, dilin adları, qualified yollar, deklarasiyalar), dinamik işarələr
+  (PHP closure, sabit `getattr`), recall (re-export-lar, base class/`impl` metodları, JSX, parametr tipləri, `Type::new`,
+  PHP trait), dəqiq relink (dəyişən tərif adları, namespace işarələri), `.gitattributes` `linguist-generated` qaydası;
+  məqsədyönlü ölçmə `benchmarks/graph/results/2026-12-04-q/`; Java analizatoru, TS default export və parametr
+  property-ləri, nested tiplər, config dəyişikliyində dəqiq relink; Next.js/Angular/Java yoxlaması və real commit replay
 
 ### Sonra / bəlkə heç vaxt
 - [ ] Full Project Snapshots (DB schema, seed, storage, env)
@@ -367,6 +377,15 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
 - Opus planlayır və review edir. Implementasiya Codex (gpt-6.2-sol, medium) + Sonnet 5.5 (medium) arasında bölünür.
 - Hər modul: DB migrasiya → server API → contract test (`contract-tests/`) → web UI → MCP tool-lar.
 - UI və sənəd dili: Azərbaycan dili (kod/API adları ingiliscə).
-- 2026-12-04: **P hazırdır** (branch `feat/p-discovery`, `main`-ə merge olunmayıb, deploy olunmayıb). Müqavilə: `docs/AI-NATIVE-P-CONTRACT.md`. 39 alətin
+- 2026-12-04: **P hazırdır**, `main`-ə merge olunub (876df59), deploy olunmayıb; `list_commits` `branch` verilməsə repozitoriyanın default branch-ı. Müqavilə: `docs/AI-NATIVE-P-CONTRACT.md`. 39 alətin
   təsvir/sxem auditi, `instructions` məqsəd üzrə alət xəritəsi, "ilk çağır" əmrləri çıxarıldı, yeni alət yoxdur.
   `tools/list` 49.4 → 51.1 KB. Testlər: server 342/342, contract 234/234, clippy və fmt təmiz.
+- 2026-12-04: **Q tamamlandı**, `main`-ə merge olunub, deploy olunmayıb. Əlavə: Java analizatoru (gson importları
+  1147/1147), TS default export (Next.js commerce call 58 → 91), constructor parametr property-ləri (Angular type 40 → 59),
+  nested tiplər, config edit-i yalnız linker-in oxuduğu hissə dəyişəndə relink; real commit replay Slim 20 commit:
+  linklənən fayl 2000 → 66, incremental = full. Testlər: workspace 540/540, contract 234/234, clippy və fmt təmiz.
+  İlk hesabat:
+  `docs/AI-NATIVE-Q-CONTRACT.md`. M5 judged "wrong" sətirlərin hamısı aradan qalxdı (flask/ripgrep/fullrepo-cli);
+  resolved: flask 195 → 550, ripgrep 608 → 1854, fullrepo-cli 1967 → 4588; 140 yeni resolved nümunəsində səhv yoxdur.
+  Namespace üzrə toplu relink çıxarıldı; `.gitattributes` `linguist-generated` qrafdan və code/symbol axtarışından çıxarır.
+  Testlər: server 354/354, digər crate-lər 182/182, contract 234/234, clippy və fmt təmiz.

@@ -83,6 +83,12 @@
           "in_symbol": 0
         },
         {
+          "name": "Time",
+          "kind": "type",
+          "line": 8,
+          "in_symbol": 1
+        },
+        {
           "name": "Read",
           "qualifier": "Time",
           "kind": "call",
@@ -99,6 +105,12 @@
           "name": "Clock",
           "kind": "type",
           "line": 11,
+          "in_symbol": 1
+        },
+        {
+          "name": "Activator",
+          "kind": "type",
+          "line": 12,
           "in_symbol": 1
         },
         {
@@ -175,6 +187,14 @@
         {
           "from_symbol": 1,
           "line": 8,
+          "kind": "type",
+          "to_path": "Services/Clock.cs",
+          "to_symbol": 0,
+          "confidence": "resolved"
+        },
+        {
+          "from_symbol": 1,
+          "line": 8,
           "kind": "call",
           "to_path": "Services/Clock.cs",
           "to_symbol": 1,
@@ -207,7 +227,6 @@
       "deps_paths": [
         "App/Cargo.toml",
         "App/First.cs",
-        "App/Program.cs",
         "App/Second.cs",
         "App/composer.json",
         "App/package.json",
@@ -219,10 +238,12 @@
         "pyproject.toml"
       ],
       "deps_names": [
+        "Activator",
         "Base",
         "Clock",
         "Duplicate",
-        "IRunner"
+        "IRunner",
+        "namespace Services"
       ]
     }
   },

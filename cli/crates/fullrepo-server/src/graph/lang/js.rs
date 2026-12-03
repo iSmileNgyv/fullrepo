@@ -84,9 +84,8 @@ pub(super) fn imports(e: &mut Extraction<'_>, i: usize) -> Option<usize> {
                 } else {
                     None
                 };
-                if keyword == "import" {
-                    names.push(imported(name, alias));
-                }
+                // `export { a as b } from` binds nothing locally but tells which module defines `b`.
+                names.push(imported(name, alias));
                 if j < end && c.at(j) != "," {
                     return None;
                 }
@@ -224,6 +223,54 @@ fn function_body(c: &Code<'_>, tail: usize) -> Option<usize> {
     (c.at(tail) == "{").then_some(tail)
 }
 
+/// Marks the symbol named by `export default function F`, `export default class C`, `export default F;`
+/// or `export { F as default }`. An anonymous or computed default export marks nothing.
+pub(super) fn mark_default_export(e: &mut Extraction<'_>) {
+    let c = &e.code;
+    let mut name = None;
+    for i in 0..c.0.len() {
+        if c.at(i) != "export" || c.0[i].depth != 0 || matches!(c.prev(i), "." | "?.") {
+            continue;
+        }
+        if c.at(i + 1) == "default" {
+            let mut j = i + 2;
+            while matches!(c.at(j), "async" | "abstract") {
+                j += 1;
+            }
+            if matches!(c.at(j), "function" | "class") {
+                j += 1 + usize::from(c.at(j + 1) == "*");
+                name = c.name(j).or(name);
+            } else if c.name(j).is_some()
+                && c.0.get(j + 1).is_none_or(|next| {
+                    next.text == ";"
+                        || next.line > c.0[j].end_line && !matches!(next.text, "(" | ".")
+                })
+            {
+                name = c.name(j);
+            }
+        } else if c.at(i + 1) == "{" {
+            let Some(close) = c.pair(i + 1) else { continue };
+            if c.at(close + 1) == "from" {
+                continue;
+            }
+            for j in i + 2..close {
+                if c.at(j + 1) == "as" && c.at(j + 2) == "default" {
+                    name = c.name(j).or(name);
+                }
+            }
+        }
+    }
+    let Some(name) = name else { return };
+    if let Some(symbol) = e
+        .facts
+        .symbols
+        .iter_mut()
+        .find(|s| s.name == name && s.container.is_none())
+    {
+        symbol.default_export = true;
+    }
+}
+
 const EXTENSIONS: &[&str] = &["ts", "tsx", "d.ts", "js", "jsx", "mjs", "cjs", "mts", "cts"];
 
 fn probe(l: &mut Linker<'_>, path: &str) -> Option<String> {
@@ -244,7 +291,7 @@ fn probe(l: &mut Linker<'_>, path: &str) -> Option<String> {
 }
 
 // Remove JSONC comments and trailing commas while respecting quoted strings.
-fn jsonc(raw: &str) -> Option<Value> {
+pub(super) fn jsonc(raw: &str) -> Option<Value> {
     let b = raw.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut quoted = false;

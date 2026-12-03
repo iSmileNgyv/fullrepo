@@ -1,0 +1,23 @@
+== gson
+imports {'exact': 1147, 'external': 1682}
+edges {('import', 'exact'): 1147, ('type', 'resolved'): 3991, ('call', 'resolved'): 341, ('implements', 'resolved'): 76, ('extends', 'resolved'): 67}
+ambiguous 0 dynamic 31 refs 25870
+== commerce
+imports {'exact': 121, 'external': 89}
+edges {('import', 'exact'): 121, ('call', 'resolved'): 91, ('type', 'resolved'): 38}
+ambiguous 0 dynamic 0 refs 537
+== angular-realworld-example-app
+imports {'external': 164, 'unresolved': 1, 'exact': 117}
+edges {('import', 'exact'): 117, ('type', 'resolved'): 59}
+ambiguous 0 dynamic 0 refs 701
+{'oracle_resolved': 1147, 'correct': 1147, 'oracle_unresolvable': 1682}
+{'oracle_resolved': 121, 'match': 210, 'oracle_unresolvable': 89}
+{'oracle_unresolvable': 165, 'match': 282, 'oracle_resolved': 117}
+== commerce before
+imports {'exact': 121, 'external': 89}
+edges {('import', 'exact'): 121, ('call', 'resolved'): 58, ('type', 'resolved'): 38}
+ambiguous 0 dynamic 0 refs 538
+== angular-realworld-example-app before
+imports {'external': 164, 'unresolved': 1, 'exact': 117}
+edges {('import', 'exact'): 117, ('type', 'resolved'): 40}
+ambiguous 0 dynamic 0 refs 659

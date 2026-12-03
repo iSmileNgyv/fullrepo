@@ -66,7 +66,7 @@ async fn snapshot_cache_metrics_require_platform_admin() {
 }
 
 fn coverage(pending: usize, binary: usize, too_large: usize, error: usize, paths: Value) -> Value {
-    json!({"pending":pending,"skipped":{"binary":binary,"tooLarge":too_large,"error":error},
+    json!({"pending":pending,"skipped":{"binary":binary,"tooLarge":too_large,"error":error,"generated":0},
         "skippedPaths":paths,"maxFileBytes":512})
 }
 
@@ -735,6 +735,7 @@ async fn searches_current_docs_all_commit_branches_and_closed_findings_without_a
                                 ("binary", T::Int),
                                 ("tooLarge", T::Int),
                                 ("error", T::Int),
+                                ("generated", T::Int),
                             ]),
                         ),
                         (
