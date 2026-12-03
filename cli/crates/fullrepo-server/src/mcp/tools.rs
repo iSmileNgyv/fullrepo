@@ -35,6 +35,7 @@ enum Shape {
     TaskScope,
     FinishTask,
     AutomationRuns,
+    Graph,
 }
 
 struct Rest {
@@ -61,7 +62,7 @@ pub(super) struct Tool {
     rest: Rest,
 }
 
-pub(super) static TOOLS: LazyLock<[Tool; 31]> = LazyLock::new(|| {
+pub(super) static TOOLS: LazyLock<[Tool; 35]> = LazyLock::new(|| {
     let string = json!({"type":"string"});
     let segment = json!({"type":"string","minLength":1});
     let array = json!({"type":"array","items":{"type":"object"}});
@@ -77,6 +78,36 @@ pub(super) static TOOLS: LazyLock<[Tool; 31]> = LazyLock::new(|| {
             "skippedPaths":{"type":"array","maxItems":20,"items":{"type":"object",
                 "required":["path","reason"],"properties":{"path":string,"reason":skip_reason}}}}});
     let page_size = json!({"type":"integer","minimum":1,"maximum":100,"default":30});
+    let include_candidates = json!({"type":"boolean","default":false,
+        "description":"Also list candidate links: guesses by unique name, not proven. Never treat them as facts."});
+    let graph_output = |extra: Value| {
+        let mut properties = json!({"commit":string,"ref":string,"coverage":object,
+            "status":{"type":"string","enum":["ready","partial","building"]}});
+        properties
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        (&["commit", "status"][..], properties)
+    };
+    let mut get_impact = read(
+        "get_impact",
+        "Find what a change can break, before reading code. Start from files (paths), one symbol (path#name), or a commit range (base and head). Returns impacted files and symbols by distance with the weakest link on the way (exact = static import resolved to a file, resolved = name bound by an import to an existing definition). includeCandidates adds a separate list of candidate links; a candidate is a guess. dynamic lists places where the code computes imports or calls at runtime (not visible to the graph) and notAnalyzed lists files without analysis; neither means no dependents. status building means retry in a few seconds; partial means some blobs are not indexed yet (see coverage).",
+        ("/graph/impact", None, &[], Shape::Graph),
+        (
+            &["repo"],
+            json!({"repo":segment,"ref":string,
+                "paths":{"type":"array","items":segment,"minItems":1,"maxItems":50,"description":"Repository paths."},
+                "symbol":{"type":"string","minLength":1,"description":"path#name, e.g. src/a.ts#Foo.bar."},
+                "base":{"type":"string","minLength":1,"description":"With head: compare two refs."},
+                "head":{"type":"string","minLength":1},
+                "depth":{"type":"integer","minimum":1,"maximum":5,"default":2},
+                "includeCandidates":include_candidates}),
+        ),
+        graph_output(json!({"changed":array,"impacted":array,"candidates":array,"dynamic":array,
+            "notAnalyzed":array,"depth":integer})),
+    );
+    get_impact.input_schema["oneOf"] =
+        json!([{"required":["paths"]},{"required":["symbol"]},{"required":["base","head"]}]);
     let mut get_commit = read(
         "get_commit",
         "Inspect the commit at a branch, tag, or commit ID and optionally include its diff.",
@@ -207,6 +238,42 @@ pub(super) static TOOLS: LazyLock<[Tool; 31]> = LazyLock::new(|| {
                     "status":{"type":"string","enum":["text","binary","too_large","error","pending"]}}),
             ),
         ),
+        read(
+            "get_repo_map",
+            "Overview of a repository or one directory without reading files: per directory the files, languages, symbols, main exported names, entry points (files nobody imports) and the dependencies between directories (exact and resolved links only). Use it first, then get_impact or get_dependencies, then read_file with startLine and endLine. status building means retry in a few seconds; partial means some blobs are not indexed yet (see coverage); unanalyzed counts files without analysis.",
+            ("/graph/map", None, &[], Shape::Graph),
+            (
+                &["repo"],
+                json!({"repo":segment,"ref":string,"path":{"type":"string","description":"Directory; default the repository root."},
+                    "depth":{"type":"integer","minimum":1,"maximum":4,"default":2}}),
+            ),
+            graph_output(json!({"dirs":array,"dirDeps":array})),
+        ),
+        read(
+            "get_dependencies",
+            "What one file imports (imports and uses) and what uses it (usedBy). Confidence: exact = static import resolved to a file, resolved = name bound by an import to an existing definition. includeCandidates adds candidate links, which are guesses. ambiguous lists names with several definitions (no link was made), dynamic lists runtime-computed imports or calls. Unresolved or missing links are not proof of no dependency when the file is not analyzed (analyzed=false).",
+            ("/graph/file", None, &[], Shape::Graph),
+            (
+                &["repo", "path"],
+                json!({"repo":segment,"path":segment,"ref":string,
+                    "direction":{"type":"string","enum":["imports","dependents","both"],"default":"both"},
+                    "includeCandidates":include_candidates}),
+            ),
+            graph_output(json!({"path":string,"lang":nullable_string,"analyzed":{"type":"boolean"},
+                "symbols":array,"imports":array,"uses":array,"usedBy":array,"ambiguous":array,"dynamic":array})),
+        ),
+        read(
+            "find_references",
+            "Find where one symbol is used. symbol is a name or Class.method; several matches in the file are refused with the list. Confidence: resolved = name bound by an import to this definition. includeCandidates adds candidate references (guesses by unique name). ambiguous.count is the number of references whose name has several definitions and were not linked.",
+            ("/graph/symbol", None, &[], Shape::Graph),
+            (
+                &["repo", "path", "symbol"],
+                json!({"repo":segment,"path":segment,"symbol":segment,"ref":string,
+                    "includeCandidates":include_candidates}),
+            ),
+            graph_output(json!({"definition":object,"references":array,"ambiguous":object})),
+        ),
+        get_impact,
         read(
             "list_commits",
             "Walk commit history from a branch tip or commit.",
@@ -625,6 +692,13 @@ impl Tool {
                             && n <= field["maximum"].as_i64().unwrap_or(i64::MAX)
                     }),
                     Some("boolean") => value.is_boolean(),
+                    Some("array") => value.as_array().is_some_and(|items| {
+                        !items.is_empty()
+                            && items.len() as u64 <= field["maxItems"].as_u64().unwrap_or(u64::MAX)
+                            && items
+                                .iter()
+                                .all(|item| item.as_str().is_some_and(|text| !text.is_empty()))
+                    }),
                     Some("object") => value.as_object().is_some_and(|fields| {
                         fields.iter().all(|(name, values)| {
                             field["properties"].get(name).is_some()
@@ -775,19 +849,23 @@ impl Tool {
             _ => self.rest.method.clone(),
         };
         uri.push_str(self.rest.suffix);
-        let query = form_urlencoded::Serializer::new(String::new())
-            .extend_pairs(self.rest.query.iter().filter_map(|&key| {
-                let value = argument(key);
-                (!value.is_null()).then(|| {
-                    (
-                        key,
-                        value
-                            .as_str()
-                            .map_or_else(|| value.to_string(), str::to_owned),
-                    )
-                })
-            }))
-            .finish();
+        let query = if matches!(self.rest.shape, Shape::Graph) {
+            graph_query(self.name, args)
+        } else {
+            form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(self.rest.query.iter().filter_map(|&key| {
+                    let value = argument(key);
+                    (!value.is_null()).then(|| {
+                        (
+                            key,
+                            value
+                                .as_str()
+                                .map_or_else(|| value.to_string(), str::to_owned),
+                        )
+                    })
+                }))
+                .finish()
+        };
         if !query.is_empty() {
             uri.push('?');
             uri.push_str(&query);
@@ -833,6 +911,30 @@ impl Tool {
                     Value::Null
                 };
             }
+            Shape::Graph => {
+                if self.name == "get_dependencies" {
+                    let object = value.as_object_mut().unwrap();
+                    match argument("direction").as_str() {
+                        Some("imports") => {
+                            object.remove("usedBy");
+                        }
+                        Some("dependents") => {
+                            object.remove("uses");
+                            object.remove("imports");
+                        }
+                        _ => {}
+                    }
+                }
+                if value["status"] == "building" {
+                    let text = format!(
+                        "The graph of commit {} is being built; retry in a few seconds.",
+                        value["commit"].as_str().unwrap_or_default()
+                    );
+                    if text.len() <= limit {
+                        return Ok(success(&text, value));
+                    }
+                }
+            }
             Shape::Rules => {
                 let rules = value["rules"]
                     .as_array_mut()
@@ -860,6 +962,36 @@ impl Tool {
         }
         Ok(json_result(value, limit))
     }
+}
+
+/// REST query of a graph tool: `symbol` of find_references is `name`, `paths` is comma-separated and
+/// `includeCandidates` is `include=candidates`.
+fn graph_query(tool: &str, args: &Value) -> String {
+    let mut query = form_urlencoded::Serializer::new(String::new());
+    for key in ["ref", "path", "depth", "base", "head", "symbol"] {
+        let Some(value) = args.get(key) else {
+            continue;
+        };
+        let text = value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_owned);
+        query.append_pair(
+            if tool == "find_references" && key == "symbol" {
+                "name"
+            } else {
+                key
+            },
+            &text,
+        );
+    }
+    if let Some(paths) = args.get("paths").and_then(Value::as_array) {
+        let paths: Vec<&str> = paths.iter().filter_map(Value::as_str).collect();
+        query.append_pair("paths", &paths.join(","));
+    }
+    if args.get("includeCandidates") == Some(&json!(true)) {
+        query.append_pair("include", "candidates");
+    }
+    query.finish()
 }
 
 fn segment(text: &str) -> String {
@@ -1143,6 +1275,26 @@ mod tests {
                 "get_file_outline",
                 json!({"repo":"r","path":"file.txt"}),
                 json!({"path":"file.txt","ref":"main","commit":"abc","indexed":coverage,"status":"text","symbols":[]}),
+            ),
+            (
+                "get_repo_map",
+                json!({"repo":"r","depth":1}),
+                json!({"commit":"abc","status":"ready","dirs":[],"dirDeps":[]}),
+            ),
+            (
+                "get_dependencies",
+                json!({"repo":"r","path":"a.ts","direction":"imports","includeCandidates":true}),
+                json!({"commit":"abc","status":"partial","path":"a.ts","uses":[],"usedBy":[]}),
+            ),
+            (
+                "find_references",
+                json!({"repo":"r","path":"a.ts","symbol":"Foo.bar"}),
+                json!({"commit":"abc","status":"building"}),
+            ),
+            (
+                "get_impact",
+                json!({"repo":"r","paths":["a.ts","b.ts"],"depth":3}),
+                json!({"commit":"abc","status":"ready","impacted":[]}),
             ),
             (
                 "list_commits",
