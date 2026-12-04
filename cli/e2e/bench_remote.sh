@@ -94,9 +94,9 @@ print(url.username, url.hostname, url.port, url.path[1:])
 DB
 )
 schema="fullrepo_e2e_$(uuidgen | tr '[:upper:]-' '[:lower:]_')"
-"$PSQL" "$E2E_DATABASE_URL" -X -q -v ON_ERROR_STOP=1 -c "CREATE SCHEMA $schema"
+create_test_schema "$schema"
 PG_SCHEMA="$schema"
-SERVER_DB="$E2E_DATABASE_URL?options=-csearch_path%3D$PG_SCHEMA"
+SERVER_DB="$E2E_DATABASE_URL?options=-csearch_path%3D$PG_SCHEMA%2Cpublic"
 
 log "fake identity provider"
 IDP_PORT="$(free_port)"

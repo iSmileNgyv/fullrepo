@@ -94,9 +94,10 @@ print(url.username, url.hostname, url.port, url.path[1:])
 DB
 )
 schema="fullrepo_e2e_$(uuidgen | tr '[:upper:]-' '[:lower:]_')"
-"$PSQL" "$E2E_DATABASE_URL" -X -q -v ON_ERROR_STOP=1 -c "CREATE SCHEMA $schema"
+create_test_schema "$schema"
 PG_SCHEMA="$schema"
-SERVER_DB="$E2E_DATABASE_URL?options=-csearch_path%3D$PG_SCHEMA"
+# Keep application tables in the test schema and make the shared pg_trgm operators visible.
+SERVER_DB="$E2E_DATABASE_URL?options=-csearch_path%3D$PG_SCHEMA%2Cpublic"
 
 log "fake identity provider"
 IDP_PORT="$(free_port)"
@@ -126,6 +127,10 @@ for i in $(seq 1 120); do
 done
 [ "$code" = "401" ] || die "server did not come up"
 [ "$(curl -fsS "$URL/healthz")" = ok ] || die "health endpoint"
+[ "$("$PSQL" "$SERVER_DB" -XAtq -v ON_ERROR_STOP=1 \
+  -c "SELECT to_regclass('$PG_SCHEMA.fullrepo_search_blobs') IS NOT NULL")" = t ] \
+  || die "search migration did not create its table in the isolated schema"
+ok "isolated schema migrates with shared pg_trgm installed"
 echo "  server on $URL (pid $SERVER_PID)" >&2
 
 # ------------------------------------------------------------------------------------------

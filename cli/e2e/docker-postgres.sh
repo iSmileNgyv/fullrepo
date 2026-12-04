@@ -27,6 +27,15 @@ WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'fullrepo_rs_test') 
 SQL
 }
 
+create_test_schema() {
+  local schema="$1"
+  "$PSQL" "$E2E_DATABASE_URL" -Xq -v ON_ERROR_STOP=1 -v schema="$schema" <<'SQL'
+SELECT pg_advisory_lock(55432);
+CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;
+CREATE SCHEMA :"schema";
+SQL
+}
+
 drop_test_schema() {
   "$PSQL" "$E2E_DATABASE_URL" -Xq -v ON_ERROR_STOP=1 -v schema="$PG_SCHEMA" <<'SQL'
 DROP SCHEMA :"schema" CASCADE;
