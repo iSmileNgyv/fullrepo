@@ -1,0 +1,28 @@
+
+> fullrepo-vscode@0.4.3 test
+> npm run compile && node --test out/test/*.test.js
+
+
+> fullrepo-vscode@0.4.3 compile
+> tsc -p ./
+
+✔ configured path wins and must be the FullRepo CLI (1.82425ms)
+✔ login-shell PATH beats ~/.local/bin and /usr/local/bin (0.149875ms)
+✔ an unrelated program in /usr/local/bin is never preferred (0.12775ms)
+✔ only an unrelated program present: error telling the user to install FullRepo (0.12675ms)
+✔ nothing found (0.08675ms)
+✔ chunk (0.860709ms)
+✔ parseStatus: full document (1.739208ms)
+✔ parseStatus: detached, unborn, no upstream/merge (0.119833ms)
+✔ parseStatus: rejects garbage with a helpful message (0.634334ms)
+✔ parseLog / parseCommit (0.211875ms)
+✔ parseBranches (0.145667ms)
+✔ isFullrepoCliVersion (0.140333ms)
+ℹ tests 12
+ℹ suites 0
+ℹ pass 12
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 172.415416

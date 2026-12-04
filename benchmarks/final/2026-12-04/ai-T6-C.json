@@ -1,0 +1,75 @@
+{
+  "task": "T6",
+  "mode": "C",
+  "repo": "fullrepo",
+  "model": "claude-sonnet-5-5",
+  "exit": 0,
+  "wall_s": 9.36,
+  "timed_out": false,
+  "subtype": "success",
+  "usage": {
+    "input_tokens": 6,
+    "cache_creation_input_tokens": 8940,
+    "cache_read_input_tokens": 52309,
+    "output_tokens": 1051,
+    "output_tokens_details": {
+      "thinking_tokens": 0
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 8940,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 650,
+        "cache_read_input_tokens": 21253,
+        "cache_creation_input_tokens": 1595,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 1595
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "cost_usd": 0.0567438,
+  "tools": {
+    "Grep": 2
+  },
+  "read_bytes": 11674,
+  "result": "**Single file (REST):** In `files.rs`, the handler compares the request's `knownHash` with the file's current blob hash (`files.rs:255`). If they are equal, it returns `StatusCode::NOT_MODIFIED.into_response()`, which is a 304 with no body (`files.rs:263`).\n\n**Single file (MCP `read_file`):** The tool calls the REST `/content/` route. The call is declared at `tools.rs:127`, and it passes `knownHash` through. When the response comes back, the MCP code sets `unchanged = parts.status == StatusCode::NOT_MODIFIED` (`tools.rs:1333`). It treats a non-success status as an error unless that flag is set (`tools.rs:1334`). A 304 is therefore a valid outcome rather than a failure.\n\n**Output mapping:** If `response.unchanged` is true, the tool returns a small object `{..., \"hash\": blob, \"unchanged\": true}` (`tools.rs:1404`\u2013`1406`). It contains no content. The output schema requires `path`, `commit`, `hash` and `unchanged` in this case (`tools.rs:154`).\n\n**Batch (`read_files`):** `context.rs` handles this in-process, not through HTTP 304. For each item, if `item.known_hash` equals the file's current hash, it sets `result[\"unchanged\"] = true` (`context.rs:554`\u2013`555`). Only changed files carry content. The batch tests show these items still get answered after the byte limit is reached, because they cost no content.\n\n```json\n{\"citations\":[{\"path\":\"cli/crates/fullrepo-server/src/files.rs\",\"line\":263},{\"path\":\"cli/crates/fullrepo-server/src/mcp/tools.rs\",\"line\":1333},{\"path\":\"cli/crates/fullrepo-server/src/mcp/tools.rs\",\"line\":1406},{\"path\":\"cli/crates/fullrepo-server/src/context.rs\",\"line\":555}]}\n```",
+  "evaluation": {
+    "precision": 1.0,
+    "recall": 1.0,
+    "success": true,
+    "citations": [
+      {
+        "path": "cli/crates/fullrepo-server/src/files.rs",
+        "line": 263
+      },
+      {
+        "path": "cli/crates/fullrepo-server/src/mcp/tools.rs",
+        "line": 1333
+      },
+      {
+        "path": "cli/crates/fullrepo-server/src/mcp/tools.rs",
+        "line": 1406
+      },
+      {
+        "path": "cli/crates/fullrepo-server/src/context.rs",
+        "line": 555
+      }
+    ],
+    "missed": [],
+    "extra": []
+  }
+}

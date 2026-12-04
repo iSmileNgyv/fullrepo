@@ -1,0 +1,328 @@
+{
+  "modes": {
+    "A": {
+      "tasks": 6,
+      "successes": 6,
+      "strict_successes": 2,
+      "precision": 1.0,
+      "recall": 1.0,
+      "wall_s_sum": 83.89999999999999,
+      "wall_s_median": 13.43,
+      "read_bytes": 37768,
+      "tool_calls": 20,
+      "cost_usd": 0.247336,
+      "cost_per_success": 0.041222666666666664,
+      "input_tokens": 40,
+      "output_tokens": 8258,
+      "cache_read_tokens": 144020,
+      "cache_creation_tokens": 33968
+    },
+    "B": {
+      "tasks": 6,
+      "successes": 4,
+      "strict_successes": 2,
+      "precision": 0.9537037037037037,
+      "recall": 0.9583333333333334,
+      "wall_s_sum": 92.66,
+      "wall_s_median": 15.245,
+      "read_bytes": 60383,
+      "tool_calls": 26,
+      "cost_usd": 0.36906940000000005,
+      "cost_per_success": 0.09226735000000001,
+      "input_tokens": 48,
+      "output_tokens": 8849,
+      "cache_read_tokens": 370517,
+      "cache_creation_tokens": 51595
+    },
+    "C": {
+      "tasks": 6,
+      "successes": 5,
+      "strict_successes": 2,
+      "precision": 0.9523809523809523,
+      "recall": 1.0,
+      "wall_s_sum": 89.22,
+      "wall_s_median": 14.15,
+      "read_bytes": 31389,
+      "tool_calls": 18,
+      "cost_usd": 0.32967599999999997,
+      "cost_per_success": 0.0659352,
+      "input_tokens": 44,
+      "output_tokens": 7682,
+      "cache_read_tokens": 363380,
+      "cache_creation_tokens": 45023
+    }
+  },
+  "rows": [
+    {
+      "task": "T1",
+      "mode": "A",
+      "wall_s": 11.48,
+      "cost_usd": 0.039569200000000006,
+      "read_bytes": 6550,
+      "tools": {
+        "Grep": 1,
+        "Read": 2
+      },
+      "precision": 1.0,
+      "recall": 1.0,
+      "success": true,
+      "strict_success": false
+    },
+    {
+      "task": "T1",
+      "mode": "B",
+      "wall_s": 13.63,
+      "cost_usd": 0.0915154,
+      "read_bytes": 6942,
+      "tools": {
+        "mcp__fullrepo__search": 2,
+        "read_file": 2,
+        "mcp__fullrepo__read_files": 1
+      },
+      "precision": 1.0,
+      "recall": 1.0,
+      "success": true,
+      "strict_success": false
+    },
+    {
+      "task": "T1",
+      "mode": "C",
+      "wall_s": 14.05,
+      "cost_usd": 0.10849179999999999,
+      "read_bytes": 6979,
+      "tools": {
+        "Grep": 2,
+        "Read": 2
+      },
+      "precision": 1.0,
+      "recall": 1.0,
+      "success": true,
+      "strict_success": false
+    },
+    {
+      "task": "T2",
+      "mode": "A",
+      "wall_s": 11.42,
+      "cost_usd": 0.0164048,
+      "read_bytes": 739,
+      "tools": {
+        "Grep": 1
+      },
+      "precision": 1.0,
+      "recall": 1.0,
+      "success": true,
+      "strict_success": true
+    },
+    {
+      "task": "T2",
+      "mode": "B",
+      "wall_s": 11.77,
+      "cost_usd": 0.024831199999999998,
+      "read_bytes": 2563,
+      "tools": {
+        "mcp__fullrepo__search": 1
+      },
+      "precision": 1.0,
+      "recall": 1.0,
+      "success": true,
+      "strict_success": true
+    },
+    {
+      "task": "T2",
+      "mode": "C",
+      "wall_s": 11.82,
+      "cost_usd": 0.0230462,
+      "read_bytes": 739,
+      "tools": {
+        "Grep": 1
+      },
+      "precision": 1.0,
+      "recall": 1.0,
+      "success": true,
+      "strict_success": true
+    },
+    {
+      "task": "T3",
+      "mode": "A",
+      "wall_s": 12.59,
+      "cost_usd": 0.039557999999999996,
+      "read_bytes": 6376,
+      "tools": {
+        "Grep": 1,
+        "Read": 2
+      },
+      "precision": 1.0,
+      "recall": 1.0,
+      "success": true,
+      "strict_success": false
+    },
+    {
+      "task": "T3",
+      "mode": "B",
+      "wall_s": 18.33,
+      "cost_usd": 0.056889800000000004,
+      "read_bytes": 8372,
+      "tools": {
+        "mcp__fullrepo__search": 3,
+        "read_file": 1,
+        "search": 1,
+        "mcp__fullrepo__read_file": 2
+      },
+      "precision": 1.0,
+      "recall": 1.0,
+      "success": true,
+      "strict_success": false
+    },
+    {
+      "task": "T3",
+      "mode": "C",
+      "wall_s": 17.47,
+      "cost_usd": 0.0553156,
+      "read_bytes": 6801,
+      "tools": {
+        "Grep": 1,
+        "Read": 3
+      },
+      "precision": 1.0,
+      "recall": 1.0,
+      "success": true,
+      "strict_success": false
+    },
+    {
+      "task": "T4",
+      "mode": "A",
+      "wall_s": 14.27,
+      "cost_usd": 0.0364342,
+      "read_bytes": 4033,
+      "tools": {
+        "Grep": 1,
+        "Read": 1
+      },
+      "precision": 1.0,
+      "recall": 1.0,
+      "success": true,
+      "strict_success": false
+    },
+    {
+      "task": "T4",
+      "mode": "B",
+      "wall_s": 14.27,
+      "cost_usd": 0.036602600000000006,
+      "read_bytes": 5510,
+      "tools": {
+        "mcp__fullrepo__search": 1,
+        "mcp__fullrepo__read_file": 1
+      },
+      "precision": 0.8333333333333334,
+      "recall": 0.75,
+      "success": false,
+      "strict_success": false
+    },
+    {
+      "task": "T4",
+      "mode": "C",
+      "wall_s": 14.25,
+      "cost_usd": 0.038357,
+      "read_bytes": 1329,
+      "tools": {
+        "Grep": 1,
+        "Read": 1
+      },
+      "precision": 1.0,
+      "recall": 1.0,
+      "success": true,
+      "strict_success": false
+    },
+    {
+      "task": "T5",
+      "mode": "A",
+      "wall_s": 17.72,
+      "cost_usd": 0.04089520000000001,
+      "read_bytes": 4147,
+      "tools": {
+        "Grep": 2,
+        "Read": 2
+      },
+      "precision": 1.0,
+      "recall": 1.0,
+      "success": true,
+      "strict_success": false
+    },
+    {
+      "task": "T5",
+      "mode": "B",
+      "wall_s": 18.44,
+      "cost_usd": 0.040625800000000004,
+      "read_bytes": 4172,
+      "tools": {
+        "mcp__fullrepo__search": 2,
+        "mcp__fullrepo__read_file": 1
+      },
+      "precision": 0.8888888888888888,
+      "recall": 1.0,
+      "success": false,
+      "strict_success": false
+    },
+    {
+      "task": "T5",
+      "mode": "C",
+      "wall_s": 22.27,
+      "cost_usd": 0.0477216,
+      "read_bytes": 3867,
+      "tools": {
+        "mcp__fullrepo__search": 2,
+        "mcp__fullrepo__read_file": 1,
+        "Grep": 1,
+        "Read": 1
+      },
+      "precision": 0.7142857142857143,
+      "recall": 1.0,
+      "success": false,
+      "strict_success": false
+    },
+    {
+      "task": "T6",
+      "mode": "A",
+      "wall_s": 16.42,
+      "cost_usd": 0.0744746,
+      "read_bytes": 15923,
+      "tools": {
+        "Grep": 4,
+        "Read": 3
+      },
+      "precision": 1.0,
+      "recall": 1.0,
+      "success": true,
+      "strict_success": true
+    },
+    {
+      "task": "T6",
+      "mode": "B",
+      "wall_s": 16.22,
+      "cost_usd": 0.1186046,
+      "read_bytes": 32824,
+      "tools": {
+        "mcp__fullrepo__search": 4,
+        "mcp__fullrepo__read_file": 4
+      },
+      "precision": 1.0,
+      "recall": 1.0,
+      "success": true,
+      "strict_success": true
+    },
+    {
+      "task": "T6",
+      "mode": "C",
+      "wall_s": 9.36,
+      "cost_usd": 0.0567438,
+      "read_bytes": 11674,
+      "tools": {
+        "Grep": 2
+      },
+      "precision": 1.0,
+      "recall": 1.0,
+      "success": true,
+      "strict_success": true
+    }
+  ]
+}

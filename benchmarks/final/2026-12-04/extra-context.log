@@ -1,0 +1,12 @@
+   Compiling fullrepo-server v0.1.0 (/Users/ismile/IdeaProjects/FullRepo/cli/crates/fullrepo-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.50s
+     Running tests/context_bench.rs (target/debug/build/fullrepo-server/f57871ba42077cda/out/context_bench-f57871ba42077cda)
+
+running 1 test
+| commits | files | changed (git) | changed (FullRepo) | full: calls / bytes | knownHash: calls / bytes | delta: calls / bytes | changed lines covered by delta reads |
+|---|---|---|---|---|---|---|---|
+| 645e81d..82c2d1a | 61 | 6 | 6 | 61 / 1044082 | 61 / 149871 | 11 / 46459 | 100% (156/156) |
+| 977150c..105e517 | 61 | 16 | 16 | 61 / 1044082 | 61 / 368613 | 62 / 131738 | 92% (695/756) |
+test measure_incremental_context_on_real_history ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.07s

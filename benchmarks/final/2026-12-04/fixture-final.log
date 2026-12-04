@@ -1,0 +1,6 @@
+fixture running
+ripgrep (223, {'rule': 'directory walk', 'taken_by_rule': 230, 'dropped_by_ignore_rule': 0, 'top_ignored_dirs': [], 'dropped_by_indexer_filters': 7, 'files_kept': 223})
+flask (230, {'rule': 'directory walk', 'taken_by_rule': 235, 'dropped_by_ignore_rule': 0, 'top_ignored_dirs': [], 'dropped_by_indexer_filters': 5, 'files_kept': 230})
+gson (318, {'rule': 'directory walk', 'taken_by_rule': 319, 'dropped_by_ignore_rule': 0, 'top_ignored_dirs': [], 'dropped_by_indexer_filters': 1, 'files_kept': 318})
+slim (76, {'rule': 'directory walk', 'taken_by_rule': 76, 'dropped_by_ignore_rule': 0, 'top_ignored_dirs': [], 'dropped_by_indexer_filters': 0, 'files_kept': 76})
+fullrepo (1063, {'rule': 'directory walk', 'taken_by_rule': 1074, 'dropped_by_ignore_rule': 0, 'top_ignored_dirs': [], 'dropped_by_indexer_filters': 11, 'files_kept': 1063})

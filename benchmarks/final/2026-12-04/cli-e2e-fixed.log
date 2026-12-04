@@ -1,0 +1,62 @@
+
+[1m== build[0m
+
+[1m== postgres (isolated schema)[0m
+ pg_advisory_lock
+------------------
+
+(1 row)
+
+NOTICE:  extension "pg_trgm" already exists, skipping
+
+[1m== fake identity provider[0m
+
+[1m== server[0m
+  [32mPASS[0m isolated schema migrates with shared pg_trgm installed
+  server on http://localhost:56788 (pid 68682)
+
+[1m== account, repositories, token[0m
+
+[1m== login[0m
+  [32mPASS[0m login (device flow, credential stored 0600, keychain untouched)
+
+[1m== clone empty repository[0m
+  [32mPASS[0m clone of an empty repo; handshake; clone into non-empty dir refused
+
+[1m== commit + push, second clone[0m
+  [32mPASS[0m commit+push; second clone identical (files, head, fsck); branch -r/-a; idempotent push
+
+[1m== fetch downloads only missing objects[0m
+  [32mPASS[0m fetch: 1 new blob of 34 downloaded, no-op refetch, reset --hard origin/main
+
+[1m== divergent commits -> non-fast-forward -> pull (3-way merge) -> push[0m
+  [32mPASS[0m non-fast-forward rejected ('fetch/pull first'); pull made a 3-way merge commit; push; mergeParent round-trips to A
+
+[1m== conflicting change -> add + merge --continue[0m
+  [32mPASS[0m conflict reported with markers; push blocked during merge; add + merge --continue; resolution round-trips
+
+[1m== large file (60 MB) push/clone with hash verification[0m
+  [32mPASS[0m 60 MB file: push 1s, clone 1s, sha256 identical, fsck clean
+
+[1m== lock is held by network commands[0m
+  [32mPASS[0m fetch refuses while .fullrepo/index.lock exists and releases it afterwards
+
+[1m== releases[0m
+  [32mPASS[0m releases: push refused in release mode (403); clone --release latest, revert --release 1.0.0, pull --release latest (detached); unknown release fails
+
+[1m== env-var credentials override (CI)[0m
+  [32mPASS[0m FULLREPO_TOKEN/FULLREPO_EMAIL work without a stored credential
+  path traversal from a malicious server: covered by crates/fullrepo-remote/tests/flows.rs::server_sending_bad_paths_or_incomplete_history_is_rejected
+
+[32mE2E OK[0m (11 scenarios)
+  - isolated schema migrates with shared pg_trgm installed
+  - login (device flow, credential stored 0600, keychain untouched)
+  - clone of an empty repo; handshake; clone into non-empty dir refused
+  - commit+push; second clone identical (files, head, fsck); branch -r/-a; idempotent push
+  - fetch: 1 new blob of 34 downloaded, no-op refetch, reset --hard origin/main
+  - non-fast-forward rejected ('fetch/pull first'); pull made a 3-way merge commit; push; mergeParent round-trips to A
+  - conflict reported with markers; push blocked during merge; add + merge --continue; resolution round-trips
+  - 60 MB file: push 1s, clone 1s, sha256 identical, fsck clean
+  - fetch refuses while .fullrepo/index.lock exists and releases it afterwards
+  - releases: push refused in release mode (403); clone --release latest, revert --release 1.0.0, pull --release latest (detached); unknown release fails
+  - FULLREPO_TOKEN/FULLREPO_EMAIL work without a stored credential

@@ -1,0 +1,76 @@
+{
+  "task": "T6",
+  "mode": "B",
+  "repo": "fullrepo",
+  "model": "claude-sonnet-5-5",
+  "exit": 0,
+  "wall_s": 16.22,
+  "timed_out": false,
+  "subtype": "success",
+  "usage": {
+    "input_tokens": 12,
+    "cache_creation_input_tokens": 17919,
+    "cache_read_input_tokens": 134423,
+    "output_tokens": 2002,
+    "output_tokens_details": {
+      "thinking_tokens": 0
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 17919,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 740,
+        "cache_read_input_tokens": 29362,
+        "cache_creation_input_tokens": 725,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 725
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "cost_usd": 0.1186046,
+  "tools": {
+    "mcp__fullrepo__search": 4,
+    "mcp__fullrepo__read_file": 4
+  },
+  "read_bytes": 32824,
+  "result": "**REST.** In the content handler, the server finds the blob hash and builds the ETag (`files.rs:250-251`). The file counts as known if `knownHash` equals the blob hash. It also counts as known if `If-None-Match` contains the ETag. A known file gets a bodyless `304 NOT_MODIFIED` (`files.rs:263`). Otherwise the server builds the normal content response.\n\n**MCP `read_file`.** The tool calls the REST router in-process. The HTTP helper sets `unchanged = parts.status == NOT_MODIFIED` (`tools.rs:1333`). It then treats any non-success status as an error unless that flag is set, so a 304 doesn't become a failure (`tools.rs:1334`). The helper returns a `ReadResponse` with the `x-fullrepo-commit` and `x-fullrepo-blob` headers and an empty body.\n\n**Single-file output mapping.** In `file_result`, `response.unchanged` (`tools.rs:1404`) returns `{path, ref, commit, hash, unchanged:true}`. `hash` comes from the blob header. The result has no `content`. The same JSON is used for both the text and `structuredContent`. The tool schema requires `unchanged` to be `const true` in this case (`tools.rs:154-155`).\n\n**Batch `read_files`.** This goes through `POST /context/read` and doesn't use HTTP 304. For each item, the code sets `hash` for the file. If `item.known_hash == Some(hash)`, it sets `unchanged: true` on that item, adds it to the results and moves to the next item (`context.rs:555`). A missing file gets `error: file_not_found` instead. Unchanged items are left out of the set of files to analyze (`context.rs:538`), so they cost no content.\n\n```json\n{\"citations\":[{\"path\":\"cli/crates/fullrepo-server/src/files.rs\",\"line\":263},{\"path\":\"cli/crates/fullrepo-server/src/mcp/tools.rs\",\"line\":1333},{\"path\":\"cli/crates/fullrepo-server/src/mcp/tools.rs\",\"line\":1404},{\"path\":\"cli/crates/fullrepo-server/src/context.rs\",\"line\":555}]}\n```",
+  "evaluation": {
+    "precision": 1.0,
+    "recall": 1.0,
+    "success": true,
+    "citations": [
+      {
+        "path": "cli/crates/fullrepo-server/src/files.rs",
+        "line": 263
+      },
+      {
+        "path": "cli/crates/fullrepo-server/src/mcp/tools.rs",
+        "line": 1333
+      },
+      {
+        "path": "cli/crates/fullrepo-server/src/mcp/tools.rs",
+        "line": 1404
+      },
+      {
+        "path": "cli/crates/fullrepo-server/src/context.rs",
+        "line": 555
+      }
+    ],
+    "missed": [],
+    "extra": []
+  }
+}

@@ -1,0 +1,38 @@
+   Compiling fullrepo-server v0.1.0 (/Users/ismile/IdeaProjects/FullRepo/cli/crates/fullrepo-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.26s
+     Running tests/mcp_size_bench.rs (target/debug/build/fullrepo-server/0ed599fab4bd05b3/out/mcp_size_bench-0ed599fab4bd05b3)
+
+running 1 test
+| tool | args | bytes |
+|---|---|---|
+| list_repositories | {} | 285 |
+| get_tree | {"path":"src"} | 6237 |
+| get_tree | {} | 191 |
+| read_file | {"endLine":40,"path":"src/context.rs","startLine":1} | 1436 |
+| get_file_outline | {"path":"src/context.rs"} | 3005 |
+| search | {"type":"code","q":"visible"} | 8577 |
+| search | {"q":"visible"} | 7553 |
+| search | {"type":"symbol","q":"impact"} | 667 |
+| list_commits | {} | 1066 |
+| get_commit | {"ref":"main"} | 5872 |
+| compare | {"patch":false,"base":"935f404892562f94985f7f04ec50810cd6e69c52d0cb621bf9d657b5050d4c01","head":"17fe142ccf0a314362b23bf3a53c353713a168b66f371d466fc28bfa11c8b980"} | 10200 |
+| compare | {"head":"17fe142ccf0a314362b23bf3a53c353713a168b66f371d466fc28bfa11c8b980","base":"935f404892562f94985f7f04ec50810cd6e69c52d0cb621bf9d657b5050d4c01"} | 262144 |
+| list_branches | {} | 251 |
+| get_repo_map | {} | 1774 |
+| get_dependencies | {"path":"src/context.rs"} | 15359 |
+| find_references | {"symbol":"visible","path":"src/search.rs"} | 1081 |
+| get_impact | {"paths":["src/search.rs"]} | 11423 |
+| get_code_context | {"paths":["src/context.rs","src/search.rs"]} | 19143 |
+| get_changes_since | {"since":"935f404892562f94985f7f04ec50810cd6e69c52d0cb621bf9d657b5050d4c01"} | 36528 |
+| get_project_context | {} | 768 |
+| get_rules | {} | 12 |
+| get_commit | {"includeFiles":false,"ref":"main"} | 381 |
+| compare | {"paths":["src/context.rs"],"base":"935f404892562f94985f7f04ec50810cd6e69c52d0cb621bf9d657b5050d4c01","head":"17fe142ccf0a314362b23bf3a53c353713a168b66f371d466fc28bfa11c8b980"} | 46741 |
+| read_file | {"endLine":262,"path":"src/search.rs","startLine":260} | 166 |
+| read_file | {"endLine":76,"path":"src/files.rs","startLine":70} | 196 |
+| read_file | {"endLine":100,"path":"src/context.rs","startLine":80} | 934 |
+| read_files | {"files":[{"path":"src/search.rs","startLine":260,"endLine":262},{"path":"src/files.rs","startLine":70,"endLine":76},{"path":"src/context.rs","startLine":80,"endLine":100}]} | 1703 |
+| read_files | {"files":[{"path":"src/search.rs","symbol":"visible"},{"path":"src/files.rs","symbol":"missing_file"},{"path":"src/context.rs","symbol":"range_hash"}]} | 1521 |
+test measure_mcp_response_sizes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.74s

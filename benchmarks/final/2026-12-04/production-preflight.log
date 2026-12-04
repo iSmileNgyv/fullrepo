@@ -1,0 +1,7 @@
+/srv/fullrepo
+backups
+compose.yaml
+fullrepo-server fullrepo:latest Up 10 hours (healthy)
+fullrepo-postgres postgres:17-alpine Up 36 hours (healthy)
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/sda1       387G  267G  121G  69% /

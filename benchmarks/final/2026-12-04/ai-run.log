@@ -1,0 +1,26 @@
+T1 A 0 11.48 0.039569200000000006 {'Grep': 1, 'Read': 2} False
+T1 B 0 13.63 0.0915154 {'mcp__fullrepo__search': 2, 'read_file': 2, 'mcp__fullrepo__read_files': 1} False
+T1 C 0 14.05 0.10849179999999999 {'Grep': 2, 'Read': 2} False
+T2 A 0 11.42 0.0164048 {'Grep': 1} True
+T2 B 0 11.77 0.024831199999999998 {'mcp__fullrepo__search': 1} True
+T2 C 0 11.82 0.0230462 {'Grep': 1} True
+T3 A 0 12.59 0.039557999999999996 {'Grep': 1, 'Read': 2} False
+T3 C 0 17.47 0.0553156 {'Grep': 1, 'Read': 3} False
+T3 B 0 18.33 0.056889800000000004 {'mcp__fullrepo__search': 3, 'read_file': 1, 'search': 1, 'mcp__fullrepo__read_file': 2} False
+T4 B 0 14.27 0.036602600000000006 {'mcp__fullrepo__search': 1, 'mcp__fullrepo__read_file': 1} False
+T4 C 0 14.25 0.038357 {'Grep': 1, 'Read': 1} False
+T4 A 0 14.27 0.0364342 {'Grep': 1, 'Read': 1} False
+T5 A 0 17.72 0.04089520000000001 {'Grep': 2, 'Read': 2} False
+T5 B 0 18.44 0.040625800000000004 {'mcp__fullrepo__search': 2, 'mcp__fullrepo__read_file': 1} False
+Traceback (most recent call last):
+  File "/tmp/fullrepo-final.diC67R/ai.py", line 99, in <module>
+    f.result()
+  File "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/concurrent/futures/_base.py", line 445, in result
+    return self.__get_result()
+  File "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/concurrent/futures/_base.py", line 390, in __get_result
+    raise self._exception
+  File "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/concurrent/futures/thread.py", line 52, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "/tmp/fullrepo-final.diC67R/ai.py", line 75, in run
+    parts=(ev.get("message") or {}).get("content")
+AttributeError: 'str' object has no attribute 'get'

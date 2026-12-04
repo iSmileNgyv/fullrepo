@@ -1,0 +1,14 @@
+image=sha256:3b7838fa16089d998172756690a574908a9f319cdf59e32bff235ac2f1187986 health=healthy restarts=0
+migration=15
+blobs=9784, indexed=9784, graph_facts=5399
+graph_nodes=7263, pending=0, edges=20388, build_ms=47632
+mcp_live_list_audit_count=1
+fullrepo:latest 3b7838fa1608
+fullrepo:prev d61943a6c520
+fullrepo-20261204T002812Z-pre-ed24115
+database.dump: OK
+blobs.tar.gz: OK
+/healthz HTTP 200 0.050942s
+/login HTTP 200 0.084470s
+/.well-known/oauth-protected-resource/mcp HTTP 200 0.084864s
+/api/auth/self HTTP 401 0.122707s

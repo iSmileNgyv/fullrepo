@@ -1,0 +1,537 @@
+   Compiling fullrepo-server v0.1.0 (/Users/ismile/IdeaProjects/FullRepo/cli/crates/fullrepo-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.37s
+     Running tests/search.rs (target/debug/build/fullrepo-server/9ae9515fddbfd929/out/search-9ae9515fddbfd929)
+
+running 1 test
+
+=== FullRepo search benchmark ===
+3000 files, 4 users, 5 rounds per user (minimum in mixed load)
+Cold is the first search for a distinct, freshly seeded commit per kind. PostgreSQL buffers and the OS cache can already be warm.
+HTTP timings include response bodies and failed attempts. ps CPU% is OS-reported. PostgreSQL counters cover the test database and can include other sessions and boundary queries. Size deltas use allocated relation bytes.
+
+seed
+  resources {"rss_mib":{"samples":24,"peak":50.609375,"average":45.334635416666664},"cpu_pct":{"samples":24,"peak":85.5,"average":47.45833333333332},"pool_size":{"samples":24,"peak":3.0,"average":2.7916666666666665},"pool_idle":{"samples":24,"peak":3.0,"average":2.2083333333333335},"pg_activity_connections":{"samples":24,"peak":5.0,"average":4.791666666666667},"elapsed_seconds":5.860664625,"pg_stat_database_delta":{"blks_read":52,"blks_hit":248818,"temp_bytes":0}}
+
+cold
+  kind (ms)        p50      p95      p99      max errors / total
+  code_text      38.65    38.65    38.65    38.65 0 / 1 (0.00%)
+  code_regex     33.79    33.79    33.79    33.79 0 / 1 (0.00%)
+  symbol         32.07    32.07    32.07    32.07 0 / 1 (0.00%)
+  path           30.64    30.64    30.64    30.64 0 / 1 (0.00%)
+  all            42.66    42.66    42.66    42.66 0 / 1 (0.00%)
+  resources {"rss_mib":{"samples":1,"peak":53.171875,"average":53.171875},"cpu_pct":{"samples":1,"peak":61.8,"average":61.8},"pool_size":{"samples":1,"peak":3.0,"average":3.0},"pool_idle":{"samples":1,"peak":2.0,"average":2.0},"pg_activity_connections":{"samples":1,"peak":5.0,"average":5.0},"elapsed_seconds":0.178300791,"pg_stat_database_delta":{"blks_read":5,"blks_hit":3152,"temp_bytes":0}}
+
+warm
+  kind (ms)        p50      p95      p99      max errors / total
+  code_text      11.53    27.51    32.08    32.08 0 / 20 (0.00%)
+  code_regex     12.52    16.43    17.63    17.63 0 / 20 (0.00%)
+  symbol          7.43    11.86    12.23    12.23 0 / 20 (0.00%)
+  path            8.45    12.12    12.72    12.72 0 / 20 (0.00%)
+  all            21.43    28.40    34.07    34.07 0 / 20 (0.00%)
+  resources {"rss_mib":{"samples":2,"peak":59.765625,"average":58.828125},"cpu_pct":{"samples":2,"peak":111.4,"average":88.80000000000001},"pool_size":{"samples":2,"peak":8.0,"average":5.5},"pool_idle":{"samples":2,"peak":4.0,"average":3.5},"pg_activity_connections":{"samples":2,"peak":10.0,"average":7.5},"elapsed_seconds":0.341908167,"pg_stat_database_delta":{"blks_read":3,"blks_hit":19357,"temp_bytes":0}}
+
+mixed
+  kind (ms)        p50      p95      p99      max errors / total
+  code_text      74.02   108.74   122.53   122.53 0 / 64 (0.00%)
+  code_regex     56.40    98.33   108.27   108.27 0 / 64 (0.00%)
+  symbol         54.85    97.82   108.14   108.14 0 / 64 (0.00%)
+  path           41.06    88.08   105.93   105.93 0 / 64 (0.00%)
+  all            82.08   124.23   174.88   174.88 0 / 64 (0.00%)
+  push (ms, upload + commit) {"requests":20,"p50_ms":196.902166,"p95_ms":233.68487499999998,"p99_ms":239.492042,"max_ms":239.492042,"error_count":0,"error_rate":0.0,"errors":{}}
+  index drain (ms) 2206.796833, indexed 4000, errors 0, timed out false
+  resources {"rss_mib":{"samples":29,"peak":76.625,"average":70.02209051724138},"cpu_pct":{"samples":29,"peak":227.0,"average":140.53448275862073},"pool_size":{"samples":29,"peak":8.0,"average":8.0},"pool_idle":{"samples":29,"peak":8.0,"average":3.9310344827586206},"pg_activity_connections":{"samples":29,"peak":10.0,"average":10.0},"elapsed_seconds":7.083870125,"pg_stat_database_delta":{"blks_read":2,"blks_hit":377753,"temp_bytes":0}}
+
+Initial repository footprint (bytes)
+{
+  "raw_text_bytes": 1863449,
+  "blob_storage_bytes": 1863449,
+  "blob_storage_method": "sum of fullrepo_blobs.content_size for the seed repository",
+  "relations": {
+    "fullrepo_search_blobs": {
+      "heap_bytes": 2457600,
+      "total_bytes": 9789440,
+      "indexes_bytes": 7290880,
+      "toast_heap_bytes": 0
+    },
+    "fullrepo_search_symbols": {
+      "heap_bytes": 884736,
+      "total_bytes": 5939200,
+      "indexes_bytes": 5021696,
+      "toast_heap_bytes": 0
+    }
+  },
+  "indexes_bytes": {
+    "docs_title_trgm": 16384,
+    "commits_msg_trgm": 24576,
+    "docs_content_trgm": 16384,
+    "search_symbols_blob_idx": 163840,
+    "search_symbols_name_trgm": 4833280,
+    "search_blobs_content_trgm": 6848512,
+    "fullrepo_search_blobs_pkey": 90112,
+    "search_blobs_repo_hash_idx": 327680
+  },
+  "index_total_bytes": 15785984,
+  "index_total_description": "search blobs and symbols total relations plus docs and commits trigram indexes",
+  "index_total_over_raw_text": 8.471379683586726,
+  "index_total_over_blob_storage": 8.471379683586726,
+  "indexes_only_bytes": 12320768,
+  "indexes_only_over_raw_text": 6.611808533531103,
+  "indexes_only_over_blob_storage": 6.611808533531103
+}
+
+Search blob growth (rows and physical bytes)
+{
+  "branch": {
+    "search_blobs_rows_added": 30,
+    "search_blobs_total_bytes_added": 8192,
+    "indexed_source_bytes_added": 771,
+    "changed_files": 30,
+    "resources": {
+      "rss_mib": {
+        "samples": 1,
+        "peak": 67.609375,
+        "average": 67.609375
+      },
+      "cpu_pct": {
+        "samples": 1,
+        "peak": 33.4,
+        "average": 33.4
+      },
+      "pool_size": {
+        "samples": 1,
+        "peak": 8.0,
+        "average": 8.0
+      },
+      "pool_idle": {
+        "samples": 1,
+        "peak": 7.0,
+        "average": 7.0
+      },
+      "pg_activity_connections": {
+        "samples": 1,
+        "peak": 10.0,
+        "average": 10.0
+      },
+      "elapsed_seconds": 0.2035755,
+      "pg_stat_database_delta": {
+        "blks_read": 0,
+        "blks_hit": 4612,
+        "temp_bytes": 0
+      }
+    }
+  },
+  "duplicate_repo": {
+    "search_blobs_rows_added": 3000,
+    "search_blobs_total_bytes_added": 3063808,
+    "indexed_source_bytes_added": 1863449,
+    "files": 3000,
+    "resources": {
+      "rss_mib": {
+        "samples": 22,
+        "peak": 72.1875,
+        "average": 70.22017045454545
+      },
+      "cpu_pct": {
+        "samples": 22,
+        "peak": 85.4,
+        "average": 54.07727272727271
+      },
+      "pool_size": {
+        "samples": 22,
+        "peak": 8.0,
+        "average": 8.0
+      },
+      "pool_idle": {
+        "samples": 22,
+        "peak": 8.0,
+        "average": 7.409090909090909
+      },
+      "pg_activity_connections": {
+        "samples": 22,
+        "peak": 10.0,
+        "average": 10.0
+      },
+      "elapsed_seconds": 5.31065925,
+      "pg_stat_database_delta": {
+        "blks_read": 0,
+        "blks_hit": 267860,
+        "temp_bytes": 0
+      }
+    }
+  }
+}
+
+code_text EXPLAIN (ANALYZE, BUFFERS)
+{
+  "sql": "SELECT hash, content FROM fullrepo_search_blobs\n         WHERE repository_id=$1 AND status='text' AND content ILIKE $2 ORDER BY hash",
+  "planning_ms": 0.632,
+  "execution_ms": 0.076,
+  "planning_shared_hit_blocks": 1,
+  "planning_shared_read_blocks": 0,
+  "shared_hit_blocks": 32,
+  "shared_read_blocks": 0,
+  "plan": {
+    "Node Type": "Sort",
+    "Parallel Aware": false,
+    "Async Capable": false,
+    "Startup Cost": 133.83,
+    "Total Cost": 133.84,
+    "Plan Rows": 1,
+    "Plan Width": 690,
+    "Actual Startup Time": 0.068,
+    "Actual Total Time": 0.068,
+    "Actual Rows": 1,
+    "Actual Loops": 1,
+    "Sort Key": [
+      "hash"
+    ],
+    "Sort Method": "quicksort",
+    "Sort Space Used": 25,
+    "Sort Space Type": "Memory",
+    "Shared Hit Blocks": 32,
+    "Shared Read Blocks": 0,
+    "Shared Dirtied Blocks": 0,
+    "Shared Written Blocks": 0,
+    "Local Hit Blocks": 0,
+    "Local Read Blocks": 0,
+    "Local Dirtied Blocks": 0,
+    "Local Written Blocks": 0,
+    "Temp Read Blocks": 0,
+    "Temp Written Blocks": 0,
+    "Plans": [
+      {
+        "Node Type": "Bitmap Heap Scan",
+        "Parent Relationship": "Outer",
+        "Parallel Aware": false,
+        "Async Capable": false,
+        "Relation Name": "fullrepo_search_blobs",
+        "Alias": "fullrepo_search_blobs",
+        "Startup Cost": 129.81,
+        "Total Cost": 133.82,
+        "Plan Rows": 1,
+        "Plan Width": 690,
+        "Actual Startup Time": 0.064,
+        "Actual Total Time": 0.064,
+        "Actual Rows": 1,
+        "Actual Loops": 1,
+        "Recheck Cond": "(content ~~* '%benchmark\\_needle%'::text)",
+        "Rows Removed by Index Recheck": 0,
+        "Filter": "((repository_id = '1'::bigint) AND ((status)::text = 'text'::text))",
+        "Rows Removed by Filter": 0,
+        "Exact Heap Blocks": 1,
+        "Lossy Heap Blocks": 0,
+        "Shared Hit Blocks": 32,
+        "Shared Read Blocks": 0,
+        "Shared Dirtied Blocks": 0,
+        "Shared Written Blocks": 0,
+        "Local Hit Blocks": 0,
+        "Local Read Blocks": 0,
+        "Local Dirtied Blocks": 0,
+        "Local Written Blocks": 0,
+        "Temp Read Blocks": 0,
+        "Temp Written Blocks": 0,
+        "Plans": [
+          {
+            "Node Type": "Bitmap Index Scan",
+            "Parent Relationship": "Outer",
+            "Parallel Aware": false,
+            "Async Capable": false,
+            "Index Name": "search_blobs_content_trgm",
+            "Startup Cost": 0.0,
+            "Total Cost": 129.81,
+            "Plan Rows": 1,
+            "Plan Width": 0,
+            "Actual Startup Time": 0.054,
+            "Actual Total Time": 0.054,
+            "Actual Rows": 1,
+            "Actual Loops": 1,
+            "Index Cond": "(content ~~* '%benchmark\\_needle%'::text)",
+            "Shared Hit Blocks": 31,
+            "Shared Read Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Dirtied Blocks": 0,
+            "Local Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          }
+        ]
+      }
+    ]
+  }
+}
+
+code_regex EXPLAIN (ANALYZE, BUFFERS)
+{
+  "sql": "SELECT hash, content FROM fullrepo_search_blobs\n         WHERE repository_id=$1 AND status='text' AND content ~* $2 ORDER BY hash",
+  "planning_ms": 0.33,
+  "execution_ms": 0.052,
+  "planning_shared_hit_blocks": 1,
+  "planning_shared_read_blocks": 0,
+  "shared_hit_blocks": 26,
+  "shared_read_blocks": 0,
+  "plan": {
+    "Node Type": "Sort",
+    "Parallel Aware": false,
+    "Async Capable": false,
+    "Startup Cost": 116.47,
+    "Total Cost": 116.47,
+    "Plan Rows": 1,
+    "Plan Width": 690,
+    "Actual Startup Time": 0.046,
+    "Actual Total Time": 0.047,
+    "Actual Rows": 1,
+    "Actual Loops": 1,
+    "Sort Key": [
+      "hash"
+    ],
+    "Sort Method": "quicksort",
+    "Sort Space Used": 25,
+    "Sort Space Type": "Memory",
+    "Shared Hit Blocks": 26,
+    "Shared Read Blocks": 0,
+    "Shared Dirtied Blocks": 0,
+    "Shared Written Blocks": 0,
+    "Local Hit Blocks": 0,
+    "Local Read Blocks": 0,
+    "Local Dirtied Blocks": 0,
+    "Local Written Blocks": 0,
+    "Temp Read Blocks": 0,
+    "Temp Written Blocks": 0,
+    "Plans": [
+      {
+        "Node Type": "Bitmap Heap Scan",
+        "Parent Relationship": "Outer",
+        "Parallel Aware": false,
+        "Async Capable": false,
+        "Relation Name": "fullrepo_search_blobs",
+        "Alias": "fullrepo_search_blobs",
+        "Startup Cost": 112.44,
+        "Total Cost": 116.46,
+        "Plan Rows": 1,
+        "Plan Width": 690,
+        "Actual Startup Time": 0.044,
+        "Actual Total Time": 0.045,
+        "Actual Rows": 1,
+        "Actual Loops": 1,
+        "Recheck Cond": "(content ~* '(?n)^fn benchmark_needle'::text)",
+        "Rows Removed by Index Recheck": 0,
+        "Filter": "((repository_id = '1'::bigint) AND ((status)::text = 'text'::text))",
+        "Rows Removed by Filter": 0,
+        "Exact Heap Blocks": 1,
+        "Lossy Heap Blocks": 0,
+        "Shared Hit Blocks": 26,
+        "Shared Read Blocks": 0,
+        "Shared Dirtied Blocks": 0,
+        "Shared Written Blocks": 0,
+        "Local Hit Blocks": 0,
+        "Local Read Blocks": 0,
+        "Local Dirtied Blocks": 0,
+        "Local Written Blocks": 0,
+        "Temp Read Blocks": 0,
+        "Temp Written Blocks": 0,
+        "Plans": [
+          {
+            "Node Type": "Bitmap Index Scan",
+            "Parent Relationship": "Outer",
+            "Parallel Aware": false,
+            "Async Capable": false,
+            "Index Name": "search_blobs_content_trgm",
+            "Startup Cost": 0.0,
+            "Total Cost": 112.44,
+            "Plan Rows": 1,
+            "Plan Width": 0,
+            "Actual Startup Time": 0.039,
+            "Actual Total Time": 0.039,
+            "Actual Rows": 1,
+            "Actual Loops": 1,
+            "Index Cond": "(content ~* '(?n)^fn benchmark_needle'::text)",
+            "Shared Hit Blocks": 25,
+            "Shared Read Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Dirtied Blocks": 0,
+            "Local Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          }
+        ]
+      }
+    ]
+  }
+}
+
+symbol EXPLAIN (ANALYZE, BUFFERS)
+{
+  "sql": "SELECT b.hash,b.content FROM fullrepo_search_blobs b\n         WHERE b.repository_id=$1 AND b.status='text' \n           AND EXISTS (SELECT 1 FROM fullrepo_search_symbols s\n                      WHERE s.blob_id=b.blob_id AND lower(s.name) LIKE $2\n                        AND ($3::text IS NULL OR s.kind=$3))",
+  "planning_ms": 0.111,
+  "execution_ms": 0.033,
+  "planning_shared_hit_blocks": 13,
+  "planning_shared_read_blocks": 0,
+  "shared_hit_blocks": 33,
+  "shared_read_blocks": 0,
+  "plan": {
+    "Node Type": "Nested Loop",
+    "Parallel Aware": false,
+    "Async Capable": false,
+    "Join Type": "Inner",
+    "Startup Cost": 129.98,
+    "Total Cost": 138.02,
+    "Plan Rows": 1,
+    "Plan Width": 690,
+    "Actual Startup Time": 0.02,
+    "Actual Total Time": 0.021,
+    "Actual Rows": 1,
+    "Actual Loops": 1,
+    "Inner Unique": true,
+    "Shared Hit Blocks": 33,
+    "Shared Read Blocks": 0,
+    "Shared Dirtied Blocks": 0,
+    "Shared Written Blocks": 0,
+    "Local Hit Blocks": 0,
+    "Local Read Blocks": 0,
+    "Local Dirtied Blocks": 0,
+    "Local Written Blocks": 0,
+    "Temp Read Blocks": 0,
+    "Temp Written Blocks": 0,
+    "Plans": [
+      {
+        "Node Type": "Aggregate",
+        "Strategy": "Hashed",
+        "Partial Mode": "Simple",
+        "Parent Relationship": "Outer",
+        "Parallel Aware": false,
+        "Async Capable": false,
+        "Startup Cost": 129.7,
+        "Total Cost": 129.71,
+        "Plan Rows": 1,
+        "Plan Width": 8,
+        "Actual Startup Time": 0.016,
+        "Actual Total Time": 0.017,
+        "Actual Rows": 1,
+        "Actual Loops": 1,
+        "Group Key": [
+          "s.blob_id"
+        ],
+        "Planned Partitions": 0,
+        "HashAgg Batches": 1,
+        "Peak Memory Usage": 24,
+        "Disk Usage": 0,
+        "Shared Hit Blocks": 30,
+        "Shared Read Blocks": 0,
+        "Shared Dirtied Blocks": 0,
+        "Shared Written Blocks": 0,
+        "Local Hit Blocks": 0,
+        "Local Read Blocks": 0,
+        "Local Dirtied Blocks": 0,
+        "Local Written Blocks": 0,
+        "Temp Read Blocks": 0,
+        "Temp Written Blocks": 0,
+        "Plans": [
+          {
+            "Node Type": "Bitmap Heap Scan",
+            "Parent Relationship": "Outer",
+            "Parallel Aware": false,
+            "Async Capable": false,
+            "Relation Name": "fullrepo_search_symbols",
+            "Alias": "s",
+            "Startup Cost": 125.69,
+            "Total Cost": 129.7,
+            "Plan Rows": 1,
+            "Plan Width": 8,
+            "Actual Startup Time": 0.014,
+            "Actual Total Time": 0.014,
+            "Actual Rows": 1,
+            "Actual Loops": 1,
+            "Recheck Cond": "(lower((name)::text) ~~ '%benchmark\\_needle%'::text)",
+            "Rows Removed by Index Recheck": 0,
+            "Exact Heap Blocks": 1,
+            "Lossy Heap Blocks": 0,
+            "Shared Hit Blocks": 30,
+            "Shared Read Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Dirtied Blocks": 0,
+            "Local Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0,
+            "Plans": [
+              {
+                "Node Type": "Bitmap Index Scan",
+                "Parent Relationship": "Outer",
+                "Parallel Aware": false,
+                "Async Capable": false,
+                "Index Name": "search_symbols_name_trgm",
+                "Startup Cost": 0.0,
+                "Total Cost": 125.69,
+                "Plan Rows": 1,
+                "Plan Width": 0,
+                "Actual Startup Time": 0.011,
+                "Actual Total Time": 0.011,
+                "Actual Rows": 1,
+                "Actual Loops": 1,
+                "Index Cond": "(lower((name)::text) ~~ '%benchmark\\_needle%'::text)",
+                "Shared Hit Blocks": 29,
+                "Shared Read Blocks": 0,
+                "Shared Dirtied Blocks": 0,
+                "Shared Written Blocks": 0,
+                "Local Hit Blocks": 0,
+                "Local Read Blocks": 0,
+                "Local Dirtied Blocks": 0,
+                "Local Written Blocks": 0,
+                "Temp Read Blocks": 0,
+                "Temp Written Blocks": 0
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "Node Type": "Index Scan",
+        "Parent Relationship": "Inner",
+        "Parallel Aware": false,
+        "Async Capable": false,
+        "Scan Direction": "Forward",
+        "Index Name": "fullrepo_search_blobs_pkey",
+        "Relation Name": "fullrepo_search_blobs",
+        "Alias": "b",
+        "Startup Cost": 0.28,
+        "Total Cost": 8.3,
+        "Plan Rows": 1,
+        "Plan Width": 698,
+        "Actual Startup Time": 0.003,
+        "Actual Total Time": 0.003,
+        "Actual Rows": 1,
+        "Actual Loops": 1,
+        "Index Cond": "(blob_id = s.blob_id)",
+        "Rows Removed by Index Recheck": 0,
+        "Filter": "((repository_id = '1'::bigint) AND ((status)::text = 'text'::text))",
+        "Rows Removed by Filter": 0,
+        "Shared Hit Blocks": 3,
+        "Shared Read Blocks": 0,
+        "Shared Dirtied Blocks": 0,
+        "Shared Written Blocks": 0,
+        "Local Hit Blocks": 0,
+        "Local Read Blocks": 0,
+        "Local Dirtied Blocks": 0,
+        "Local Written Blocks": 0,
+        "Temp Read Blocks": 0,
+        "Temp Written Blocks": 0
+      }
+    ]
+  }
+}
+
+Snapshot cache metrics {"hits":400,"misses":25,"evictions":9,"oversize_rejections":0,"builds_waiting":0,"entries":16,"cached_bytes":16580272,"live_bytes":16580272,"max_entries":16,"max_bytes":134217728,"max_concurrent_builds":4}
+=== End search benchmark ===
+BENCH_JSON {"settings":{"files":3000,"users":4,"rounds":5,"commits":0,"sample_interval_ms":250,"runtime_worker_threads":8,"mixed_enabled":true,"mixed_pushes":20,"mixed_files_per_push":200,"duplicate_enabled":true},"cold_definition":"Cold is the first search for a distinct, freshly seeded commit per kind. PostgreSQL buffers and the OS cache can already be warm.","measurement_notes":"HTTP timings include response bodies and failed attempts. ps CPU% is OS-reported. PostgreSQL counters cover the test database and can include other sessions and boundary queries. Size deltas use allocated relation bytes.","seed":{"indexed_blobs":3000,"resources":{"rss_mib":{"samples":24,"peak":50.609375,"average":45.334635416666664},"cpu_pct":{"samples":24,"peak":85.5,"average":47.45833333333332},"pool_size":{"samples":24,"peak":3.0,"average":2.7916666666666665},"pool_idle":{"samples":24,"peak":3.0,"average":2.2083333333333335},"pg_activity_connections":{"samples":24,"peak":5.0,"average":4.791666666666667},"elapsed_seconds":5.860664625,"pg_stat_database_delta":{"blks_read":52,"blks_hit":248818,"temp_bytes":0}}},"commit_working_set":null,"cold":{"search":{"code_text":{"requests":1,"p50_ms":38.6545,"p95_ms":38.6545,"p99_ms":38.6545,"max_ms":38.6545,"error_count":0,"error_rate":0.0,"errors":{}},"code_regex":{"requests":1,"p50_ms":33.791042,"p95_ms":33.791042,"p99_ms":33.791042,"max_ms":33.791042,"error_count":0,"error_rate":0.0,"errors":{}},"symbol":{"requests":1,"p50_ms":32.074791999999995,"p95_ms":32.074791999999995,"p99_ms":32.074791999999995,"max_ms":32.074791999999995,"error_count":0,"error_rate":0.0,"errors":{}},"path":{"requests":1,"p50_ms":30.644875,"p95_ms":30.644875,"p99_ms":30.644875,"max_ms":30.644875,"error_count":0,"error_rate":0.0,"errors":{}},"all":{"requests":1,"p50_ms":42.662833,"p95_ms":42.662833,"p99_ms":42.662833,"max_ms":42.662833,"error_count":0,"error_rate":0.0,"errors":{}}},"resources":{"rss_mib":{"samples":1,"peak":53.171875,"average":53.171875},"cpu_pct":{"samples":1,"peak":61.8,"average":61.8},"pool_size":{"samples":1,"peak":3.0,"average":3.0},"pool_idle":{"samples":1,"peak":2.0,"average":2.0},"pg_activity_connections":{"samples":1,"peak":5.0,"average":5.0},"elapsed_seconds":0.178300791,"pg_stat_database_delta":{"blks_read":5,"blks_hit":3152,"temp_bytes":0}}},"warm":{"search":{"code_text":{"requests":20,"p50_ms":11.532791000000001,"p95_ms":27.512332999999998,"p99_ms":32.078292000000005,"max_ms":32.078292000000005,"error_count":0,"error_rate":0.0,"errors":{}},"code_regex":{"requests":20,"p50_ms":12.522625000000001,"p95_ms":16.426125,"p99_ms":17.633542,"max_ms":17.633542,"error_count":0,"error_rate":0.0,"errors":{}},"symbol":{"requests":20,"p50_ms":7.426084,"p95_ms":11.858084,"p99_ms":12.227542,"max_ms":12.227542,"error_count":0,"error_rate":0.0,"errors":{}},"path":{"requests":20,"p50_ms":8.454125,"p95_ms":12.117458,"p99_ms":12.716208,"max_ms":12.716208,"error_count":0,"error_rate":0.0,"errors":{}},"all":{"requests":20,"p50_ms":21.430125,"p95_ms":28.399125,"p99_ms":34.070375,"max_ms":34.070375,"error_count":0,"error_rate":0.0,"errors":{}}},"requests":100,"requests_per_second":292.56418801234975,"elapsed_seconds":0.341805334,"resources":{"rss_mib":{"samples":2,"peak":59.765625,"average":58.828125},"cpu_pct":{"samples":2,"peak":111.4,"average":88.80000000000001},"pool_size":{"samples":2,"peak":8.0,"average":5.5},"pool_idle":{"samples":2,"peak":4.0,"average":3.5},"pg_activity_connections":{"samples":2,"peak":10.0,"average":7.5},"elapsed_seconds":0.341908167,"pg_stat_database_delta":{"blks_read":3,"blks_hit":19357,"temp_bytes":0}}},"mixed":{"search":{"code_text":{"requests":64,"p50_ms":74.018792,"p95_ms":108.741958,"p99_ms":122.530208,"max_ms":122.530208,"error_count":0,"error_rate":0.0,"errors":{}},"code_regex":{"requests":64,"p50_ms":56.401582999999995,"p95_ms":98.331667,"p99_ms":108.274,"max_ms":108.274,"error_count":0,"error_rate":0.0,"errors":{}},"symbol":{"requests":64,"p50_ms":54.850041000000004,"p95_ms":97.81774999999999,"p99_ms":108.13729099999999,"max_ms":108.13729099999999,"error_count":0,"error_rate":0.0,"errors":{}},"path":{"requests":64,"p50_ms":41.058707999999996,"p95_ms":88.080875,"p99_ms":105.927042,"max_ms":105.927042,"error_count":0,"error_rate":0.0,"errors":{}},"all":{"requests":64,"p50_ms":82.077459,"p95_ms":124.233666,"p99_ms":174.879167,"max_ms":174.879167,"error_count":0,"error_rate":0.0,"errors":{}}},"requests":320,"requests_per_second":62.5516769090558,"elapsed_seconds":5.115770125,"push":{"requests":20,"p50_ms":196.902166,"p95_ms":233.68487499999998,"p99_ms":239.492042,"max_ms":239.492042,"error_count":0,"error_rate":0.0,"errors":{}},"index_drain_ms":2206.796833,"indexed_blobs":4000,"index_errors":0,"index_drain_timed_out":false,"resources":{"rss_mib":{"samples":29,"peak":76.625,"average":70.02209051724138},"cpu_pct":{"samples":29,"peak":227.0,"average":140.53448275862073},"pool_size":{"samples":29,"peak":8.0,"average":8.0},"pool_idle":{"samples":29,"peak":8.0,"average":3.9310344827586206},"pg_activity_connections":{"samples":29,"peak":10.0,"average":10.0},"elapsed_seconds":7.083870125,"pg_stat_database_delta":{"blks_read":2,"blks_hit":377753,"temp_bytes":0}}},"footprint":{"raw_text_bytes":1863449,"blob_storage_bytes":1863449,"blob_storage_method":"sum of fullrepo_blobs.content_size for the seed repository","relations":{"fullrepo_search_blobs":{"heap_bytes":2457600,"total_bytes":9789440,"indexes_bytes":7290880,"toast_heap_bytes":0},"fullrepo_search_symbols":{"heap_bytes":884736,"total_bytes":5939200,"indexes_bytes":5021696,"toast_heap_bytes":0}},"indexes_bytes":{"docs_title_trgm":16384,"commits_msg_trgm":24576,"docs_content_trgm":16384,"search_symbols_blob_idx":163840,"search_symbols_name_trgm":4833280,"search_blobs_content_trgm":6848512,"fullrepo_search_blobs_pkey":90112,"search_blobs_repo_hash_idx":327680},"index_total_bytes":15785984,"index_total_description":"search blobs and symbols total relations plus docs and commits trigram indexes","index_total_over_raw_text":8.471379683586726,"index_total_over_blob_storage":8.471379683586726,"indexes_only_bytes":12320768,"indexes_only_over_raw_text":6.611808533531103,"indexes_only_over_blob_storage":6.611808533531103},"duplication":{"branch":{"search_blobs_rows_added":30,"search_blobs_total_bytes_added":8192,"indexed_source_bytes_added":771,"changed_files":30,"resources":{"rss_mib":{"samples":1,"peak":67.609375,"average":67.609375},"cpu_pct":{"samples":1,"peak":33.4,"average":33.4},"pool_size":{"samples":1,"peak":8.0,"average":8.0},"pool_idle":{"samples":1,"peak":7.0,"average":7.0},"pg_activity_connections":{"samples":1,"peak":10.0,"average":10.0},"elapsed_seconds":0.2035755,"pg_stat_database_delta":{"blks_read":0,"blks_hit":4612,"temp_bytes":0}}},"duplicate_repo":{"search_blobs_rows_added":3000,"search_blobs_total_bytes_added":3063808,"indexed_source_bytes_added":1863449,"files":3000,"resources":{"rss_mib":{"samples":22,"peak":72.1875,"average":70.22017045454545},"cpu_pct":{"samples":22,"peak":85.4,"average":54.07727272727271},"pool_size":{"samples":22,"peak":8.0,"average":8.0},"pool_idle":{"samples":22,"peak":8.0,"average":7.409090909090909},"pg_activity_connections":{"samples":22,"peak":10.0,"average":10.0},"elapsed_seconds":5.31065925,"pg_stat_database_delta":{"blks_read":0,"blks_hit":267860,"temp_bytes":0}}}},"explain":{"code_text":{"sql":"SELECT hash, content FROM fullrepo_search_blobs\n         WHERE repository_id=$1 AND status='text' AND content ILIKE $2 ORDER BY hash","planning_ms":0.632,"execution_ms":0.076,"planning_shared_hit_blocks":1,"planning_shared_read_blocks":0,"shared_hit_blocks":32,"shared_read_blocks":0,"plan":{"Node Type":"Sort","Parallel Aware":false,"Async Capable":false,"Startup Cost":133.83,"Total Cost":133.84,"Plan Rows":1,"Plan Width":690,"Actual Startup Time":0.068,"Actual Total Time":0.068,"Actual Rows":1,"Actual Loops":1,"Sort Key":["hash"],"Sort Method":"quicksort","Sort Space Used":25,"Sort Space Type":"Memory","Shared Hit Blocks":32,"Shared Read Blocks":0,"Shared Dirtied Blocks":0,"Shared Written Blocks":0,"Local Hit Blocks":0,"Local Read Blocks":0,"Local Dirtied Blocks":0,"Local Written Blocks":0,"Temp Read Blocks":0,"Temp Written Blocks":0,"Plans":[{"Node Type":"Bitmap Heap Scan","Parent Relationship":"Outer","Parallel Aware":false,"Async Capable":false,"Relation Name":"fullrepo_search_blobs","Alias":"fullrepo_search_blobs","Startup Cost":129.81,"Total Cost":133.82,"Plan Rows":1,"Plan Width":690,"Actual Startup Time":0.064,"Actual Total Time":0.064,"Actual Rows":1,"Actual Loops":1,"Recheck Cond":"(content ~~* '%benchmark\\_needle%'::text)","Rows Removed by Index Recheck":0,"Filter":"((repository_id = '1'::bigint) AND ((status)::text = 'text'::text))","Rows Removed by Filter":0,"Exact Heap Blocks":1,"Lossy Heap Blocks":0,"Shared Hit Blocks":32,"Shared Read Blocks":0,"Shared Dirtied Blocks":0,"Shared Written Blocks":0,"Local Hit Blocks":0,"Local Read Blocks":0,"Local Dirtied Blocks":0,"Local Written Blocks":0,"Temp Read Blocks":0,"Temp Written Blocks":0,"Plans":[{"Node Type":"Bitmap Index Scan","Parent Relationship":"Outer","Parallel Aware":false,"Async Capable":false,"Index Name":"search_blobs_content_trgm","Startup Cost":0.0,"Total Cost":129.81,"Plan Rows":1,"Plan Width":0,"Actual Startup Time":0.054,"Actual Total Time":0.054,"Actual Rows":1,"Actual Loops":1,"Index Cond":"(content ~~* '%benchmark\\_needle%'::text)","Shared Hit Blocks":31,"Shared Read Blocks":0,"Shared Dirtied Blocks":0,"Shared Written Blocks":0,"Local Hit Blocks":0,"Local Read Blocks":0,"Local Dirtied Blocks":0,"Local Written Blocks":0,"Temp Read Blocks":0,"Temp Written Blocks":0}]}]}},"code_regex":{"sql":"SELECT hash, content FROM fullrepo_search_blobs\n         WHERE repository_id=$1 AND status='text' AND content ~* $2 ORDER BY hash","planning_ms":0.33,"execution_ms":0.052,"planning_shared_hit_blocks":1,"planning_shared_read_blocks":0,"shared_hit_blocks":26,"shared_read_blocks":0,"plan":{"Node Type":"Sort","Parallel Aware":false,"Async Capable":false,"Startup Cost":116.47,"Total Cost":116.47,"Plan Rows":1,"Plan Width":690,"Actual Startup Time":0.046,"Actual Total Time":0.047,"Actual Rows":1,"Actual Loops":1,"Sort Key":["hash"],"Sort Method":"quicksort","Sort Space Used":25,"Sort Space Type":"Memory","Shared Hit Blocks":26,"Shared Read Blocks":0,"Shared Dirtied Blocks":0,"Shared Written Blocks":0,"Local Hit Blocks":0,"Local Read Blocks":0,"Local Dirtied Blocks":0,"Local Written Blocks":0,"Temp Read Blocks":0,"Temp Written Blocks":0,"Plans":[{"Node Type":"Bitmap Heap Scan","Parent Relationship":"Outer","Parallel Aware":false,"Async Capable":false,"Relation Name":"fullrepo_search_blobs","Alias":"fullrepo_search_blobs","Startup Cost":112.44,"Total Cost":116.46,"Plan Rows":1,"Plan Width":690,"Actual Startup Time":0.044,"Actual Total Time":0.045,"Actual Rows":1,"Actual Loops":1,"Recheck Cond":"(content ~* '(?n)^fn benchmark_needle'::text)","Rows Removed by Index Recheck":0,"Filter":"((repository_id = '1'::bigint) AND ((status)::text = 'text'::text))","Rows Removed by Filter":0,"Exact Heap Blocks":1,"Lossy Heap Blocks":0,"Shared Hit Blocks":26,"Shared Read Blocks":0,"Shared Dirtied Blocks":0,"Shared Written Blocks":0,"Local Hit Blocks":0,"Local Read Blocks":0,"Local Dirtied Blocks":0,"Local Written Blocks":0,"Temp Read Blocks":0,"Temp Written Blocks":0,"Plans":[{"Node Type":"Bitmap Index Scan","Parent Relationship":"Outer","Parallel Aware":false,"Async Capable":false,"Index Name":"search_blobs_content_trgm","Startup Cost":0.0,"Total Cost":112.44,"Plan Rows":1,"Plan Width":0,"Actual Startup Time":0.039,"Actual Total Time":0.039,"Actual Rows":1,"Actual Loops":1,"Index Cond":"(content ~* '(?n)^fn benchmark_needle'::text)","Shared Hit Blocks":25,"Shared Read Blocks":0,"Shared Dirtied Blocks":0,"Shared Written Blocks":0,"Local Hit Blocks":0,"Local Read Blocks":0,"Local Dirtied Blocks":0,"Local Written Blocks":0,"Temp Read Blocks":0,"Temp Written Blocks":0}]}]}},"symbol":{"sql":"SELECT b.hash,b.content FROM fullrepo_search_blobs b\n         WHERE b.repository_id=$1 AND b.status='text' \n           AND EXISTS (SELECT 1 FROM fullrepo_search_symbols s\n                      WHERE s.blob_id=b.blob_id AND lower(s.name) LIKE $2\n                        AND ($3::text IS NULL OR s.kind=$3))","planning_ms":0.111,"execution_ms":0.033,"planning_shared_hit_blocks":13,"planning_shared_read_blocks":0,"shared_hit_blocks":33,"shared_read_blocks":0,"plan":{"Node Type":"Nested Loop","Parallel Aware":false,"Async Capable":false,"Join Type":"Inner","Startup Cost":129.98,"Total Cost":138.02,"Plan Rows":1,"Plan Width":690,"Actual Startup Time":0.02,"Actual Total Time":0.021,"Actual Rows":1,"Actual Loops":1,"Inner Unique":true,"Shared Hit Blocks":33,"Shared Read Blocks":0,"Shared Dirtied Blocks":0,"Shared Written Blocks":0,"Local Hit Blocks":0,"Local Read Blocks":0,"Local Dirtied Blocks":0,"Local Written Blocks":0,"Temp Read Blocks":0,"Temp Written Blocks":0,"Plans":[{"Node Type":"Aggregate","Strategy":"Hashed","Partial Mode":"Simple","Parent Relationship":"Outer","Parallel Aware":false,"Async Capable":false,"Startup Cost":129.7,"Total Cost":129.71,"Plan Rows":1,"Plan Width":8,"Actual Startup Time":0.016,"Actual Total Time":0.017,"Actual Rows":1,"Actual Loops":1,"Group Key":["s.blob_id"],"Planned Partitions":0,"HashAgg Batches":1,"Peak Memory Usage":24,"Disk Usage":0,"Shared Hit Blocks":30,"Shared Read Blocks":0,"Shared Dirtied Blocks":0,"Shared Written Blocks":0,"Local Hit Blocks":0,"Local Read Blocks":0,"Local Dirtied Blocks":0,"Local Written Blocks":0,"Temp Read Blocks":0,"Temp Written Blocks":0,"Plans":[{"Node Type":"Bitmap Heap Scan","Parent Relationship":"Outer","Parallel Aware":false,"Async Capable":false,"Relation Name":"fullrepo_search_symbols","Alias":"s","Startup Cost":125.69,"Total Cost":129.7,"Plan Rows":1,"Plan Width":8,"Actual Startup Time":0.014,"Actual Total Time":0.014,"Actual Rows":1,"Actual Loops":1,"Recheck Cond":"(lower((name)::text) ~~ '%benchmark\\_needle%'::text)","Rows Removed by Index Recheck":0,"Exact Heap Blocks":1,"Lossy Heap Blocks":0,"Shared Hit Blocks":30,"Shared Read Blocks":0,"Shared Dirtied Blocks":0,"Shared Written Blocks":0,"Local Hit Blocks":0,"Local Read Blocks":0,"Local Dirtied Blocks":0,"Local Written Blocks":0,"Temp Read Blocks":0,"Temp Written Blocks":0,"Plans":[{"Node Type":"Bitmap Index Scan","Parent Relationship":"Outer","Parallel Aware":false,"Async Capable":false,"Index Name":"search_symbols_name_trgm","Startup Cost":0.0,"Total Cost":125.69,"Plan Rows":1,"Plan Width":0,"Actual Startup Time":0.011,"Actual Total Time":0.011,"Actual Rows":1,"Actual Loops":1,"Index Cond":"(lower((name)::text) ~~ '%benchmark\\_needle%'::text)","Shared Hit Blocks":29,"Shared Read Blocks":0,"Shared Dirtied Blocks":0,"Shared Written Blocks":0,"Local Hit Blocks":0,"Local Read Blocks":0,"Local Dirtied Blocks":0,"Local Written Blocks":0,"Temp Read Blocks":0,"Temp Written Blocks":0}]}]},{"Node Type":"Index Scan","Parent Relationship":"Inner","Parallel Aware":false,"Async Capable":false,"Scan Direction":"Forward","Index Name":"fullrepo_search_blobs_pkey","Relation Name":"fullrepo_search_blobs","Alias":"b","Startup Cost":0.28,"Total Cost":8.3,"Plan Rows":1,"Plan Width":698,"Actual Startup Time":0.003,"Actual Total Time":0.003,"Actual Rows":1,"Actual Loops":1,"Index Cond":"(blob_id = s.blob_id)","Rows Removed by Index Recheck":0,"Filter":"((repository_id = '1'::bigint) AND ((status)::text = 'text'::text))","Rows Removed by Filter":0,"Shared Hit Blocks":3,"Shared Read Blocks":0,"Shared Dirtied Blocks":0,"Shared Written Blocks":0,"Local Hit Blocks":0,"Local Read Blocks":0,"Local Dirtied Blocks":0,"Local Written Blocks":0,"Temp Read Blocks":0,"Temp Written Blocks":0}]}}},"snapshot_cache":{"hits":400,"misses":25,"evictions":9,"oversize_rejections":0,"builds_waiting":0,"entries":16,"cached_bytes":16580272,"live_bytes":16580272,"max_entries":16,"max_bytes":134217728,"max_concurrent_builds":4}}
+Summary: seeded and indexed 3000 files in 5.86s, warm search 292.6 req/s, search footprint 15.05 MiB (8.47× raw text).
+test search_benchmark ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 20.53s

@@ -1,0 +1,38 @@
+
+[1m== build[0m
+
+[1m== postgres (isolated schema)[0m
+ pg_advisory_lock
+------------------
+
+(1 row)
+
+NOTICE:  extension "pg_trgm" already exists, skipping
+
+[1m== fake identity provider[0m
+
+[1m== server[0m
+  server on http://localhost:57387 (pid 77466)
+
+[1m== account, repositories, token[0m
+
+[1m== benchmark[0m
+Pushing 1 commit(s)
+Uploading 20000 object(s)
+Uploaded 350/20000 object(s)
+Uploaded 6900/20000 object(s)
+Uploaded 13450/20000 object(s)
+Uploaded 20000/20000 object(s)
+push 20k files                       wall   5.18s
+server RSS (KiB)                     idle=12992 peak_push=51520
+clone 20k files                      wall   7.21s   cli user  2.53s sys 18.13s
+push 100 changed files               wall   0.54s   cli user  0.04s sys  0.01s
+pull 100 changed files               wall   0.49s   cli user  0.17s sys  0.22s
+fetch, nothing new                   wall   0.06s   cli user  0.00s sys  0.00s
+push, nothing new                    wall   0.05s   cli user  0.00s sys  0.00s
+  server blobs: 236M	/var/folders/tq/fsrzptbn4rxfw60j1lpjh2pm0000gn/T//fullrepo-e2e.DWtx9q/blobs
+  blob rows: 20100
+  [32mPASS[0m benchmark
+
+[32mE2E OK[0m (1 scenarios)
+  - benchmark

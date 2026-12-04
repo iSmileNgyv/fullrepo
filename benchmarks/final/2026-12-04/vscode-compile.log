@@ -1,0 +1,3 @@
+
+> fullrepo-vscode@0.4.3 compile
+> tsc -p ./

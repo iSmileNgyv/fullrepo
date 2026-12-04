@@ -1,0 +1,937 @@
+{
+  "meta": {
+    "date": "2026-12-04",
+    "server_bin": "/Users/ismile/IdeaProjects/FullRepo/cli/target/release/fullrepo-server",
+    "cli_bin": "/Users/ismile/IdeaProjects/FullRepo/cli/target/release/fullrepo",
+    "free_gib_at_start": 11.4,
+    "extra_excludes": {
+      "flask": [],
+      "ripgrep": [],
+      "cpython": []
+    },
+    "server_stops": [
+      {
+        "sigterm_wait_s": 0.02,
+        "needed_sigkill": false,
+        "slow_over_10s": false
+      },
+      {
+        "sigterm_wait_s": 0.0,
+        "needed_sigkill": false,
+        "slow_over_10s": false
+      },
+      {
+        "sigterm_wait_s": 0.0,
+        "needed_sigkill": false,
+        "slow_over_10s": false
+      },
+      {
+        "sigterm_wait_s": 0.0,
+        "needed_sigkill": false,
+        "slow_over_10s": false
+      }
+    ],
+    "rss_whole_run": {
+      "peak_mb": 1227.2,
+      "median_mb": 98.9
+    },
+    "db_final": {
+      "search_blobs": 50995200,
+      "search_symbols": 19324928,
+      "graph_facts": 4710400,
+      "graph_snapshots": 14729216,
+      "blobs": 2334720,
+      "commits": 598016,
+      "database": 103749299
+    }
+  },
+  "flask": {
+    "repo_key": "flask",
+    "repo_id": 1,
+    "commit": "49a53e1dcedaad32cd1696d5b81d238513d655b7f5084639d0d5795fd51f34ed",
+    "files_copied": 231,
+    "file_set": {
+      "rule": "git ls-files -co --exclude-standard",
+      "taken_by_rule": 236,
+      "dropped_by_ignore_rule": 0,
+      "top_ignored_dirs": [],
+      "dropped_by_indexer_filters": 5,
+      "files_kept": 231
+    },
+    "source_bytes": 1447561,
+    "push_ms": 758,
+    "index_done_s": 3.79,
+    "graph_ready_s": 4.28,
+    "graph_build_ms": 70,
+    "graph_stats": {
+      "bytes": 80293,
+      "edges": 875,
+      "files": 83,
+      "millis": 70,
+      "pending": 0,
+      "analyzed": 83,
+      "relinked": 13
+    },
+    "built_from": null,
+    "search_index": {
+      "pending": 0,
+      "skipped": {
+        "binary": 0,
+        "tooLarge": 0,
+        "error": 0,
+        "generated": 0
+      },
+      "skippedPaths": [],
+      "maxFileBytes": 1048576
+    },
+    "rss_during_import": {
+      "peak_mb": 45.7,
+      "median_mb": 37.8
+    },
+    "rss_steady": {
+      "peak_mb": 14.9,
+      "median_mb": 8.4
+    },
+    "db_delta_bytes": {
+      "search_blobs": 3776512,
+      "search_symbols": 1130496,
+      "graph_facts": 180224,
+      "graph_snapshots": 212992,
+      "blobs": 122880,
+      "commits": 98304,
+      "database": 5545984
+    },
+    "per_repo": {
+      "search_text_bytes": 1444492,
+      "search_blobs": 225,
+      "symbols": 2873,
+      "graph_facts_rows": 81,
+      "graph_facts_bytes": 80788
+    },
+    "graph_stored_compressed_bytes": 80293,
+    "graph_stored_json_bytes": 663723,
+    "graph_status": {
+      "http": 200,
+      "status": "ready",
+      "coverage": {
+        "files": 83,
+        "analyzed": 83,
+        "pending": 0,
+        "skipped": 0,
+        "unsupported": 148,
+        "generated": 0,
+        "truncated": 0,
+        "languages": [
+          "python"
+        ],
+        "graph": "ready"
+      }
+    },
+    "cache": {
+      "hits": 6,
+      "misses": 1,
+      "evictions": 0,
+      "oversize_rejections": 0,
+      "entries": 1,
+      "cached_bytes": 2075465,
+      "live_bytes": 2075465,
+      "max_entries": 8,
+      "max_bytes": 67108864
+    },
+    "latency": {
+      "sample_files": 40,
+      "sample_symbols": 29,
+      "graph_map": {
+        "n": 200,
+        "p50_ms": 5.5,
+        "p95_ms": 6.59,
+        "max_ms": 14.25,
+        "avg_bytes": 4612,
+        "http": [
+          200
+        ]
+      },
+      "graph_file": {
+        "n": 200,
+        "p50_ms": 5.51,
+        "p95_ms": 7.53,
+        "max_ms": 28.52,
+        "avg_bytes": 5719,
+        "http": [
+          200
+        ]
+      },
+      "graph_symbol": {
+        "n": 200,
+        "p50_ms": 5.74,
+        "p95_ms": 8.55,
+        "max_ms": 14.8,
+        "avg_bytes": 450,
+        "http": [
+          200
+        ]
+      },
+      "graph_impact_symbol": {
+        "n": 200,
+        "p50_ms": 5.35,
+        "p95_ms": 7.96,
+        "max_ms": 14.83,
+        "avg_bytes": 560,
+        "http": [
+          200
+        ]
+      },
+      "graph_impact_paths": {
+        "n": 200,
+        "p50_ms": 3.64,
+        "p95_ms": 5.16,
+        "max_ms": 20.7,
+        "avg_bytes": 4239,
+        "http": [
+          200
+        ]
+      },
+      "search_code": {
+        "n": 200,
+        "p50_ms": 24.99,
+        "p95_ms": 52.78,
+        "max_ms": 103.86,
+        "avg_bytes": 3037,
+        "http": [
+          200
+        ]
+      },
+      "search_symbol": {
+        "n": 200,
+        "p50_ms": 6.79,
+        "p95_ms": 15.31,
+        "max_ms": 30.81,
+        "avg_bytes": 765,
+        "http": [
+          200
+        ]
+      },
+      "graph_map_with_pat_auth": {
+        "n": 50,
+        "p50_ms": 4.46,
+        "p95_ms": 5.67,
+        "max_ms": 16.47,
+        "avg_bytes": 4612,
+        "http": [
+          200
+        ]
+      }
+    }
+  },
+  "ripgrep": {
+    "repo_key": "ripgrep",
+    "repo_id": 2,
+    "commit": "ed1837bbc1c201ce450ec612919dcf16eac20ddcb6757dc5edd5629a0e7059e1",
+    "files_copied": 223,
+    "file_set": {
+      "rule": "git ls-files -co --exclude-standard",
+      "taken_by_rule": 231,
+      "dropped_by_ignore_rule": 0,
+      "top_ignored_dirs": [],
+      "dropped_by_indexer_filters": 8,
+      "files_kept": 223
+    },
+    "source_bytes": 3358113,
+    "push_ms": 222,
+    "index_done_s": 1.81,
+    "graph_ready_s": 3.66,
+    "graph_build_ms": 436,
+    "graph_stats": {
+      "bytes": 107194,
+      "edges": 2227,
+      "files": 105,
+      "millis": 436,
+      "pending": 0,
+      "analyzed": 105,
+      "relinked": 105
+    },
+    "built_from": null,
+    "search_index": {
+      "pending": 0,
+      "skipped": {
+        "binary": 2,
+        "tooLarge": 0,
+        "error": 0,
+        "generated": 0
+      },
+      "skippedPaths": [
+        {
+          "path": "tests/data/sherlock-nul.txt",
+          "reason": "binary"
+        },
+        {
+          "path": "tests/data/sherlock.br",
+          "reason": "binary"
+        }
+      ],
+      "maxFileBytes": 1048576
+    },
+    "rss_during_import": {
+      "peak_mb": 40.6,
+      "median_mb": 28.6
+    },
+    "rss_steady": {
+      "peak_mb": 20.2,
+      "median_mb": 12.4
+    },
+    "db_delta_bytes": {
+      "search_blobs": 1884160,
+      "search_symbols": 704512,
+      "graph_facts": 262144,
+      "graph_snapshots": 106496,
+      "blobs": 90112,
+      "commits": 16384,
+      "database": 3063808
+    },
+    "per_repo": {
+      "search_text_bytes": 3246607,
+      "search_blobs": 202,
+      "symbols": 4717,
+      "graph_facts_rows": 105,
+      "graph_facts_bytes": 215611
+    },
+    "graph_stored_compressed_bytes": 107194,
+    "graph_stored_json_bytes": 931656,
+    "graph_status": {
+      "http": 200,
+      "status": "ready",
+      "coverage": {
+        "files": 105,
+        "analyzed": 105,
+        "pending": 0,
+        "skipped": 0,
+        "unsupported": 118,
+        "generated": 0,
+        "truncated": 0,
+        "languages": [
+          "rust"
+        ],
+        "graph": "ready"
+      }
+    },
+    "cache": {
+      "hits": 1160,
+      "misses": 2,
+      "evictions": 0,
+      "oversize_rejections": 0,
+      "entries": 2,
+      "cached_bytes": 5084521,
+      "live_bytes": 5084521,
+      "max_entries": 8,
+      "max_bytes": 67108864
+    },
+    "latency": {
+      "sample_files": 40,
+      "sample_symbols": 38,
+      "graph_map": {
+        "n": 200,
+        "p50_ms": 4.27,
+        "p95_ms": 6.65,
+        "max_ms": 15.67,
+        "avg_bytes": 6016,
+        "http": [
+          200
+        ]
+      },
+      "graph_file": {
+        "n": 200,
+        "p50_ms": 6.05,
+        "p95_ms": 10.77,
+        "max_ms": 18.71,
+        "avg_bytes": 10690,
+        "http": [
+          200
+        ]
+      },
+      "graph_symbol": {
+        "n": 200,
+        "p50_ms": 4.88,
+        "p95_ms": 12.01,
+        "max_ms": 35.25,
+        "avg_bytes": 446,
+        "http": [
+          200
+        ]
+      },
+      "graph_impact_symbol": {
+        "n": 200,
+        "p50_ms": 4.32,
+        "p95_ms": 5.42,
+        "max_ms": 14.64,
+        "avg_bytes": 544,
+        "http": [
+          200
+        ]
+      },
+      "graph_impact_paths": {
+        "n": 200,
+        "p50_ms": 5.11,
+        "p95_ms": 10.58,
+        "max_ms": 18.35,
+        "avg_bytes": 7840,
+        "http": [
+          200
+        ]
+      },
+      "search_code": {
+        "n": 200,
+        "p50_ms": 44.39,
+        "p95_ms": 119.78,
+        "max_ms": 214.38,
+        "avg_bytes": 6411,
+        "http": [
+          200
+        ]
+      },
+      "search_symbol": {
+        "n": 200,
+        "p50_ms": 25.73,
+        "p95_ms": 70.56,
+        "max_ms": 115.86,
+        "avg_bytes": 1124,
+        "http": [
+          200
+        ]
+      },
+      "graph_map_with_pat_auth": {
+        "n": 50,
+        "p50_ms": 12.93,
+        "p95_ms": 34.69,
+        "max_ms": 44.08,
+        "avg_bytes": 6016,
+        "http": [
+          200
+        ]
+      }
+    }
+  },
+  "cpython": {
+    "repo_key": "cpython",
+    "repo_id": 3,
+    "commit": "eef2ccfe7b2115dd5b14fdb832031b0ee48b362bb15c9539bc97d41544ccb59b",
+    "files_copied": 4701,
+    "file_set": {
+      "rule": "git ls-files -co --exclude-standard",
+      "taken_by_rule": 4882,
+      "dropped_by_ignore_rule": 0,
+      "top_ignored_dirs": [],
+      "dropped_by_indexer_filters": 181,
+      "files_kept": 4701
+    },
+    "source_bytes": 85140113,
+    "push_ms": 3372,
+    "index_done_s": 73.31,
+    "graph_ready_s": 76.82,
+    "graph_build_ms": 1239,
+    "graph_stats": {
+      "bytes": 2971609,
+      "edges": 17960,
+      "files": 1976,
+      "millis": 1239,
+      "pending": 0,
+      "analyzed": 1972,
+      "relinked": 249
+    },
+    "built_from": null,
+    "search_index": {
+      "pending": 0,
+      "skipped": {
+        "binary": 19,
+        "tooLarge": 0,
+        "error": 0,
+        "generated": 0
+      },
+      "skippedPaths": [
+        {
+          "path": "Lib/test/cjkencodings/big5.txt",
+          "reason": "binary"
+        },
+        {
+          "path": "Lib/test/cjkencodings/big5hkscs.txt",
+          "reason": "binary"
+        },
+        {
+          "path": "Lib/test/cjkencodings/cp949.txt",
+          "reason": "binary"
+        },
+        {
+          "path": "Lib/test/cjkencodings/euc_jisx0213.txt",
+          "reason": "binary"
+        },
+        {
+          "path": "Lib/test/cjkencodings/euc_jp.txt",
+          "reason": "binary"
+        },
+        {
+          "path": "Lib/test/cjkencodings/euc_kr.txt",
+          "reason": "binary"
+        },
+        {
+          "path": "Lib/test/cjkencodings/gb18030.txt",
+          "reason": "binary"
+        },
+        {
+          "path": "Lib/test/cjkencodings/gb2312.txt",
+          "reason": "binary"
+        },
+        {
+          "path": "Lib/test/cjkencodings/gbk.txt",
+          "reason": "binary"
+        },
+        {
+          "path": "Lib/test/cjkencodings/johab.txt",
+          "reason": "binary"
+        },
+        {
+          "path": "Lib/test/cjkencodings/shift_jis.txt",
+          "reason": "binary"
+        },
+        {
+          "path": "Lib/test/cjkencodings/shift_jisx0213.txt",
+          "reason": "binary"
+        },
+        {
+          "path": "Lib/test/encoded_modules/module_iso_8859_1.py",
+          "reason": "binary"
+        },
+        {
+          "path": "Lib/test/encoded_modules/module_koi8_r.py",
+          "reason": "binary"
+        },
+        {
+          "path": "Lib/test/test_email/data/python.pbm",
+          "reason": "binary"
+        },
+        {
+          "path": "Lib/test/tokenizedata/badsyntax_pep3120.py",
+          "reason": "binary"
+        },
+        {
+          "path": "Lib/test/xmltestdata/test.xml",
+          "reason": "binary"
+        },
+        {
+          "path": "Lib/test/xmltestdata/test.xml.out",
+          "reason": "binary"
+        },
+        {
+          "path": "Modules/_xxtestfuzz/fuzz_elementtree_parsewhole_corpus/test.xml",
+          "reason": "binary"
+        },
+        {
+          "path": "Tools/i18n/pygettext.py",
+          "reason": "binary"
+        }
+      ],
+      "maxFileBytes": 1048576
+    },
+    "rss_during_import": {
+      "peak_mb": 223.9,
+      "median_mb": 83.5
+    },
+    "rss_steady": {
+      "peak_mb": 10.5,
+      "median_mb": 7.8
+    },
+    "db_delta_bytes": {
+      "search_blobs": 44007424,
+      "search_symbols": 17047552,
+      "graph_facts": 4071424,
+      "graph_snapshots": 20086784,
+      "blobs": 2031616,
+      "commits": 368640,
+      "database": 87785472
+    },
+    "per_repo": {
+      "search_text_bytes": 85076733,
+      "search_blobs": 4582,
+      "symbols": 135152,
+      "graph_facts_rows": 1923,
+      "graph_facts_bytes": 3570863
+    },
+    "graph_stored_compressed_bytes": 2971609,
+    "graph_stored_json_bytes": 26225498,
+    "graph_status": {
+      "http": 200,
+      "status": "ready",
+      "coverage": {
+        "files": 1976,
+        "analyzed": 1972,
+        "pending": 0,
+        "skipped": 4,
+        "unsupported": 2725,
+        "generated": 0,
+        "truncated": 0,
+        "languages": [
+          "js",
+          "python"
+        ],
+        "graph": "ready"
+      }
+    },
+    "cache": {
+      "hits": 2346,
+      "misses": 20,
+      "evictions": 2,
+      "oversize_rejections": 12,
+      "entries": 0,
+      "cached_bytes": 0,
+      "live_bytes": 0,
+      "max_entries": 8,
+      "max_bytes": 67108864
+    },
+    "latency": {
+      "sample_files": 40,
+      "sample_symbols": 37,
+      "graph_map": {
+        "n": 200,
+        "p50_ms": 164.35,
+        "p95_ms": 231.91,
+        "max_ms": 602.41,
+        "avg_bytes": 22198,
+        "http": [
+          200
+        ]
+      },
+      "graph_file": {
+        "n": 200,
+        "p50_ms": 126.13,
+        "p95_ms": 192.73,
+        "max_ms": 308.56,
+        "avg_bytes": 5479,
+        "http": [
+          200
+        ]
+      },
+      "graph_symbol": {
+        "n": 200,
+        "p50_ms": 108.31,
+        "p95_ms": 177.43,
+        "max_ms": 230.55,
+        "avg_bytes": 470,
+        "http": [
+          200
+        ]
+      },
+      "graph_impact_symbol": {
+        "n": 200,
+        "p50_ms": 102.12,
+        "p95_ms": 121.99,
+        "max_ms": 203.77,
+        "avg_bytes": 718,
+        "http": [
+          200
+        ]
+      },
+      "graph_impact_paths": {
+        "n": 200,
+        "p50_ms": 100.11,
+        "p95_ms": 118.03,
+        "max_ms": 180.63,
+        "avg_bytes": 1189,
+        "http": [
+          200
+        ]
+      },
+      "search_code": {
+        "n": 200,
+        "p50_ms": 60.42,
+        "p95_ms": 656.01,
+        "max_ms": 1205.9,
+        "avg_bytes": 7556,
+        "http": [
+          200
+        ]
+      },
+      "search_symbol": {
+        "n": 200,
+        "p50_ms": 7.84,
+        "p95_ms": 32.82,
+        "max_ms": 162.93,
+        "avg_bytes": 2364,
+        "http": [
+          200
+        ]
+      },
+      "graph_map_with_pat_auth": {
+        "n": 50,
+        "p50_ms": 114.14,
+        "p95_ms": 122.07,
+        "max_ms": 133.16,
+        "avg_bytes": 22198,
+        "http": [
+          200
+        ]
+      }
+    }
+  },
+  "ripgrep-hist_replay": {
+    "repo_key": "ripgrep-hist",
+    "repo_id": 4,
+    "base_git": "8d872ae0a146bba4ce750094b21754f9c9f21d00",
+    "final_git": "74fd3afe697f34fdc860e78c67ec415e4984250e",
+    "final_commit": "757210173fce6ddd15e31db8b1c6798f1e8c13c2f1fe1075f657be37d1348e4d",
+    "steps": [
+      {
+        "step": 0,
+        "git": "8d872ae0a146bba4ce750094b21754f9c9f21d00",
+        "commit": "36525a9564bc1abfe089af84e7ff23e9c920141824aac5691e079ba91a27f162",
+        "changed_files": null,
+        "full": true,
+        "index_done_s": 0.61,
+        "graph_ready_s": 2.08,
+        "graph_build_ms": 118,
+        "built_from": null,
+        "relinked": 72,
+        "files": 72,
+        "edges": 371,
+        "facts_extracted": 72,
+        "stored_bytes": 19204
+      },
+      {
+        "step": 1,
+        "git": "e257f61f94a480ad54db0c3633f9badc03fb2949",
+        "commit": "374fea25b3129bd498de74491107c6e823505462dcda92b95b885aed3720dea1",
+        "changed_files": 2,
+        "full": false,
+        "push_ms": 89,
+        "index_done_s": 0.55,
+        "graph_ready_s": 2.14,
+        "graph_build_ms": 10,
+        "built_from": "36525a9564bc1abfe089af84e7ff23e9c920141824aac5691e079ba91a27f162",
+        "relinked": 2,
+        "files": 72,
+        "analyzed": 72,
+        "edges": 371,
+        "facts_extracted": 1,
+        "stored_bytes": 19205
+      },
+      {
+        "step": 2,
+        "git": "45873cbe192fc045f00fc41b10b93b86bd84b4d0",
+        "commit": "c09f107304ea799aa1fc2007ff3a6510a725d99ba671f40d610e7861b79e6658",
+        "changed_files": 3,
+        "full": true,
+        "push_ms": 87,
+        "index_done_s": 2.06,
+        "graph_ready_s": 3.59,
+        "graph_build_ms": 18,
+        "built_from": null,
+        "relinked": 6,
+        "files": 72,
+        "analyzed": 72,
+        "edges": 372,
+        "facts_extracted": 2,
+        "stored_bytes": 19208
+      },
+      {
+        "step": 3,
+        "git": "74fd3afe697f34fdc860e78c67ec415e4984250e",
+        "commit": "757210173fce6ddd15e31db8b1c6798f1e8c13c2f1fe1075f657be37d1348e4d",
+        "changed_files": 2,
+        "full": false,
+        "push_ms": 78,
+        "index_done_s": 0.54,
+        "graph_ready_s": 2.13,
+        "graph_build_ms": 8,
+        "built_from": "c09f107304ea799aa1fc2007ff3a6510a725d99ba671f40d610e7861b79e6658",
+        "relinked": 1,
+        "files": 72,
+        "analyzed": 72,
+        "edges": 372,
+        "facts_extracted": 1,
+        "stored_bytes": 19203
+      }
+    ],
+    "summary": {
+      "commits": 3,
+      "incremental_builds": 2,
+      "push_ms_p50": 87,
+      "push_ms_max": 89,
+      "graph_ms_p50": 10.0,
+      "graph_ms_max": 18,
+      "base_full_graph_ms": 118,
+      "relinked_p50": 2.0,
+      "relinked_max": 6,
+      "files": 72,
+      "rss_replay": {
+        "peak_mb": 382.3,
+        "median_mb": 105.6
+      },
+      "incremental_only": {
+        "n": 2,
+        "graph_ms_p50": 9.0,
+        "graph_ms_max": 10,
+        "relinked_p50": 1.5,
+        "relinked_max": 2
+      }
+    }
+  },
+  "incremental_equals_full_default_config": {
+    "commit": "757210173fce6ddd15e31db8b1c6798f1e8c13c2f1fe1075f657be37d1348e4d",
+    "natural_built_from": "c09f107304ea799aa1fc2007ff3a6510a725d99ba671f40d610e7861b79e6658",
+    "incremental_built_from": "c09f107304ea799aa1fc2007ff3a6510a725d99ba671f40d610e7861b79e6658",
+    "incremental_stats": {
+      "bytes": 19203,
+      "edges": 372,
+      "files": 72,
+      "millis": 8,
+      "pending": 0,
+      "analyzed": 72,
+      "relinked": 1
+    },
+    "incremental_json_bytes": 180959,
+    "full_built_from": null,
+    "full_json_bytes": 180959,
+    "full_stats": {
+      "bytes": 19203,
+      "edges": 372,
+      "files": 72,
+      "millis": 76,
+      "pending": 0,
+      "analyzed": 72,
+      "relinked": 72
+    },
+    "full_wall_s": 0.3,
+    "identical": true,
+    "sha256_incremental": "80dc980c44564b0ac6cc8e77750dc0a03c7425449c08c09a2862b95fab51bfe0",
+    "sha256_full": "80dc980c44564b0ac6cc8e77750dc0a03c7425449c08c09a2862b95fab51bfe0"
+  },
+  "ripgrep-hist-g6_replay": {
+    "repo_key": "ripgrep-hist-g6",
+    "repo_id": 5,
+    "base_git": "8d872ae0a146bba4ce750094b21754f9c9f21d00",
+    "final_git": "74fd3afe697f34fdc860e78c67ec415e4984250e",
+    "final_commit": "89642e334eb6a177eaf5a5bfb0445f1da734d2f09edbac09073f3151a51851b8",
+    "steps": [
+      {
+        "step": 0,
+        "git": "8d872ae0a146bba4ce750094b21754f9c9f21d00",
+        "commit": "a65d44bf1ab26318a09ef5f5794dac24c378415f9445eee1c065ffe6ff9eb63e",
+        "changed_files": null,
+        "full": true,
+        "index_done_s": 1.8,
+        "graph_ready_s": 5.48,
+        "graph_build_ms": 160,
+        "built_from": null,
+        "relinked": 72,
+        "files": 72,
+        "edges": 371,
+        "facts_extracted": 72,
+        "stored_bytes": 19200
+      },
+      {
+        "step": 1,
+        "git": "e257f61f94a480ad54db0c3633f9badc03fb2949",
+        "commit": "fc82ee3b9ab114106af87cb2110d948c31e60ceb85e515936ec0b7732a2a65f4",
+        "changed_files": 2,
+        "full": false,
+        "push_ms": 87,
+        "index_done_s": 2.09,
+        "graph_ready_s": 5.97,
+        "graph_build_ms": 25,
+        "built_from": "a65d44bf1ab26318a09ef5f5794dac24c378415f9445eee1c065ffe6ff9eb63e",
+        "relinked": 2,
+        "files": 72,
+        "analyzed": 72,
+        "edges": 371,
+        "facts_extracted": 1,
+        "stored_bytes": 19205
+      },
+      {
+        "step": 2,
+        "git": "45873cbe192fc045f00fc41b10b93b86bd84b4d0",
+        "commit": "c0a3f1b39576c780f8616239b5b6a3dc0a5ed2df4358ba45d1208a89474e254d",
+        "changed_files": 3,
+        "full": false,
+        "push_ms": 87,
+        "index_done_s": 1.93,
+        "graph_ready_s": 5.84,
+        "graph_build_ms": 13,
+        "built_from": "fc82ee3b9ab114106af87cb2110d948c31e60ceb85e515936ec0b7732a2a65f4",
+        "relinked": 6,
+        "files": 72,
+        "analyzed": 72,
+        "edges": 372,
+        "facts_extracted": 2,
+        "stored_bytes": 19203
+      },
+      {
+        "step": 3,
+        "git": "74fd3afe697f34fdc860e78c67ec415e4984250e",
+        "commit": "89642e334eb6a177eaf5a5bfb0445f1da734d2f09edbac09073f3151a51851b8",
+        "changed_files": 2,
+        "full": false,
+        "push_ms": 81,
+        "index_done_s": 1.82,
+        "graph_ready_s": 5.87,
+        "graph_build_ms": 17,
+        "built_from": "c0a3f1b39576c780f8616239b5b6a3dc0a5ed2df4358ba45d1208a89474e254d",
+        "relinked": 1,
+        "files": 72,
+        "analyzed": 72,
+        "edges": 372,
+        "facts_extracted": 1,
+        "stored_bytes": 19200
+      }
+    ],
+    "summary": {
+      "commits": 3,
+      "incremental_builds": 3,
+      "push_ms_p50": 87,
+      "push_ms_max": 87,
+      "graph_ms_p50": 17.0,
+      "graph_ms_max": 25,
+      "base_full_graph_ms": 160,
+      "relinked_p50": 2.0,
+      "relinked_max": 6,
+      "files": 72,
+      "rss_replay": {
+        "peak_mb": 32.6,
+        "median_mb": 24.9
+      },
+      "incremental_only": {
+        "n": 3,
+        "graph_ms_p50": 17.0,
+        "graph_ms_max": 25,
+        "relinked_p50": 2.0,
+        "relinked_max": 6
+      }
+    }
+  },
+  "incremental_equals_full_graph_interval_6s": {
+    "commit": "89642e334eb6a177eaf5a5bfb0445f1da734d2f09edbac09073f3151a51851b8",
+    "natural_built_from": "c0a3f1b39576c780f8616239b5b6a3dc0a5ed2df4358ba45d1208a89474e254d",
+    "incremental_built_from": "c0a3f1b39576c780f8616239b5b6a3dc0a5ed2df4358ba45d1208a89474e254d",
+    "incremental_stats": {
+      "bytes": 19200,
+      "edges": 372,
+      "files": 72,
+      "millis": 17,
+      "pending": 0,
+      "analyzed": 72,
+      "relinked": 1
+    },
+    "incremental_json_bytes": 180959,
+    "full_built_from": null,
+    "full_json_bytes": 180959,
+    "full_stats": {
+      "bytes": 19200,
+      "edges": 372,
+      "files": 72,
+      "millis": 86,
+      "pending": 0,
+      "analyzed": 72,
+      "relinked": 72
+    },
+    "full_wall_s": 0.3,
+    "identical": true,
+    "sha256_incremental": "fe37529665387c3eb5f4c1041676fe92a734ce1f203e65ede50cc46c32b6ac73",
+    "sha256_full": "fe37529665387c3eb5f4c1041676fe92a734ce1f203e65ede50cc46c32b6ac73"
+  }
+}

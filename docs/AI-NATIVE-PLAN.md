@@ -251,6 +251,8 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
 
 ## 8. Cari vəziyyət (yenilə)
 
+- 2026-12-04: **Yekun release prod-a deploy olundu** (`ed24115`, migrasiya 15). Workspace 542/542, contract 234/234, MCP 39/39. [Yekun hesabat](FINAL-RELEASE-REPORT.md).
+
 - 2026-12-02: plan yazıldı.
 - 2026-12-02: **A (A1–A4) bitdi.** Müqavilə: `docs/AI-NATIVE-A-CONTRACT.md`. Migrasiya
   `0005_agent_audit` (token `kind`/`agent`, `fullrepo_audit_events`), `audit.rs` (yazıcı,

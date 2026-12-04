@@ -1,0 +1,23 @@
+{
+  "client": "FullRepo connector in the current Codex session",
+  "list_repositories": {
+    "success": true,
+    "keys": [
+      "repositories"
+    ],
+    "visibleCount": 1,
+    "fullrepoRepositoryPresent": false,
+    "error": null
+  },
+  "get_project_context_fullrepo": {
+    "status": "error",
+    "structuredKeys": [
+      "error",
+      "truncated",
+      "error_code"
+    ],
+    "error": "repository_not_found",
+    "length": 52
+  },
+  "outcome": "Authenticated list succeeded. FullRepo source repository is absent from the connector scope. No file contents were requested."
+}

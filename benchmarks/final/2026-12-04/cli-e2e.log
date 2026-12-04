@@ -1,0 +1,12 @@
+
+[1m== build[0m
+
+[1m== postgres (isolated schema)[0m
+
+[1m== fake identity provider[0m
+
+[1m== server[0m
+  [31mFAIL[0m server exited during start-up
+---- last 60 lines of server log ----
+
+[31mE2E FAILED[0m (exit 1)

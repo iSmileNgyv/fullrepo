@@ -1,0 +1,6 @@
+{"timestamp":"2026-12-04T00:15:07.157153Z","level":"INFO","fields":{"message":"extension \"pg_trgm\" already exists, skipping"},"target":"sqlx::postgres::notice"}
+Error: while executing migration 12: error returned from database: operator class "gin_trgm_ops" does not exist for access method "gin"
+
+Caused by:
+    0: error returned from database: operator class "gin_trgm_ops" does not exist for access method "gin"
+    1: operator class "gin_trgm_ops" does not exist for access method "gin"

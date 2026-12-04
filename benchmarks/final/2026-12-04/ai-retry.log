@@ -1,0 +1,4 @@
+T5 C 0 22.27 0.0477216 {'mcp__fullrepo__search': 2, 'mcp__fullrepo__read_file': 1, 'Grep': 1, 'Read': 1} False
+T6 C 0 9.36 0.0567438 {'Grep': 2} True
+T6 B 0 16.22 0.1186046 {'mcp__fullrepo__search': 4, 'mcp__fullrepo__read_file': 4} True
+T6 A 0 16.42 0.0744746 {'Grep': 4, 'Read': 3} True

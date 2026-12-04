@@ -1,0 +1,433 @@
+NOTICE:  drop cascades to 47 other objects
+DETAIL:  drop cascades to table _sqlx_migrations
+drop cascades to table fullrepo_users
+drop cascades to table fullrepo_user_tokens
+drop cascades to table fullrepo_repositories
+drop cascades to table fullrepo_repository_settings
+drop cascades to table fullrepo_repo_permissions
+drop cascades to table fullrepo_token_permissions
+drop cascades to table fullrepo_sessions
+drop cascades to table fullrepo_auth_flows
+drop cascades to table fullrepo_pending_invites
+drop cascades to table fullrepo_blobs
+drop cascades to table fullrepo_blob_deletions
+drop cascades to table fullrepo_commits
+drop cascades to table fullrepo_branch_heads
+drop cascades to table fullrepo_tags
+drop cascades to table fullrepo_pull_requests
+drop cascades to table fullrepo_releases
+drop cascades to table fullrepo_release_tasks
+drop cascades to table fullrepo_task_integration
+drop cascades to table fullrepo_task_integration_headers
+drop cascades to table fullrepo_task_integration_request
+drop cascades to table fullrepo_task_integration_response
+drop cascades to table fullrepo_version_mapping
+drop cascades to table fullrepo_tasks
+drop cascades to table fullrepo_audit_logs
+drop cascades to table fullrepo_path_rules
+drop cascades to table fullrepo_webhooks
+drop cascades to table fullrepo_webhook_deliveries
+drop cascades to function fullrepo_token_lineage(bigint)
+drop cascades to table fullrepo_audit_events
+drop cascades to table fullrepo_mcp_call_windows
+drop cascades to table fullrepo_findings
+drop cascades to table fullrepo_finding_reporters
+drop cascades to table fullrepo_finding_events
+drop cascades to table fullrepo_doc_pages
+drop cascades to table fullrepo_doc_versions
+drop cascades to table fullrepo_doc_paths
+drop cascades to table fullrepo_doc_events
+drop cascades to table fullrepo_repo_rules
+drop cascades to table fullrepo_pull_approvals
+drop cascades to extension pg_trgm
+drop cascades to table fullrepo_search_blobs
+drop cascades to table fullrepo_search_symbols
+drop cascades to table fullrepo_automations
+drop cascades to table fullrepo_automation_runs
+drop cascades to table fullrepo_graph_facts
+drop cascades to table fullrepo_graph_snapshots
+started server pid 66502 on http://127.0.0.1:53319 (log /var/folders/tq/fsrzptbn4rxfw60j1lpjh2pm0000gn/T//fullrepo-contract.sXZJxQ/server.log)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.47s
+     Running unittests src/lib.rs (target/debug/build/fullrepo-contract-tests/23aade3d8aac8618/out/fullrepo_contract_tests-23aade3d8aac8618)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/audit.rs (target/debug/build/fullrepo-contract-tests/107750286e675f80/out/audit-107750286e675f80)
+
+running 3 tests
+test audit_queries_filter_paginate_and_summarize_reads_and_denials ... ok
+test successful_mutations_audit_metadata_after_commit ... ok
+test pat_and_task_tokens_report_kind_and_agent_and_enforce_ai_lineage ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.13s
+
+     Running tests/auth.rs (target/debug/build/fullrepo-contract-tests/1e7b47a877558524/out/auth-1e7b47a877558524)
+
+running 24 tests
+test garbage_and_tampered_bearer_tokens_are_401 ... ok
+test first_request_provisions_the_user_from_the_token ... ok
+test create_token_requires_a_name ... ok
+test foreign_signed_hs256_and_unsigned_tokens_are_401 ... ok
+test only_config_and_web_login_need_no_credentials ... ok
+test create_token_with_expiry_sets_expires_at ... ok
+test create_token_shape_and_format ... ok
+test me_access_follows_the_shared_access_contract ... ok
+test removed_password_endpoints_are_gone ... ok
+test bad_basic_credentials_are_401 ... ok
+test self_with_jwt ... ok
+test list_tokens_newest_first_without_raw_token ... ok
+test cannot_revoke_someone_elses_token_or_an_unknown_one ... ok
+test pat_authenticates_and_updates_last_used ... ok
+test owner_pat_without_override_has_full_rights ... ok
+test pat_creation_requires_sso ... ok
+test token_permission_body_must_be_complete ... ok
+test wrong_audience_expired_and_wrong_issuer_are_401 ... ok
+test self_with_pat_reports_the_token_id ... ok
+test revoked_pat_stops_working_and_is_flagged ... ok
+test token_permissions_of_foreign_token_or_unknown_repo ... ok
+test token_permissions_cannot_exceed_the_users_own ... ok
+test pat_of_a_non_owner_needs_explicit_token_permissions ... ok
+test token_permissions_crud ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.68s
+
+     Running tests/authoring.rs (target/debug/build/fullrepo-contract-tests/4a7a1ac656c7b82a/out/authoring-4a7a1ac656c7b82a)
+
+running 8 tests
+test commit_requires_push_permission ... ok
+test rebase_fast_forwards_when_possible ... ok
+test create_branch_from_any_ref ... ok
+test rebase_merge_replays_commits_linearly ... ok
+test rebase_conflict_is_409_and_leaves_everything_untouched ... ok
+test atomic_commit_with_optimistic_concurrency ... ok
+test pull_request_merge_with_rebase_and_dry_run ... ok
+test dry_run_reports_mergeability_without_writing ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.48s
+
+     Running tests/automations.rs (target/debug/build/fullrepo-contract-tests/215dcc73988fe44a/out/automations-215dcc73988fe44a)
+
+running 7 tests
+test distinct_oauth_credentials_for_one_account_cannot_share_a_claim_or_outputs ... ok
+test mcp_lists_claims_and_completes_a_run ... ok
+test documentation_context_tracks_bound_pages_changed_since_completion ... ok
+test replaying_a_push_to_the_same_branch_and_head_deduplicates_the_event ... ok
+test claims_are_atomic_and_completion_links_only_outputs_from_the_claiming_token ... ok
+test definitions_validate_templates_permissions_and_quota ... ok
+test pull_open_update_and_push_events_use_filters_and_deduplicate ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.25s
+
+     Running tests/branches.rs (target/debug/build/fullrepo-contract-tests/51cc47ac6ff34de0/out/branches-51cc47ac6ff34de0)
+
+running 18 tests
+test create_branch_in_an_empty_repo_has_no_head ... ok
+test create_branch_errors ... ok
+test analyze_errors ... ok
+test branch_names_with_slashes_and_dots_round_trip ... ok
+test delete_branch ... ok
+test create_branch_shape_and_start_points ... ok
+test analyze_reports_conflicts_by_type ... ok
+test list_branches_empty_repository ... ok
+test analyze_fast_forward_and_diverged ... ok
+test delete_branch_rules ... ok
+test get_branch_errors ... ok
+test fast_forward_merge_moves_the_target ... ok
+test merge_already_up_to_date ... ok
+test merge_errors ... ok
+test list_and_get_branches_with_distance_to_default ... ok
+test merge_with_auto_resolve_completes_despite_conflicts ... ok
+test merge_with_conflicts_is_409_with_the_conflict_list_and_changes_nothing ... ok
+test no_ff_merge_creates_a_two_parent_commit ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.66s
+
+     Running tests/browse.rs (target/debug/build/fullrepo-contract-tests/72dd62012776e9c1/out/browse-72dd62012776e9c1)
+
+running 10 tests
+test commit_by_id_errors ... ok
+test blob_download ... ok
+test tree_errors ... ok
+test tree_by_ref ... ok
+test commit_history_errors ... ok
+test tree_of_a_branch_without_commits_is_empty ... ok
+test blob_errors ... ok
+test tree_lists_dirs_first_then_files ... ok
+test commit_by_id_shape ... ok
+test commit_history_newest_first_with_paging ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.88s
+
+     Running tests/context.rs (target/debug/build/fullrepo-contract-tests/26d66688fa5976f1/out/context-26d66688fa5976f1)
+
+running 1 test
+test context_endpoints_report_only_what_changed ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.64s
+
+     Running tests/diff_history.rs (target/debug/build/fullrepo-contract-tests/d14b17aae6dc4329/out/diff_history-d14b17aae6dc4329)
+
+running 16 tests
+test compare_ignore_whitespace_flag ... ok
+test blame_forms_and_shape ... ok
+test commit_diff_errors ... ok
+test blame_of_a_binary_file_has_no_lines ... ok
+test commit_diff_against_parent_and_root ... ok
+test compare_errors ... ok
+test compare_forms_are_equivalent ... ok
+test compare_path_form_without_patch ... ok
+test blame_errors ... ok
+test compare_with_patch_reports_line_counts_and_patch_text ... ok
+test content_errors ... ok
+test history_of_a_deleted_file ... ok
+test content_returns_raw_bytes_with_identifying_headers ... ok
+test history_errors ... ok
+test history_lists_commits_touching_the_file_newest_first ... ok
+test history_url_forms_agree ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.87s
+
+     Running tests/docs.rs (target/debug/build/fullrepo-contract-tests/4ad2c9eaa5974309/out/docs-4ad2c9eaa5974309)
+
+running 2 tests
+test context_returns_a_fixed_order_and_nullable_missing_pages ... ok
+test page_history_markers_and_archive_wire_shapes ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+
+     Running tests/findings.rs (target/debug/build/fullrepo-contract-tests/62d36928abcd5a27/out/findings-62d36928abcd5a27)
+
+running 10 tests
+test audit_records_findings_without_description_text ... ok
+test invalid_input_is_rejected_with_the_field_name ... ok
+test permissions_read_for_reporting_push_for_status ... ok
+test report_dedups_by_fingerprint_and_counts_reporters ... ok
+test fingerprint_survives_moved_lines_and_differs_per_rule_and_file ... ok
+test list_filters_pagination_and_stats ... ok
+test mcp_finding_tools_report_list_confirm_and_update ... ok
+test pushes_flag_findings_whose_lines_changed ... ok
+test status_rules_human_approval_history_and_no_delete ... ok
+test sync_push_branch_merge_and_pull_merge_flag_findings ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.42s
+
+     Running tests/graph.rs (target/debug/build/fullrepo-contract-tests/a8ef5a7b00957e4f/out/graph-a8ef5a7b00957e4f)
+
+running 7 tests
+test graph_endpoints_follow_repository_permissions ... ok
+test map_summarizes_directories ... ok
+test file_lists_symbols_imports_uses_and_users ... ok
+test symbol_lists_references_and_rejects_unknown_names ... ok
+test status_reports_the_stored_graph ... ok
+test impact_accepts_paths_a_symbol_or_a_range ... ok
+test mcp_exposes_the_graph_tools ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.05s
+
+     Running tests/mcp.rs (target/debug/build/fullrepo-contract-tests/297a62047641b4f3/out/mcp-297a62047641b4f3)
+
+running 14 tests
+test protocol_header_accept_and_request_size_are_enforced ... ok
+test oauth_mcp_calls_are_audited_as_ai_and_rest_actions_as_human ... ok
+test oauth_discovery_and_audience_are_scoped_to_mcp ... ok
+test report_tools_dispatch_through_rest_permissions ... ok
+test pull_pagination_returns_next_offset_and_preserves_the_rest_list ... ok
+test search_tools_use_rest_permissions_and_read_a_line_range ... ok
+test get_commit_resolves_tag_and_commit_id_refs ... ok
+test file_size_binary_detection_and_patch_cap ... ok
+test transport_and_authentication ... ok
+test task_bearer_is_scoped_to_its_repository ... ok
+test tree_entries_are_bounded ... ok
+test tools_read_a_repository_and_audit_each_call ... ok
+test tokens_are_revoked_and_traversal_and_nonmember_pat_are_denied ... ok
+test rate_limit_has_a_json_rpc_error_and_a_blocked_audit_row ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.61s
+
+     Running tests/pulls.rs (target/debug/build/fullrepo-contract-tests/01df4144a23b51dd/out/pulls-01df4144a23b51dd)
+
+running 11 tests
+test merge_pull_request_validation_and_permission ... ok
+test get_unknown_pull_request_is_404 ... ok
+test create_pull_request_errors ... ok
+test create_pull_request_shape_and_defaults ... ok
+test list_pull_requests_with_status_filter ... ok
+test close_and_reopen_lifecycle ... ok
+test merge_pull_request ... ok
+test merge_pull_request_with_conflicts_is_409_and_stays_open ... ok
+test merge_pull_request_without_body_and_fast_forward ... ok
+test update_pull_request ... ok
+test pull_request_access_control ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.29s
+
+     Running tests/regressions.rs (target/debug/build/fullrepo-contract-tests/79d2bd04e0afcb51/out/regressions-79d2bd04e0afcb51)
+
+running 11 tests
+test basic_auth_failure_is_401 ... ok
+test duplicate_repository_name_is_409 ... ok
+test release_endpoints_on_unknown_repository_are_404 ... ok
+test framework_level_errors_have_their_own_status ... ok
+test malformed_json_is_400 ... ok
+test unknown_blob_is_404 ... ok
+test missing_required_query_parameter_is_400 ... ok
+test duplicate_release_version_is_409 ... ok
+test release_endpoints_enforce_repository_permissions ... ok
+test added_file_line_count_is_the_number_of_lines ... ok
+test file_history_lists_exactly_the_commits_that_touched_the_file ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.60s
+
+     Running tests/releases.rs (target/debug/build/fullrepo-contract-tests/50aeeaf03b740396/out/releases-50aeeaf03b740396)
+
+running 8 tests
+test create_release_requires_release_mode_and_a_commit ... ok
+test recommend_version ... ok
+test create_release_with_explicit_version_and_tasks ... ok
+test release_snapshot_is_fetchable ... ok
+test versions_auto_increment ... ok
+test disabling_release_mode_deletes_releases ... ok
+test list_get_and_latest ... ok
+test release_mode_protects_the_default_branch_for_pushes ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s
+
+     Running tests/repos.rs (target/debug/build/fullrepo-contract-tests/c4c5616e18385b6f/out/repos-c4c5616e18385b6f)
+
+running 19 tests
+test create_repository_defaults ... ok
+test create_repository_with_all_options ... ok
+test create_repository_validation ... ok
+test invalid_repository_key_is_a_400 ... ok
+test effective_permissions_shape ... ok
+test handshake_does_not_require_read_permission ... ok
+test handshake_shape_for_owner_via_jwt_and_pat ... ok
+test repository_key_is_a_slug_of_the_name ... ok
+test list_repositories_returns_owned_and_granted_only ... ok
+test info_shape_and_access_control ... ok
+test repo_permissions_errors ... ok
+test unknown_repository_is_404_everywhere ... ok
+test repo_permissions_list_upsert_delete ... ok
+test delete_repository_removes_everything ... ok
+test settings_defaults_and_partial_update ... ok
+test update_repository_validation_and_permission ... ok
+test settings_require_manage_permission ... ok
+test permission_flags_gate_actions ... ok
+test update_repository_info ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s
+
+     Running tests/rules.rs (target/debug/build/fullrepo-contract-tests/75e5510bbb8e4138/out/rules-75e5510bbb8e4138)
+
+running 3 tests
+test rules_list_and_update_shapes ... ok
+test mcp_tools_list_enabled_rules_and_pull_checks ... ok
+test rule_violations_pull_checks_and_approvals ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.89s
+
+     Running tests/security.rs (target/debug/build/fullrepo-contract-tests/2e6116368ed9f3a5/out/security-2e6116368ed9f3a5)
+
+running 9 tests
+test cors_preflight_for_an_unknown_origin_is_rejected ... ok
+test cors_preflight_for_an_allowed_origin ... ok
+test cors_headers_on_actual_requests_from_an_allowed_origin ... ok
+test json_error_bodies_are_application_json ... ok
+test web_login_is_throttled_per_ip_per_minute ... ok
+test query_strings_with_special_characters_are_accepted ... ok
+test client_ip_is_the_first_x_forwarded_for_entry_then_x_real_ip ... ok
+test api_endpoints_are_not_rate_limited ... ok
+test security_headers_on_every_kind_of_response ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.34s
+
+     Running tests/smart_remote.rs (target/debug/build/fullrepo-contract-tests/2043c32871af2904/out/smart_remote-2043c32871af2904)
+
+running 8 tests
+test task_start_requires_clean_tree ... ok
+test doctor_all_ok ... ok
+test whoami_with_pat ... ok
+test sync_prints_rule_rejection_readably ... ok
+test task_finish_with_dead_token_offers_forget ... ok
+test sync_conflict_stops_before_push ... ok
+test sync_pulls_then_pushes_and_reports_summary ... ok
+test task_start_push_branch_only_then_finish ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.55s
+
+     Running tests/stats.rs (target/debug/build/fullrepo-contract-tests/2d778c1d3754ed69/out/stats-2d778c1d3754ed69)
+
+running 2 tests
+test report_create_replace_and_read_historical_stats ... ok
+test stats_wire_shape_defaults_and_push_counts ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+
+     Running tests/sync.rs (target/debug/build/fullrepo-contract-tests/b6c223d85d3622e8/out/sync-b6c223d85d3622e8)
+
+running 40 tests
+test commits_fetch_errors ... ok
+test commits_missing ... ok
+test commits_fetch_respects_haves_and_ignores_unknown_ones ... ok
+test commits_fetch_serves_uuid_ids ... ok
+test commits_fetch_returns_ancestors_first_with_all_fields ... ok
+test commits_fetch_follows_merge_parents_and_orders_topologically ... ok
+test download_of_an_empty_list_is_an_empty_pack ... ok
+test concurrent_creation_of_the_same_new_branch_has_one_winner ... ok
+test commits_fetch_limit_truncates_and_pages_closed_under_ancestry ... ok
+test corrupt_packs_are_422_and_store_nothing ... ok
+test download_returns_a_valid_pack_in_request_order_without_duplicates ... ok
+test download_with_a_missing_object_is_404_object_not_found ... ok
+test malformed_json_and_missing_body_are_400_invalid_request_in_v2 ... ok
+test full_clone_roundtrip ... ok
+test known_pack_interop_fixture ... ok
+test objects_missing_reports_unknown_hashes_in_request_order_deduplicated ... ok
+test concurrent_pushes_to_one_branch_serialise_exactly_one_wins ... ok
+test pat_without_token_permission_is_403_in_v2 ... ok
+test push_400_cases ... ok
+test push_422_invalid_commit_cases ... ok
+test push_422_missing_objects_lists_blobs_sorted ... ok
+test objects_missing_validates_input ... ok
+test push_commit_branch_null_is_stored_with_the_pushed_branch ... ok
+test push_422_missing_parents ... ok
+test push_422_invalid_path_names_commit_and_path ... ok
+test push_creates_a_branch_and_fast_forwards_it ... ok
+test push_to_a_new_nested_branch_and_blank_expected_head_means_none ... ok
+test push_default_branch_is_protected_in_release_mode ... ok
+test push_is_idempotent_and_newhead_equal_expected_is_a_noop ... ok
+test read_only_token_cannot_upload_or_push ... ok
+test unauthenticated_sync_requests_are_401 ... ok
+test refs_via_jwt_work_too_and_require_read ... ok
+test push_whose_new_head_does_not_descend_from_expected_is_409 ... ok
+test unknown_repository_and_malformed_key ... ok
+test push_with_a_stale_expected_head_is_409_with_current_head ... ok
+test concurrent_upload_cap_is_eight_per_user_across_repositories ... ok
+test refs_shape_empty_and_populated ... ok
+test upload_is_scoped_per_repository ... ok
+test upload_counts_stored_and_already_present ... ok
+test upload_accepts_a_large_multi_object_pack ... ok
+
+test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.73s
+
+     Running tests/task_tokens.rs (target/debug/build/fullrepo-contract-tests/23a54396f9511b23/out/task_tokens-23a54396f9511b23)
+
+running 2 tests
+test task_token_management_errors_match_the_contract ... ok
+test task_tokens_match_wire_contract_and_enforce_delegated_writes ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.82s
+
+     Running tests/tasks.rs (target/debug/build/fullrepo-contract-tests/47b48597da33e7fd/out/tasks-47b48597da33e7fd)
+
+running 1 test
+test task_branch_finish_and_view_match_the_wire_contract ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.99s
+
+   Doc-tests fullrepo_contract_tests
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

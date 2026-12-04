@@ -1,0 +1,53 @@
+04:09:56 server http://127.0.0.1:50189
+04:09:57 flask file set {"rule": "git ls-files -co --exclude-standard", "taken_by_rule": 236, "dropped_by_ignore_rule": 0, "top_ignored_dirs": [], "dropped_by_indexer_filters": 5, "files_kept": 231}
+04:09:57 flask copied 231 files 1447561 bytes
+04:10:02 flask push 758ms index 3.8s graph ready 4.3s stats {'bytes': 80293, 'edges': 875, 'files': 83, 'millis': 70, 'pending': 0, 'analyzed': 83, 'relinked': 13}
+04:10:18 flask sizes done
+04:10:18 flask measured sizes
+04:10:18 flask latencies
+04:10:32 flask latencies done
+04:10:33 ripgrep file set {"rule": "git ls-files -co --exclude-standard", "taken_by_rule": 231, "dropped_by_ignore_rule": 0, "top_ignored_dirs": [], "dropped_by_indexer_filters": 8, "files_kept": 223}
+04:10:33 ripgrep copied 223 files 3358113 bytes
+04:10:37 ripgrep push 222ms index 1.8s graph ready 3.7s stats {'bytes': 107194, 'edges': 2227, 'files': 105, 'millis': 436, 'pending': 0, 'analyzed': 105, 'relinked': 105}
+04:10:52 ripgrep sizes done
+04:10:53 ripgrep measured sizes
+04:10:53 ripgrep latencies
+04:11:18 ripgrep latencies done
+04:11:23 cpython file set {"rule": "git ls-files -co --exclude-standard", "taken_by_rule": 4882, "dropped_by_ignore_rule": 0, "top_ignored_dirs": [], "dropped_by_indexer_filters": 181, "files_kept": 4701}
+04:11:24 cpython copied 4701 files 85140113 bytes
+04:12:41 cpython push 3372ms index 73.3s graph ready 76.8s stats {'bytes': 2971609, 'edges': 17960, 'files': 1976, 'millis': 1239, 'pending': 0, 'analyzed': 1972, 'relinked': 249}
+04:12:58 cpython sizes done
+04:12:58 cpython measured sizes
+04:13:00 cpython latencies
+04:16:10 cpython latencies done
+04:16:12 ripgrep-hist base 8d872ae0a1 graph 2.1s {'bytes': 19204, 'edges': 371, 'files': 72, 'millis': 118, 'pending': 0, 'analyzed': 72, 'relinked': 72}
+04:16:15 ripgrep-hist 1 e257f61f changed 2 push 89 ms graph 10 ms relinked 2 facts 1
+04:16:19 ripgrep-hist 2 45873cbe changed 3 push 87 ms graph 18 ms relinked 6 facts 2
+04:16:21 ripgrep-hist 3 74fd3afe changed 2 push 78 ms graph 8 ms relinked 1 facts 1
+04:16:22 incremental == full default_config True
+04:16:28 ripgrep-hist-g6 base 8d872ae0a1 graph 5.5s {'bytes': 19200, 'edges': 371, 'files': 72, 'millis': 160, 'pending': 0, 'analyzed': 72, 'relinked': 72}
+04:16:34 ripgrep-hist-g6 1 e257f61f changed 2 push 87 ms graph 25 ms relinked 2 facts 1
+04:16:40 ripgrep-hist-g6 2 45873cbe changed 3 push 87 ms graph 13 ms relinked 6 facts 2
+04:16:46 ripgrep-hist-g6 3 74fd3afe changed 2 push 81 ms graph 17 ms relinked 1 facts 1
+04:16:47 incremental == full graph_interval_6s True
+04:16:51 done
+real 424.48
+user 151.13
+sys 38.53
+          1310097408  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+             5446347  page reclaims
+                8619  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+              127896  messages sent
+              258974  messages received
+                2938  signals received
+               30544  voluntary context switches
+             1116316  involuntary context switches
+         44090290197  instructions retired
+         27245057971  cycles elapsed
+            95355336  peak memory footprint

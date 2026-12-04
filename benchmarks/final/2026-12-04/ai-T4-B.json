@@ -1,0 +1,103 @@
+{
+  "task": "T4",
+  "mode": "B",
+  "repo": "gson",
+  "model": "claude-sonnet-5-5",
+  "exit": 0,
+  "wall_s": 14.27,
+  "timed_out": false,
+  "subtype": "success",
+  "usage": {
+    "input_tokens": 6,
+    "cache_creation_input_tokens": 4209,
+    "cache_read_input_tokens": 40473,
+    "output_tokens": 1166,
+    "output_tokens_details": {
+      "thinking_tokens": 0
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 4209,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 897,
+        "cache_read_input_tokens": 14761,
+        "cache_creation_input_tokens": 1616,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 1616
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "cost_usd": 0.036602600000000006,
+  "tools": {
+    "mcp__fullrepo__search": 1,
+    "mcp__fullrepo__read_file": 1
+  },
+  "read_bytes": 5510,
+  "result": "`Gson.getAdapter(TypeToken)` in `gson/src/main/java/com/google/gson/Gson.java` handles a mutually recursive pair, A \u2192 B \u2192 A, in four steps. I read the code but didn't run it.\n\n1. **Cache check.** `getAdapter` first looks in the shared `typeTokenCache` (line 337). If it finds a completed adapter, it returns that immediately.\n\n2. **Thread-local recursion handling.** On a miss, it reads the per-thread map `threadLocalAdapterResults` (line 349).\n   - If no map exists, this is the initial request. It creates the map, stores it in the thread-local, and sets `isInitialAdapterRequest = true` (lines 351\u2013354).\n   - If a map exists, this is a nested call. It checks the map for an in-progress adapter for the same type and returns it if present (lines 358\u2013360). That is how the inner request for A, made while B is being built, stops the recursion.\n\n3. **Placeholder and delegate wiring.**\n   - Before it consults any factory, it creates a `FutureTypeAdapter` and puts it in the thread map under the requested type (lines 366\u2013367). While A is being built, a nested request for A therefore gets this placeholder back.\n   - Once a factory returns a real adapter, `call.setDelegate(candidate)` points the placeholder at it (line 372). The thread map entry is then replaced with the real adapter (line 374).\n   - B's adapter was built holding the placeholder for A. After `setDelegate`, the placeholder forwards to A's real adapter.\n   - The `finally` block removes the thread-local only for the initial request (lines 379\u2013381). If no factory handles the type, it throws `IllegalArgumentException` (lines 384\u2013386).\n\n4. **Publication of completed adapters.** Only the initial request calls `typeTokenCache.putAll(threadCalls)` (line 396). Publishing from a nested request could expose B's adapter while it still depends on the unresolved placeholder for A (the comment cites issue 625). Publishing only after the outermost call finishes means other threads see only fully wired adapters.\n\n```json\n{\"citations\":[{\"path\":\"gson/src/main/java/com/google/gson/Gson.java\",\"line\":337},{\"path\":\"gson/src/main/java/com/google/gson/Gson.java\",\"line\":349},{\"path\":\"gson/src/main/java/com/google/gson/Gson.java\",\"line\":358},{\"path\":\"gson/src/main/java/com/google/gson/Gson.java\",\"line\":366},{\"path\":\"gson/src/main/java/com/google/gson/Gson.java\",\"line\":372},{\"path\":\"gson/src/main/java/com/google/gson/Gson.java\",\"line\":396}]}\n```",
+  "evaluation": {
+    "precision": 0.5,
+    "recall": 0.75,
+    "success": false,
+    "citations": [
+      {
+        "path": "gson/src/main/java/com/google/gson/Gson.java",
+        "line": 337
+      },
+      {
+        "path": "gson/src/main/java/com/google/gson/Gson.java",
+        "line": 349
+      },
+      {
+        "path": "gson/src/main/java/com/google/gson/Gson.java",
+        "line": 358
+      },
+      {
+        "path": "gson/src/main/java/com/google/gson/Gson.java",
+        "line": 366
+      },
+      {
+        "path": "gson/src/main/java/com/google/gson/Gson.java",
+        "line": 372
+      },
+      {
+        "path": "gson/src/main/java/com/google/gson/Gson.java",
+        "line": 396
+      }
+    ],
+    "missed": [
+      [
+        "gson/src/main/java/com/google/gson/Gson.java",
+        340,
+        346
+      ]
+    ],
+    "extra": [
+      {
+        "path": "gson/src/main/java/com/google/gson/Gson.java",
+        "line": 337
+      },
+      {
+        "path": "gson/src/main/java/com/google/gson/Gson.java",
+        "line": 358
+      },
+      {
+        "path": "gson/src/main/java/com/google/gson/Gson.java",
+        "line": 372
+      }
+    ]
+  }
+}

@@ -1,0 +1,109 @@
+{
+  "task": "T1",
+  "mode": "A",
+  "repo": "ripgrep",
+  "model": "claude-sonnet-5-5",
+  "exit": 0,
+  "wall_s": 11.48,
+  "timed_out": false,
+  "subtype": "success",
+  "usage": {
+    "input_tokens": 6,
+    "cache_creation_input_tokens": 6016,
+    "cache_read_input_tokens": 19266,
+    "output_tokens": 1164,
+    "output_tokens_details": {
+      "thinking_tokens": 0
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 6016,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 663,
+        "cache_read_input_tokens": 8282,
+        "cache_creation_input_tokens": 1925,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 1925
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "cost_usd": 0.039569200000000006,
+  "tools": {
+    "Grep": 1,
+    "Read": 2
+  },
+  "read_bytes": 6550,
+  "result": "**Mechanism:** When a colored match with a background color wraps at the end of the terminal line and scrolls the screen, some terminals (the code comment cites a GNOME bug) paint the newly exposed cells with the current background color. ripgrep's `end_color_match` only did a color reset. A reset doesn't touch those cells, so a trailing stripe of the match's background stayed on screen.\n\n**Fix:** In `end_color_match` (`crates/printer/src/standard.rs`), ripgrep resets or restores the color as before. Then it checks whether the match style has a background (`colors.matched().bg().is_some()`). It also checks that the writer is an ANSI one, using `supports_hyperlinks()` as a proxy. If both hold, it writes `\\x1b[K` (erase to end of line) straight to the underlying writer, so the escape isn't counted as printed text. It is skipped for no-color writers, legacy Windows writers, and matches that only set a foreground.\n\n**Regression test:** `color_background_cleanup` in `tests/feature.rs` runs with `--threads 1` (serial) and `--threads 2` (parallel). It runs three color cases per thread count:\n- `--color ansi` with `match:bg:blue`: output must contain `\\x1b[K`.\n- `--color ansi` with `match:fg:white`: it must not contain `\\x1b[K`.\n- `--color never` with `match:bg:blue`: it must not contain `\\x1b[K`.\n\nI only read the code. I didn't run the test.\n\n```json\n{\"citations\":[{\"path\":\"crates/printer/src/standard.rs\",\"line\":1509},{\"path\":\"crates/printer/src/standard.rs\",\"line\":1520},{\"path\":\"crates/printer/src/standard.rs\",\"line\":1522},{\"path\":\"tests/feature.rs\",\"line\":1208},{\"path\":\"tests/feature.rs\",\"line\":1211},{\"path\":\"tests/feature.rs\",\"line\":1213},{\"path\":\"tests/feature.rs\",\"line\":1230}]}\n```",
+  "evaluation": {
+    "precision": 0.2857142857142857,
+    "recall": 1.0,
+    "success": false,
+    "citations": [
+      {
+        "path": "crates/printer/src/standard.rs",
+        "line": 1509
+      },
+      {
+        "path": "crates/printer/src/standard.rs",
+        "line": 1520
+      },
+      {
+        "path": "crates/printer/src/standard.rs",
+        "line": 1522
+      },
+      {
+        "path": "tests/feature.rs",
+        "line": 1208
+      },
+      {
+        "path": "tests/feature.rs",
+        "line": 1211
+      },
+      {
+        "path": "tests/feature.rs",
+        "line": 1213
+      },
+      {
+        "path": "tests/feature.rs",
+        "line": 1230
+      }
+    ],
+    "missed": [],
+    "extra": [
+      {
+        "path": "crates/printer/src/standard.rs",
+        "line": 1520
+      },
+      {
+        "path": "crates/printer/src/standard.rs",
+        "line": 1522
+      },
+      {
+        "path": "tests/feature.rs",
+        "line": 1211
+      },
+      {
+        "path": "tests/feature.rs",
+        "line": 1213
+      },
+      {
+        "path": "tests/feature.rs",
+        "line": 1230
+      }
+    ]
+  }
+}

@@ -1,0 +1,3 @@
+fixture running
+ripgrep (223, {'rule': 'directory walk', 'taken_by_rule': 230, 'dropped_by_ignore_rule': 0, 'top_ignored_dirs': [], 'dropped_by_indexer_filters': 7, 'files_kept': 223})
+refusing to copy secret-looking files (1): ['tests/test_apps/.env']

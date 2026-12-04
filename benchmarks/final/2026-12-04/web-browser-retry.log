@@ -1,0 +1,7 @@
+PASS login view (no SSO credentials used)
+PASS / Repositories
+PASS /ripgrep README.md
+PASS /ripgrep/branches main
+locator.waitFor: Timeout 10000ms exceeded.
+Call log:
+[2m  - waiting for getByText('crates/matcher/src/lib.rs', { exact: true }).first() to be visible[22m

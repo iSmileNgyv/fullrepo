@@ -1,0 +1,189 @@
+{
+  "model": "claude-sonnet-5-5",
+  "effort": "low",
+  "task_limit_s": 1200,
+  "task_limit_usd": 2,
+  "overall_limit_s": 10800,
+  "overall_limit_usd": 40,
+  "tasks": [
+    [
+      "T1",
+      "ripgrep",
+      "Investigate the trailing colored background after a wrapped match scrolls the terminal. Identify the defect's mechanism, the implementation of the fix and the regression coverage including serial/parallel and color variants.",
+      [
+        [
+          "crates/printer/src/standard.rs",
+          1495,
+          1528
+        ],
+        [
+          "tests/feature.rs",
+          1208,
+          1233
+        ]
+      ]
+    ],
+    [
+      "T2",
+      "ripgrep",
+      "Inventory the implementations (including the default and any forwarding overrides) and direct Rust invocations that need a signature update if Matcher::find_candidate_line gains a required argument. Include test code and give a separate citation for each site.",
+      [
+        [
+          "crates/matcher/src/lib.rs",
+          1125,
+          1128
+        ],
+        [
+          "crates/matcher/src/lib.rs",
+          1373,
+          1375
+        ],
+        [
+          "crates/matcher/src/lib.rs",
+          1376,
+          1378
+        ],
+        [
+          "crates/regex/src/matcher.rs",
+          491,
+          495
+        ],
+        [
+          "crates/regex/src/matcher.rs",
+          678,
+          680
+        ],
+        [
+          "crates/regex/src/matcher.rs",
+          688,
+          690
+        ],
+        [
+          "crates/pcre2/src/matcher.rs",
+          501,
+          503
+        ],
+        [
+          "crates/searcher/src/testutil.rs",
+          86,
+          90
+        ],
+        [
+          "crates/searcher/src/searcher/core.rs",
+          474,
+          476
+        ]
+      ]
+    ],
+    [
+      "T3",
+      "flask",
+      "Trace the request context lifecycle from the WSGI entry point through context push, dispatch, and context pop. Explain when routing and teardown occur, including when dispatch raises. Cite the entry point, the push and the pop.",
+      [
+        [
+          "src/flask/app.py",
+          1627,
+          1678
+        ],
+        [
+          "src/flask/ctx.py",
+          416,
+          445
+        ],
+        [
+          "src/flask/ctx.py",
+          446,
+          501
+        ]
+      ]
+    ],
+    [
+      "T4",
+      "gson",
+      "Explain how getAdapter handles a mutually recursive pair of types. Cite the cache check, the thread-local recursion handling, placeholder/delegate wiring, and publication of completed adapters.",
+      [
+        [
+          "gson/src/main/java/com/google/gson/Gson.java",
+          340,
+          346
+        ],
+        [
+          "gson/src/main/java/com/google/gson/Gson.java",
+          348,
+          361
+        ],
+        [
+          "gson/src/main/java/com/google/gson/Gson.java",
+          365,
+          381
+        ],
+        [
+          "gson/src/main/java/com/google/gson/Gson.java",
+          389,
+          398
+        ]
+      ]
+    ],
+    [
+      "T5",
+      "slim",
+      "First trace how RouteRunner handles a request that has not yet been routed. Then trace the two branches for a path whose method is unsupported and one whose path has no match. Contrast both with the successful branch. Cite the runner and the three case branches.",
+      [
+        [
+          "Slim/Routing/RouteRunner.php",
+          57,
+          75
+        ],
+        [
+          "Slim/Middleware/RoutingMiddleware.php",
+          67,
+          74
+        ],
+        [
+          "Slim/Middleware/RoutingMiddleware.php",
+          75,
+          77
+        ],
+        [
+          "Slim/Middleware/RoutingMiddleware.php",
+          78,
+          81
+        ]
+      ]
+    ],
+    [
+      "T6",
+      "fullrepo",
+      "First trace what happens when an unchanged file is requested with a known hash via REST and MCP read_file. Then trace how read_files represents an unchanged item in a batch. Cite the REST decision, the MCP HTTP status handling, the single-file output mapping, and the batch item decision.",
+      [
+        [
+          "cli/crates/fullrepo-server/src/files.rs",
+          244,
+          267
+        ],
+        [
+          "cli/crates/fullrepo-server/src/mcp/tools.rs",
+          1328,
+          1339
+        ],
+        [
+          "cli/crates/fullrepo-server/src/mcp/tools.rs",
+          1402,
+          1408
+        ],
+        [
+          "cli/crates/fullrepo-server/src/context.rs",
+          550,
+          559
+        ]
+      ]
+    ]
+  ],
+  "revisions": {
+    "ripgrep": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f",
+    "flask": "49943b5a94413a530761350f04e896f76e8d620e",
+    "gson": "ed271aa1fd9948f24e0b68f0db2cf9ed7fa52400",
+    "slim": "74fd3afe697f34fdc860e78c67ec415e4984250e",
+    "fullrepo": "31a9128c44ca75cb0a1af991605637ea4faeb0e0"
+  }
+}

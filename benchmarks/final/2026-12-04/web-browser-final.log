@@ -1,0 +1,9 @@
+PASS login view (no SSO credentials used)
+PASS / Repositories
+PASS /ripgrep README.md
+PASS /ripgrep/branches main
+PASS Search returned the matching source file
+PASS /ripgrep/blob/main/README.md README.md
+locator.waitFor: Timeout 10000ms exceeded.
+Call log:
+[2m  - waiting for getByText('Protected Paths', { exact: true }).first() to be visible[22m

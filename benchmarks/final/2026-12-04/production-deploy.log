@@ -1,0 +1,48 @@
+SOURCE=ed24115 PREVIOUS=sha256:d61943a6c5209f1c8bf8d05f12ab3454d4a05cafba5c39fdd9c0b4198d5b32ee CANDIDATE=sha256:3b7838fa16089d998172756690a574908a9f319cdf59e32bff235ac2f1187986 BASELINE_MIGRATION=14
+ Container fullrepo-server Stopping
+ Container fullrepo-server Stopped
+BACKUP_DB_TABLE_DATA=43
+BACKUP_BLOB_ARCHIVE_ENTRIES=10043
+database.dump: OK
+blobs.tar.gz: OK
+BACKUP=/srv/fullrepo/backups/fullrepo-20261204T002812Z-pre-ed24115
+27321736 /srv/fullrepo/backups/fullrepo-20261204T002812Z-pre-ed24115/database.dump
+67210678 /srv/fullrepo/backups/fullrepo-20261204T002812Z-pre-ed24115/blobs.tar.gz
+94532414 total
+ Container fullrepo-server Recreate
+ Container fullrepo-server Recreated
+ Container fullrepo-server Starting
+ Container fullrepo-server Started
+fullrepo-server CPU=31.27% MEM=27.18MiB / 23.47GiB BLOCK=4.1kB / 0B
+fullrepo-postgres CPU=40.61% MEM=138.7MiB / 23.47GiB BLOCK=184MB / 1.49GB
+REINDEX 2026-12-04T00:29:16Z 619 graph_facts, 0 snapshots, 9784 search blobs, 95 MB database
+fullrepo-server CPU=36.08% MEM=30.73MiB / 23.47GiB BLOCK=4.1kB / 0B
+fullrepo-postgres CPU=38.39% MEM=139.1MiB / 23.47GiB BLOCK=184MB / 1.49GB
+REINDEX 2026-12-04T00:29:22Z 1341 graph_facts, 0 snapshots, 9784 search blobs, 95 MB database
+fullrepo-server CPU=21.85% MEM=44.57MiB / 23.47GiB BLOCK=4.1kB / 0B
+fullrepo-postgres CPU=40.51% MEM=139.4MiB / 23.47GiB BLOCK=184MB / 1.5GB
+REINDEX 2026-12-04T00:29:29Z 2061 graph_facts, 0 snapshots, 9784 search blobs, 96 MB database
+fullrepo-server CPU=42.19% MEM=66.95MiB / 23.47GiB BLOCK=4.1kB / 0B
+fullrepo-postgres CPU=42.03% MEM=140.2MiB / 23.47GiB BLOCK=184MB / 1.5GB
+REINDEX 2026-12-04T00:29:35Z 2858 graph_facts, 0 snapshots, 9784 search blobs, 96 MB database
+fullrepo-server CPU=43.82% MEM=95.65MiB / 23.47GiB BLOCK=4.1kB / 0B
+fullrepo-postgres CPU=34.47% MEM=140.7MiB / 23.47GiB BLOCK=184MB / 1.51GB
+REINDEX 2026-12-04T00:29:41Z 3809 graph_facts, 0 snapshots, 9784 search blobs, 96 MB database
+fullrepo-server CPU=52.88% MEM=114.3MiB / 23.47GiB BLOCK=4.1kB / 0B
+fullrepo-postgres CPU=41.48% MEM=141.7MiB / 23.47GiB BLOCK=184MB / 1.52GB
+REINDEX 2026-12-04T00:29:48Z 4830 graph_facts, 0 snapshots, 9784 search blobs, 97 MB database
+fullrepo-server CPU=39.45% MEM=130.7MiB / 23.47GiB BLOCK=4.1kB / 0B
+fullrepo-postgres CPU=28.71% MEM=142.2MiB / 23.47GiB BLOCK=184MB / 1.53GB
+REINDEX 2026-12-04T00:29:55Z 5399 graph_facts, 0 snapshots, 9784 search blobs, 97 MB database
+fullrepo-server CPU=108.67% MEM=145MiB / 23.47GiB BLOCK=4.1kB / 0B
+fullrepo-postgres CPU=0.92% MEM=142.6MiB / 23.47GiB BLOCK=184MB / 1.53GB
+REINDEX 2026-12-04T00:30:02Z 5399 graph_facts, 1 snapshots, 9784 search blobs, 98 MB database
+fullrepo-server CPU=0.00% MEM=210.1MiB / 23.47GiB BLOCK=4.1kB / 0B
+fullrepo-postgres CPU=1.74% MEM=144MiB / 23.47GiB BLOCK=184MB / 1.54GB
+DEPLOY_OK=ed24115 image=sha256:3b7838fa16089d998172756690a574908a9f319cdf59e32bff235ac2f1187986 ready_graphs=1
+/srv/fullrepo/backups/fullrepo-20261203T135205Z-pre-search-automation.sql.gz
+Untagged: fullrepo:release-ed24115
+Deleted: sha256:0b0c6cc9b18b241692b1f8232ec8c6155a5bd0723a82e7b3147954175022a2f6
+fullrepo:latest 3b7838fa1608 176MB
+fullrepo:prev d61943a6c520 173MB
+fullrepo-20261204T002812Z-pre-ed24115

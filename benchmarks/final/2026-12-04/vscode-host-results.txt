@@ -1,0 +1,4 @@
+PASS FullRepo extension activated in VS Code 1.90.2
+PASS FullRepo init created repository through the extension
+PASS Stage All changed the real CLI index
+PASS Unstage All cleared the real CLI index

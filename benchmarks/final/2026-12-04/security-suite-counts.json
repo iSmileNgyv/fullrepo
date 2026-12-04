@@ -1,0 +1,106 @@
+{
+  "workspace": {
+    "auth": {
+      "passed": 19,
+      "failed": 0,
+      "ignored": 0
+    },
+    "backup": {
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0
+    },
+    "gc": {
+      "passed": 3,
+      "failed": 0,
+      "ignored": 0
+    },
+    "graph_map": {
+      "passed": 17,
+      "failed": 0,
+      "ignored": 0
+    },
+    "integrations": {
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0
+    },
+    "mcp": {
+      "passed": 7,
+      "failed": 0,
+      "ignored": 0
+    },
+    "pack": {
+      "passed": 11,
+      "failed": 0,
+      "ignored": 0
+    },
+    "path_rules": {
+      "passed": 5,
+      "failed": 0,
+      "ignored": 0
+    },
+    "postgres": {
+      "passed": 10,
+      "failed": 0,
+      "ignored": 0
+    },
+    "search": {
+      "passed": 10,
+      "failed": 0,
+      "ignored": 1
+    },
+    "security": {
+      "passed": 28,
+      "failed": 0,
+      "ignored": 0
+    },
+    "stability": {
+      "passed": 5,
+      "failed": 0,
+      "ignored": 0
+    },
+    "task_tokens": {
+      "passed": 5,
+      "failed": 0,
+      "ignored": 0
+    },
+    "webhooks": {
+      "passed": 6,
+      "failed": 0,
+      "ignored": 0
+    }
+  },
+  "contract": {
+    "auth": {
+      "passed": 24,
+      "failed": 0,
+      "ignored": 0
+    },
+    "graph": {
+      "passed": 7,
+      "failed": 0,
+      "ignored": 0
+    },
+    "mcp": {
+      "passed": 14,
+      "failed": 0,
+      "ignored": 0
+    },
+    "rules": {
+      "passed": 3,
+      "failed": 0,
+      "ignored": 0
+    },
+    "security": {
+      "passed": 9,
+      "failed": 0,
+      "ignored": 0
+    },
+    "task_tokens": {
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0
+    }
+  }
+}

@@ -1,0 +1,76 @@
+{
+  "task": "T6",
+  "mode": "A",
+  "repo": "fullrepo",
+  "model": "claude-sonnet-5-5",
+  "exit": 0,
+  "wall_s": 16.42,
+  "timed_out": false,
+  "subtype": "success",
+  "usage": {
+    "input_tokens": 10,
+    "cache_creation_input_tokens": 11264,
+    "cache_read_input_tokens": 48343,
+    "output_tokens": 1973,
+    "output_tokens_details": {
+      "thinking_tokens": 79
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 11264,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 746,
+        "cache_read_input_tokens": 14070,
+        "cache_creation_input_tokens": 1385,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 1385
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "cost_usd": 0.0744746,
+  "tools": {
+    "Grep": 4,
+    "Read": 3
+  },
+  "read_bytes": 15923,
+  "result": "When a known hash matches an unchanged file, REST answers 304 with no body. MCP `read_file` turns that 304 into a small `unchanged` result. In a `read_files` batch, an unchanged file becomes an item that has a hash but no content.\n\n**REST decision.** The content handler finds the file's current blob hash and builds the ETag from it. It treats the request as known if `knownHash` equals that hash. It also does so if `If-None-Match` contains the quoted ETag. A known request returns `StatusCode::NOT_MODIFIED.into_response()`. Otherwise it builds the normal content response. `files.rs:262` is the branch.\n\n**MCP HTTP status handling.** `read_file` calls the same `/content/` endpoint, and `knownHash` is one of its pass-through arguments (`mcp/tools.rs:127`). The tool sets `unchanged` when the status is `NOT_MODIFIED`. It only treats a non-success status as an error if it isn't a 304 (`mcp/tools.rs:1333-1334`). So a 304 is a valid outcome, not a failure.\n\n**Single-file output mapping.** If `response.unchanged` is set, the tool returns a result with `hash` (the blob) and `unchanged: true`. This matches the schema, which requires `path`, `commit`, `hash` and `unchanged`, with no content (`mcp/tools.rs:1404-1406`).\n\n**Batch item decision.** For each requested file, `read_files` first looks up the file's hash. A missing file gets `error: \"file_not_found\"`. Otherwise the item records `hash`. If the item's `known_hash` equals that hash, it sets `unchanged = true`, pushes the item and moves to the next one. It skips analysis and content for that item (`context.rs:554-558`).\n\n```json\n{\"citations\":[\n{\"path\":\"cli/crates/fullrepo-server/src/files.rs\",\"line\":262},\n{\"path\":\"cli/crates/fullrepo-server/src/mcp/tools.rs\",\"line\":1333},\n{\"path\":\"cli/crates/fullrepo-server/src/mcp/tools.rs\",\"line\":1404},\n{\"path\":\"cli/crates/fullrepo-server/src/context.rs\",\"line\":554}\n]}\n```",
+  "evaluation": {
+    "precision": 1.0,
+    "recall": 1.0,
+    "success": true,
+    "citations": [
+      {
+        "path": "cli/crates/fullrepo-server/src/files.rs",
+        "line": 262
+      },
+      {
+        "path": "cli/crates/fullrepo-server/src/mcp/tools.rs",
+        "line": 1333
+      },
+      {
+        "path": "cli/crates/fullrepo-server/src/mcp/tools.rs",
+        "line": 1404
+      },
+      {
+        "path": "cli/crates/fullrepo-server/src/context.rs",
+        "line": 554
+      }
+    ],
+    "missed": [],
+    "extra": []
+  }
+}
