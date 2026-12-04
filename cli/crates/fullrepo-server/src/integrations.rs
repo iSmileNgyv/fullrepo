@@ -1,7 +1,8 @@
 use crate::{
     api_date,
-    auth::now,
+    auth::{now, User},
     error::{ApiError, Input, Result},
+    webhooks::Resolver,
     AppState,
 };
 use aes_gcm::{
@@ -9,7 +10,7 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
 };
 use axum::{
-    extract::{Path, State},
+    extract::{Extension, Path, State},
     http::StatusCode,
     routing::get,
     Json, Router,
@@ -190,6 +191,18 @@ async fn details(conn: &mut PgConnection, row: &Integration) -> Result<Details> 
     })
 }
 
+/// Integrations are shared by the whole server and hold credentials (Jira token, request headers),
+/// and fetching makes the server send requests: only a platform admin configures, reads or runs them.
+fn require_admin(user: &User) -> Result<()> {
+    if user.is_admin {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden(
+            "Only a platform admin may manage task integrations",
+        ))
+    }
+}
+
 fn wire(row: &Integration, details: &Details) -> Value {
     json!({"id":row.id,"type":row.kind,"name":row.name,"enabled":row.enabled,"createdAt":row.created_at.map(api_date::format),
         "jiraUrl":row.jira_url,"jiraAuthType":row.jira_auth_type,"jiraUsername":row.jira_username,
@@ -199,14 +212,19 @@ fn wire(row: &Integration, details: &Details) -> Value {
 
 async fn get_integration(
     State(state): State<AppState>,
+    Extension(user): Extension<User>,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>> {
+    require_admin(&user)?;
     let mut conn = state.pool.acquire().await?;
     let row = row(&mut *conn, id).await?;
     Ok(Json(wire(&row, &details(&mut conn, &row).await?)))
 }
 
-async fn list(State(state): State<AppState>) -> Result<Json<Vec<Value>>> {
+async fn list(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+) -> Result<Json<Vec<Value>>> {
     let mut conn = state.pool.acquire().await?;
     let integrations: Vec<Integration> =
         sqlx::query_as("SELECT * FROM fullrepo_task_integration ORDER BY id")
@@ -214,7 +232,14 @@ async fn list(State(state): State<AppState>) -> Result<Json<Vec<Value>>> {
             .await?;
     let mut result = Vec::with_capacity(integrations.len());
     for integration in integrations {
-        result.push(wire(&integration, &details(&mut conn, &integration).await?));
+        let mut item = wire(&integration, &details(&mut conn, &integration).await?);
+        // Header values usually carry credentials (`Authorization`); others see only the names.
+        if !user.is_admin {
+            for header in item["headers"].as_array_mut().into_iter().flatten() {
+                header["value"] = json!("");
+            }
+        }
+        result.push(item);
     }
     Ok(Json(result))
 }
@@ -324,7 +349,12 @@ fn validate(input: &Edit) -> Result<()> {
     Ok(())
 }
 
-async fn create(State(state): State<AppState>, Input(input): Input<Edit>) -> Result<Json<Value>> {
+async fn create(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Input(input): Input<Edit>,
+) -> Result<Json<Value>> {
+    require_admin(&user)?;
     validate(&input)?;
     let kind = input.kind.as_deref().unwrap_or_default();
     let jira = kind == "JIRA";
@@ -389,9 +419,11 @@ async fn set_headers(conn: &mut PgConnection, id: i64, headers: Vec<Header>) -> 
 
 async fn update(
     State(state): State<AppState>,
+    Extension(user): Extension<User>,
     Path(id): Path<i64>,
     Input(input): Input<Edit>,
 ) -> Result<Json<Value>> {
+    require_admin(&user)?;
     let mut tx = state.pool.begin().await?;
     let jira = row(&mut *tx, id).await?.kind == "JIRA";
     let secret = if jira { encrypt(&state, &input)? } else { None };
@@ -426,7 +458,12 @@ async fn update(
     Ok(Json(value))
 }
 
-async fn delete(State(state): State<AppState>, Path(id): Path<i64>) -> Result<StatusCode> {
+async fn delete(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode> {
+    require_admin(&user)?;
     let mut tx = state.pool.begin().await?;
     row(&mut *tx, id).await?;
     for table in [
@@ -465,9 +502,11 @@ struct TaskData {
 
 async fn fetch(
     State(state): State<AppState>,
+    Extension(user): Extension<User>,
     Path(id): Path<i64>,
     Input(input): Input<Fetch>,
 ) -> Result<Json<Vec<Value>>> {
+    require_admin(&user)?;
     let ids = input
         .task_ids
         .filter(|ids| !ids.is_empty())
@@ -490,10 +529,13 @@ async fn fetch(
     drop(conn);
     let master = state.master_key.clone();
     let copy = integration.clone();
+    // The same outbound rule as webhooks: no private, loopback or link-local targets.
+    let allow_private = state.config.fullrepo.webhooks.allow_private;
     let fetched = tokio::task::spawn_blocking(move || {
         let agent = ureq::AgentBuilder::new()
             .redirects(0)
             .timeout(Duration::from_secs(15))
+            .resolver(Resolver { allow_private })
             .build();
         let data = if copy.kind == "JIRA" {
             fetch_jira(&agent, &master, &copy, ids)

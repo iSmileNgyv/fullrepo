@@ -47,17 +47,17 @@ pub struct Server {
 
 impl Server {
     pub async fn start() -> Self {
-        Self::start_with(None, None, |_| {}).await
+        Self::start_with(None, None, None, |_| {}).await
     }
 
     /// Server whose configuration is adjusted by `tweak` before it starts.
     pub async fn start_config(tweak: impl FnOnce(&mut Config)) -> Self {
-        Self::start_with(None, None, tweak).await
+        Self::start_with(None, None, None, tweak).await
     }
 
     /// Server that also serves the web UI from `dir`.
     pub async fn start_web(dir: std::path::PathBuf) -> Self {
-        Self::start_with(None, Some(dir), |_| {}).await
+        Self::start_with(None, Some(dir), None, |_| {}).await
     }
 
     pub async fn start_measured() -> (Self, Queries) {
@@ -67,14 +67,27 @@ impl Server {
         static INIT: std::sync::Once = std::sync::Once::new();
         INIT.call_once(|| tracing::subscriber::set_global_default(Registry::default()).unwrap());
         (
-            Self::start_with(Some(subscriber), None, |_| {}).await,
+            Self::start_with(Some(subscriber), None, None, |_| {}).await,
             queries,
         )
+    }
+
+    /// Server on a schema and blob directory that already exist, e.g. restored from a backup.
+    #[allow(dead_code)]
+    pub async fn start_restored(schema: String, blobs: tempfile::TempDir) -> Self {
+        Self::start_with(None, None, Some((schema, blobs)), |_| {}).await
+    }
+
+    /// The schema name, which a `pg_dump -n` of this server's data selects.
+    #[allow(dead_code)]
+    pub fn schema(&self) -> &str {
+        &self.schema
     }
 
     async fn start_with(
         subscriber: Option<Dispatch>,
         web_dir: Option<std::path::PathBuf>,
+        existing: Option<(String, tempfile::TempDir)>,
         tweak: impl FnOnce(&mut Config),
     ) -> Self {
         let admin = PgPoolOptions::new().connect(DATABASE).await.unwrap();
@@ -89,11 +102,17 @@ impl Server {
             .await
             .unwrap();
         extensions.commit().await.unwrap();
-        let schema = format!("fullrepo_tests_{}", uuid::Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
-            .execute(&admin)
-            .await
-            .unwrap();
+        let (schema, directory) = match existing {
+            Some(existing) => existing,
+            None => {
+                let schema = format!("fullrepo_tests_{}", uuid::Uuid::new_v4().simple());
+                sqlx::query(&format!("CREATE SCHEMA {schema}"))
+                    .execute(&admin)
+                    .await
+                    .unwrap();
+                (schema, tempfile::tempdir().unwrap())
+            }
+        };
         let mut options = DATABASE
             .parse::<PgConnectOptions>()
             .unwrap()
@@ -110,7 +129,6 @@ impl Server {
             .await
             .unwrap();
         MIGRATOR.run(&pool).await.unwrap();
-        let directory = tempfile::tempdir().unwrap();
         let idp = super::idp::Idp::start().await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();

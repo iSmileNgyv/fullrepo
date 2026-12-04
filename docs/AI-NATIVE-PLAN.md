@@ -189,9 +189,19 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
 - [x] J2. Rust linker-i `Cargo.toml`-u hər istinadda yenidən parse edirdi (kvadratik CPU, J1-dəki yükün səbəbi) —
   parse nəticəsi məzmun hash-i ilə keşlənir (2026-12-03).
 
-- [ ] J3. PAT (`Bearer fr_`) autentifikasiyası hər sorğuya ~70 ms əlavə edir (M5 ölçməsi: `graph/map` p50 JWT ilə ~11 ms,
+- [x] J3. PAT (`Bearer fr_`) autentifikasiyası hər sorğuya ~70 ms əlavə edir (M5 ölçməsi: `graph/map` p50 JWT ilə ~11 ms,
   PAT ilə 72–79 ms) — MCP və CLI-nin hər çağırışına təsir edir. Səbəb və həll (məs. doğrulanmış token-in qısa müddətli keşi,
-  ləğvdə dərhal invalidasiya) ayrıca qiymətləndirilməlidir. Hələ düzəldilmir (sahib: əlavə scope yox).
+  ləğvdə dərhal invalidasiya) ayrıca qiymətləndirilməlidir. **Həll (2026-12-04):** uğurlu bcrypt yoxlaması
+  `SHA-256(token) → saxlanmış hash` kimi prosesdə yadda saxlanır (məhdud, icazə saxlamır); revocation, expiry və lineage
+  hər sorğuda DB-də yoxlanır. PAT p50 64.2 → 1.3 ms, p95 65.1 → 1.6 ms (JWT 0.6 ms).
+- [x] J4 (audit, 2026-12-04). Təsdiqlənmiş və düzəldilmiş: task integrations (server üzrə, credential saxlayır) hər
+  autentifikasiyalı istifadəçiyə açıq idi — yaratmaq/dəyişmək/silmək və header sirlərini oxumaq; `fetch-tasks` daxili
+  ünvanlara sorğu göndərə bilirdi (SSRF). İndi yalnız platform admin (siyahı hamıya, header dəyərləri gizli), fetch
+  webhook-ların outbound qaydası ilə. Backup/restore real testi (`tests/backup.rs`: işləyən serverdə `pg_dump` + blob kopyası,
+  bərpadan sonra commits/tree/search/graph/blob eyni, push işləyir); tapıntı: prod backup-ları yalnız SQL idi, blob
+  volume-u yox — prosedur `deploy/README.md`-də. Yoxlanıb, problem tapılmadı: webhook-lar (SSRF resolver, HMAC, retry,
+  lease, GUID), repo handler-lərinin icazə yoxlamaları, qlobal route-lar, task token scope-u, paralel push/pack/GC/MCP
+  rate limit, J1 build deadline-ları.
 
 ### L — Installer (təxirə salınıb: hələ yerləşdirmə yeri yoxdur)
 
@@ -380,6 +390,8 @@ işi xarici agent MCP (pull) və ya webhook (push) ilə görür. Lifecycle: `pen
 - 2026-12-04: **P hazırdır**, `main`-ə merge olunub (876df59), deploy olunmayıb; `list_commits` `branch` verilməsə repozitoriyanın default branch-ı. Müqavilə: `docs/AI-NATIVE-P-CONTRACT.md`. 39 alətin
   təsvir/sxem auditi, `instructions` məqsəd üzrə alət xəritəsi, "ilk çağır" əmrləri çıxarıldı, yeni alət yoxdur.
   `tools/list` 49.4 → 51.1 KB. Testlər: server 342/342, contract 234/234, clippy və fmt təmiz.
+- 2026-12-04: **J (J3 + J4) tamamlandı**, `main`-ə merge olunub, deploy olunmayıb. Testlər: workspace 542/542, contract 234/234. PAT latency 64 → 1.3 ms;
+  task integrations yalnız admin + SSRF qorunması; real backup/restore testi və backup proseduru.
 - 2026-12-04: **Q tamamlandı**, `main`-ə merge olunub, deploy olunmayıb. Əlavə: Java analizatoru (gson importları
   1147/1147), TS default export (Next.js commerce call 58 → 91), constructor parametr property-ləri (Angular type 40 → 59),
   nested tiplər, config edit-i yalnız linker-in oxuduğu hissə dəyişəndə relink; real commit replay Slim 20 commit:
