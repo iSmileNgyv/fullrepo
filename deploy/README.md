@@ -112,6 +112,25 @@ docker run --rm --user 0 --entrypoint chown \
   fullrepo:latest -R 10001:10001 /app/data/blobs
 ```
 
+### Backup and restore
+
+A backup is the database **and** the blob volume: file contents live only in `FULLREPO_BLOB_PATH`, so a database dump
+alone restores history, permissions and indexes but no file content. Both can be taken while the server runs, database
+first:
+
+```sh
+pg_dump -Fc "$DATABASE_URL" > fullrepo-$(date +%F).dump
+docker run --rm -v FULLREPO_BLOB_VOLUME:/blobs:ro -v "$PWD":/out alpine \
+  tar czf /out/fullrepo-blobs-$(date +%F).tar.gz -C /blobs .
+```
+
+Blobs are content-addressed and written before the commit that references them, so a blob copy taken after the dump
+contains every blob the dump references. GC only removes blobs unreferenced for longer than `FULLREPO_GC_GRACE_PERIOD`
+(24h), so take the copy within that window. Restore both into an empty database and volume (`pg_restore -d …`, unpack the
+archive, `chown -R 10001:10001`) and start the server; migrations and indexes are already in the dump. The integration test
+`tests/backup.rs` performs this cycle against a running server and compares commits, tree, search, graph and blob
+content before and after.
+
 The image health check calls `GET /healthz`. A successful response means startup, including the database migrations, finished.
 
 Install the CLI (both executables, `fullrepo` and `fr`) from the platform root:

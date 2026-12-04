@@ -280,6 +280,7 @@ pub fn basic(user: &User, pat: &Pat) -> Auth {
     Auth::Basic(user.email.clone(), pat.raw.clone())
 }
 
+#[derive(Clone)]
 pub struct Repo {
     pub http: Http,
     pub key: String,
