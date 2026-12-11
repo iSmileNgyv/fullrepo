@@ -1044,8 +1044,9 @@ async fn receive(
                 return Err(protocol::CLOSE_REVOKED);
             }
             let jobs: Vec<String> = jobs.into_iter().flatten().map(|job| job.job_id).collect();
+            // A job the runner reports holding was accepted, even if its acceptance got lost.
             sqlx::query(
-                "UPDATE fullrepo_executions SET lease_expires_at=$3
+                "UPDATE fullrepo_executions SET lease_expires_at=$3,accepted_at=coalesce(accepted_at,now() AT TIME ZONE 'UTC')
                  WHERE runner_id=$1 AND id=ANY($2) AND status='running'",
             )
             .bind(runner)
@@ -1216,7 +1217,8 @@ async fn log(
     }
     sqlx::query(
         "UPDATE fullrepo_executions SET last_seq=$2,log_bytes=log_bytes+$3,
-                log_truncated=log_truncated OR $4,lease_expires_at=$5 WHERE id=$1",
+                log_truncated=log_truncated OR $4,lease_expires_at=$5,
+                accepted_at=coalesce(accepted_at,now() AT TIME ZONE 'UTC') WHERE id=$1",
     )
     .bind(&reference.job.job_id)
     .bind(seq)
