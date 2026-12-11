@@ -2498,7 +2498,7 @@ async fn linux_acceptance_with_runner_processes_of_two_os_users() {
         shell(&format!("stat -c '%A %U %n' {} {}", a_os.state, b_os.state)).trim(),
     );
     let foreign_state = shell(&format!(
-        "runuser -u {} -- cat {}/identity.key 2>&1 | head -c 80",
+        "runuser -u {} -- cat {}/identity.key 2>&1 | head -c 300",
         b_os.user, a_os.state
     ));
     assert!(
