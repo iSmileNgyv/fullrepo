@@ -2306,3 +2306,453 @@ async fn a_runner_follows_a_hub_key_change_and_rotates_its_own_key() {
     .await;
     server.close().await;
 }
+
+// ------------------------------------------------------------------ S2 Linux acceptance
+
+/// One OS user of the acceptance host with its own rootless engine (deploy/s2-acceptance).
+struct OsRunner {
+    user: String,
+    home: String,
+    engine: String,
+    binary: std::path::PathBuf,
+    state: String,
+}
+
+impl OsRunner {
+    fn from_env(side: &str, tag: &str) -> Self {
+        let var = |name: &str| {
+            std::env::var(format!("{name}_{side}")).unwrap_or_else(|_| panic!("{name}_{side}"))
+        };
+        let home = var("FULLREPO_TEST_OS_HOME");
+        Self {
+            user: var("FULLREPO_TEST_OS_USER"),
+            engine: var("FULLREPO_TEST_OS_ENGINE"),
+            state: format!("{home}/state-{tag}"),
+            home,
+            binary: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/release/fullrepo-runner"),
+        }
+    }
+
+    /// The runner binary as this OS user, with only the environment it needs.
+    fn command(&self, args: &[&str], extra: &[(&str, &str)]) -> std::process::Command {
+        let mut command = std::process::Command::new("runuser");
+        command.args(["-u", &self.user, "--", "env", "-i"]);
+        command.arg(format!("HOME={}", self.home));
+        command.arg("PATH=/usr/bin:/bin");
+        command.arg(format!("DOCKER_HOST={}", self.engine));
+        command.arg(format!("FULLREPO_RUNNER_STATE={}", self.state));
+        command.arg("RUST_LOG=info");
+        for (name, value) in extra {
+            command.arg(format!("{name}={value}"));
+        }
+        command.arg(&self.binary).args(args);
+        command
+    }
+
+    fn enroll(&self, hub: &str, token: &str) -> std::process::Output {
+        self.command(
+            &["enroll", "--hub", hub],
+            &[("FULLREPO_RUNNER_TOKEN", token)],
+        )
+        .output()
+        .unwrap()
+    }
+
+    fn spawn(&self) -> std::process::Child {
+        self.command(&["run"], &[])
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    fn runner_id(&self) -> String {
+        let text = std::process::Command::new("cat")
+            .arg(format!("{}/config.json", self.state))
+            .output()
+            .unwrap();
+        let config: Value = serde_json::from_slice(&text.stdout).unwrap();
+        config["runner_id"].as_str().unwrap().to_owned()
+    }
+
+    /// The runner's own PID: `runuser` waits for it as a child.
+    fn pid(child: &std::process::Child) -> String {
+        for _ in 0..50 {
+            let out = std::process::Command::new("pgrep")
+                .args(["-P", &child.id().to_string()])
+                .output()
+                .unwrap();
+            let pid = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            if !pid.is_empty() {
+                return pid;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("no runner process");
+    }
+
+    fn engine(&self, args: &[&str]) -> String {
+        let out = std::process::Command::new("runuser")
+            .args([
+                "-u",
+                &self.user,
+                "--",
+                "env",
+                "-i",
+                &format!("HOME={}", self.home),
+                &format!("DOCKER_HOST={}", self.engine),
+                "docker",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    }
+}
+
+fn shell(script: &str) -> String {
+    let out = std::process::Command::new("sh")
+        .args(["-c", script])
+        .output()
+        .unwrap();
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+async fn exits_within(child: &mut std::process::Child, seconds: u64) -> std::process::ExitStatus {
+    for _ in 0..seconds * 10 {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the runner did not exit");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the S2 acceptance host: two OS users with rootless engines and the release runner"]
+async fn linux_acceptance_with_runner_processes_of_two_os_users() {
+    let tag = format!("{}", std::process::id());
+    let (a_os, b_os) = (OsRunner::from_env("A", &tag), OsRunner::from_env("B", &tag));
+    let (server, http) = start().await;
+    let hub = http.base().to_owned();
+    let (repo_a, repo_b, a, b, tokens) = blocking({
+        let http = http.clone();
+        move || {
+            let (repo_a, repo_b) = (http.new_repo(), http.new_repo());
+            let tokens = [
+                enrollment(&http, &repo_a.owner, &repo_a.key),
+                enrollment(&http, &repo_b.owner, &repo_b.key),
+                enrollment(&http, &repo_a.owner, &repo_a.key),
+            ];
+            let (a, b) = (owner(&http, &repo_a), owner(&http, &repo_b));
+            (repo_a, repo_b, a, b, tokens)
+        }
+    })
+    .await;
+    let pool = &server.state.pool;
+
+    // Credentials: invalid, expired, then valid, then used again.
+    let invalid = a_os.enroll(&hub, "fre_invalid");
+    assert!(
+        !invalid.status.success() && String::from_utf8_lossy(&invalid.stderr).contains("401"),
+        "{invalid:?}"
+    );
+    sqlx::query("UPDATE fullrepo_runner_enrollments SET expires_at=expires_at-interval '1 hour' WHERE token_hash=$1")
+        .bind(<sha2::Sha256 as sha2::Digest>::digest(tokens[2].as_bytes()).to_vec())
+        .execute(pool)
+        .await
+        .unwrap();
+    let expired = a_os.enroll(&hub, &tokens[2]);
+    assert!(
+        !expired.status.success() && String::from_utf8_lossy(&expired.stderr).contains("401"),
+        "{expired:?}"
+    );
+    assert!(a_os.enroll(&hub, &tokens[0]).status.success());
+    assert!(b_os.enroll(&hub, &tokens[1]).status.success());
+    let used = OsRunner {
+        state: format!("{}-again", b_os.state),
+        ..OsRunner::from_env("B", &tag)
+    }
+    .enroll(&hub, &tokens[1]);
+    assert!(
+        !used.status.success() && String::from_utf8_lossy(&used.stderr).contains("401"),
+        "{used:?}"
+    );
+    evidence(
+        "enrollment credentials",
+        "invalid 401, expired 401, used twice 401, valid enrolled as two OS users",
+    );
+    let (ra, rb) = (a_os.runner_id(), b_os.runner_id());
+
+    // OS-level separation: state directories and engines belong to their users.
+    evidence(
+        "state directories",
+        shell(&format!("stat -c '%A %U %n' {} {}", a_os.state, b_os.state)).trim(),
+    );
+    let foreign_state = shell(&format!(
+        "runuser -u {} -- cat {}/identity.key 2>&1 | head -c 80",
+        b_os.user, a_os.state
+    ));
+    assert!(
+        foreign_state.contains("Permission denied"),
+        "{foreign_state}"
+    );
+    let foreign_engine = shell(&format!(
+        "runuser -u {} -- env -i HOME={} DOCKER_HOST={} docker ps 2>&1",
+        b_os.user, b_os.home, a_os.engine
+    ));
+    assert!(
+        foreign_engine.contains("permission denied"),
+        "{foreign_engine}"
+    );
+    evidence(
+        "B on A's state and engine",
+        format!("{} / {}", foreign_state.trim(), foreign_engine.trim()),
+    );
+
+    let mut a_process = a_os.spawn();
+    let mut b_process = b_os.spawn();
+    status(&a, &ra, "online").await;
+    status(&b, &rb, "online").await;
+    let check = a_os.command(&["check"], &[]).output().unwrap();
+    evidence(
+        "runner A check",
+        String::from_utf8_lossy(&check.stdout).trim(),
+    );
+
+    // Both work, each on its own engine.
+    let wa = workspace(&a, &ra).await;
+    let wb = workspace(&b, &rb).await;
+    a.call(
+        "write_workspace_file",
+        json!({"workspaceId":wa,"path":"hello.py","content":"print('hello from A')\n"}),
+    )
+    .await;
+    let hello = a.run(&wa, "python3 hello.py").await;
+    assert!(
+        hello["logTail"].as_str().unwrap().contains("hello from A"),
+        "{hello}"
+    );
+    assert_eq!(b.run(&wb, "true").await["exitCode"], 0);
+    assert!(a_os
+        .engine(&["ps", "--format", "{{.Names}}"])
+        .contains(&wa.to_lowercase()));
+    assert!(!a_os
+        .engine(&["ps", "--format", "{{.Names}}"])
+        .contains(&wb.to_lowercase()));
+    let pid = a_os.engine(&[
+        "inspect",
+        "--format",
+        "{{.State.Pid}}",
+        &format!("fullrepo-{}", wa.to_lowercase()),
+    ]);
+    let owners = shell(&format!("ps -o uid=,user=,args= -p {}", pid.trim()));
+    evidence("host view of A's workspace PID 1", owners.trim());
+    let uid: u64 = owners.split_whitespace().next().unwrap().parse().unwrap();
+    assert!(
+        uid >= 1_000_000_000,
+        "a subordinate UID, neither root nor the runner user: {owners}"
+    );
+
+    // Cross-user.
+    assert_eq!(
+        b.refused("create_workspace", json!({"runnerId":ra})).await,
+        "runner_not_found"
+    );
+    assert_eq!(
+        b.refused("get_workspace", json!({"workspaceId":wa})).await,
+        "workspace_not_found"
+    );
+    assert_eq!(
+        b.refused("get_execution", json!({"executionId":hello["id"]}))
+            .await,
+        "execution_not_found"
+    );
+    let b_on_a = Mcp {
+        repo: repo_a.key.clone(),
+        ..b.clone()
+    };
+    assert_ne!(
+        b_on_a
+            .refused("get_workspace", json!({"workspaceId":wa}))
+            .await,
+        "workspace_not_found"
+    );
+
+    // Limits through the real process.
+    let memory = a
+        .run(&wa, "python3 -c \"b=bytearray(700*1024*1024)\"")
+        .await;
+    assert_eq!(memory["exitCode"], 137, "{memory}");
+    let pids = a
+        .run(&wa, "for i in $(seq 1 400); do sleep 30 & done; wait")
+        .await;
+    evidence(
+        "process limit",
+        pids["logTail"]
+            .as_str()
+            .unwrap_or_default()
+            .lines()
+            .last()
+            .unwrap_or_default(),
+    );
+    assert!(
+        pids["logTail"].as_str().unwrap().contains("fork")
+            || pids["logTail"]
+                .as_str()
+                .unwrap()
+                .contains("Resource temporarily unavailable"),
+        "{pids}"
+    );
+    let disk = a
+        .run(&wa, "head -c 100000000 /dev/zero > big; rm -f big")
+        .await;
+    assert!(
+        disk["logTail"].as_str().unwrap().contains("No space left"),
+        "{disk}"
+    );
+    let timed = a.run_for(&wa, "sleep 100", 2).await;
+    assert_eq!(timed["status"], "timed_out");
+    evidence(
+        "limits via the runner binary",
+        "memory 137, processes capped, disk full, timeout",
+    );
+
+    // Cancellation.
+    let started = a
+        .call(
+            "start_execution",
+            json!({"workspaceId":wa,"command":"sleep 300"}),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let cancelled = a
+        .call("cancel_execution", json!({"executionId":started["id"]}))
+        .await;
+    assert_eq!(cancelled["status"], "cancelled", "{cancelled}");
+
+    // Disconnect during a command, then recovery.
+    let started = a
+        .call(
+            "start_execution",
+            json!({"workspaceId":wa,"command":"sleep 303"}),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    shell(&format!("kill -9 {}", OsRunner::pid(&a_process)));
+    let _ = exits_within(&mut a_process, 10).await;
+    status(&a, &ra, "offline").await;
+    sqlx::query("UPDATE fullrepo_executions SET lease_expires_at=lease_expires_at-interval '2 minutes' WHERE id=$1")
+        .bind(started["id"].as_str().unwrap()).execute(pool).await.unwrap();
+    fullrepo_server::runners::tick(&server.state).await.unwrap();
+    assert_eq!(
+        a.call("get_execution", json!({"executionId":started["id"]}))
+            .await["status"],
+        "lost"
+    );
+    let mut a_process = a_os.spawn();
+    status(&a, &ra, "online").await;
+    let back = a
+        .call(
+            "read_workspace_file",
+            json!({"workspaceId":wa,"path":"hello.py"}),
+        )
+        .await;
+    assert_eq!(back["content"], "print('hello from A')\n");
+    let left = processes(&a, &wa).await;
+    assert!(
+        !left.contains("sleep 303"),
+        "the orphan was stopped: {left}"
+    );
+    evidence(
+        "runner killed during a command",
+        "execution lost, not repeated; runner back, files kept, orphan stopped",
+    );
+
+    // Revocation: B's process ends, its sandbox goes, it cannot come back.
+    let revoked = blocking({
+        let (http, user, id) = (http.clone(), repo_b.owner.clone(), rb.clone());
+        move || {
+            http.req("DELETE", &format!("/api/runners/{id}"))
+                .auth(&user.jwt())
+                .send()
+                .status
+        }
+    })
+    .await;
+    assert_eq!(revoked, 204);
+    let status_b = exits_within(&mut b_process, 30).await;
+    assert!(!status_b.success());
+    assert!(
+        !b_os
+            .engine(&["ps", "-a", "--format", "{{.Names}}"])
+            .contains("fullrepo-"),
+        "B's sandbox removed"
+    );
+    let mut again = b_os.spawn();
+    let again_status = exits_within(&mut again, 30).await;
+    assert!(!again_status.success());
+    evidence(
+        "revoked runner",
+        format!("process exited ({status_b}), sandbox removed, restart refused ({again_status})"),
+    );
+
+    // Cleanup after success and failure.
+    a.call("destroy_workspace", json!({"workspaceId":wa})).await;
+    assert!(!a_os
+        .engine(&["ps", "-a", "--format", "{{.Names}}"])
+        .contains("fullrepo-"));
+    shell(&format!("kill -TERM {}", OsRunner::pid(&a_process)));
+    assert!(exits_within(&mut a_process, 30).await.success());
+    for os in [&a_os, &b_os] {
+        let cleaned = os.command(&["cleanup"], &[]).output().unwrap();
+        evidence(
+            "cleanup",
+            format!(
+                "{} {:?}",
+                os.user,
+                String::from_utf8_lossy(&cleaned.stdout).trim()
+            ),
+        );
+        shell(&format!("rm -rf {}", os.state));
+    }
+    shell(&format!("rm -rf {}-again", b_os.state));
+    server.close().await;
+
+    // The feature off: nothing to enroll with or connect to.
+    let off = Server::start().await;
+    let off_http = Http::new(&off);
+    let base = off_http.base().to_owned();
+    let refused = blocking(move || {
+        off_http
+            .req("POST", "/runner/v1/enroll")
+            .json(&json!({}))
+            .send()
+            .status
+    })
+    .await;
+    assert_eq!(refused, 404);
+    let attempt = OsRunner {
+        state: format!("{}-off", a_os.state),
+        ..OsRunner::from_env("A", &tag)
+    }
+    .enroll(&base, "fre_x");
+    assert!(
+        String::from_utf8_lossy(&attempt.stderr).contains("404"),
+        "{attempt:?}"
+    );
+    shell(&format!("rm -rf {}-off", a_os.state));
+    evidence(
+        "feature off",
+        "enroll 404 for the API and for the runner binary",
+    );
+    off.close().await;
+}
