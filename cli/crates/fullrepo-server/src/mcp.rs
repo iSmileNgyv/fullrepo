@@ -10,7 +10,7 @@ use axum::{
     Extension, Json, Router,
 };
 use serde_json::{json, Value};
-use tools::{capped_text, TOOLS};
+use tools::{capped_text, registry, workspace};
 
 pub(crate) struct ProtocolVersion {
     name: &'static str,
@@ -48,6 +48,8 @@ const INSTRUCTIONS: &str = concat!(
     "return only what changed; get_code_context gives facts for a set of files within a size budget\n",
     "- rules and reviews: get_rules (before changing code), list_pulls, get_pull, get_pull_checks. ",
     "AI actors cannot approve pull requests; a human must\n",
+    "- change code: create_branch, commit_files (edits or whole files as plain text, one atomic commit), then create_pull; ",
+    "read get_rules first, and keep the tip you read as expectedParentCommit\n",
     "- findings: list_findings, get_finding, report_finding, confirm_finding, update_finding_status\n",
     "- docs: write_doc, mark_doc_outdated. Reports: get_repo_stats, then write_report using only those numbers\n",
     "- task tokens: get_task_scope (your branch and writable paths), finish_task (end the task with a summary); get_task shows any task\n",
@@ -248,9 +250,13 @@ async fn handle(
                 .as_str()
                 .and_then(version)
                 .unwrap_or(PRIMARY_VERSION);
+            let mut instructions = INSTRUCTIONS.to_owned();
+            if state.config.fullrepo.runners.enabled {
+                instructions.push_str(workspace::INSTRUCTIONS);
+            }
             json!({"protocolVersion":version.name,"capabilities":{"tools":{"listChanged":false}},
                 "serverInfo":{"name":"fullrepo","version":env!("CARGO_PKG_VERSION")},
-                "instructions":INSTRUCTIONS})
+                "instructions":instructions})
         }
         "ping" => json!({}),
         "tools/list" => {
@@ -265,8 +271,7 @@ async fn handle(
                     "Invalid tools/list cursor or parameters",
                 );
             }
-            let tools: Vec<_> = TOOLS
-                .iter()
+            let tools: Vec<_> = registry(&state)
                 .map(|tool| tool.wire(structured_objects))
                 .collect();
             json!({"tools":tools})
@@ -295,6 +300,9 @@ async fn handle(
                     let text = capped_text(&message, limit);
                     let mut result = json!({"content":[{"type":"text","text":text}],
                         "structuredContent":{"error":failure.code,"truncated":message.len()>limit},"isError":true});
+                    if let Some(head) = failure.current_head {
+                        result["structuredContent"]["currentHead"] = json!(head);
+                    }
                     if let Some(version) = failure.current_version {
                         result["structuredContent"]["currentVersion"] = json!(version);
                     }
@@ -334,9 +342,7 @@ async fn call(
     let name = params["name"].as_str().unwrap_or_default();
     let empty = json!({});
     let args = params.get("arguments").unwrap_or(&empty);
-    let tool = TOOLS
-        .iter()
-        .find(|tool| tool.name == name && tool.accepts(args));
+    let tool = registry(state).find(|tool| tool.name == name && tool.accepts(args));
     let result = tokio::time::timeout(state.mcp_timeout, async {
         if !admit(state, user.user_id, user.token_id)
             .await
@@ -385,12 +391,31 @@ async fn call(
     let target = clean(name);
     let mut details = json!({"tool":target});
     if tool.is_some() {
-        for key in ["ref", "path", "id"] {
+        for key in ["ref", "path", "id", "workspaceId", "executionId"] {
             if let Some(value) = args.get(key) {
                 details[key] = value
                     .as_str()
                     .map_or_else(|| value.clone(), |text| json!(clean(text)));
             }
+        }
+    }
+    if tool.is_some_and(|tool| !tool.read_only) {
+        for key in [
+            "branch",
+            "branchName",
+            "from",
+            "sourceBranch",
+            "targetBranch",
+        ] {
+            if let Some(text) = args[key].as_str() {
+                details[key] = json!(clean(text));
+            }
+        }
+        // Which files a commit touched or tried to touch; never their content.
+        if let Some(changes) = args["changes"].as_array() {
+            let paths = changes.iter().filter_map(|change| change["path"].as_str());
+            details["paths"] = paths.take(20).map(clean).collect();
+            details["changes"] = json!(changes.len());
         }
     }
     audit::mcp_call(&state.pool, user, repo, &target, status, reason, details).await;
@@ -402,6 +427,7 @@ struct Failure {
     code: &'static str,
     message: String,
     current_version: Option<i64>,
+    current_head: Option<String>,
 }
 
 impl Failure {
@@ -411,6 +437,7 @@ impl Failure {
             code,
             message: message.into(),
             current_version: None,
+            current_head: None,
         }
     }
 

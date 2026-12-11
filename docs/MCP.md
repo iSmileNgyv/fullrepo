@@ -16,7 +16,7 @@ Streamable HTTP (`POST /mcp`, hər sorğuya JSON cavab, sessiya və SSE yoxdur; 
 
 ## Alətlər
 
-Cəmi 39 alət. Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (`list_repositories`, `get_task_scope`,
+Cəmi 42 alət. Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (`list_repositories`, `get_task_scope`,
 `finish_task` istisnadır); `repo` `list_repositories`-dəki `key`-dir. `ref` (və `list_commits`-in `branch`-ı)
 verilməsə repozitoriyanın default branch-ı götürülür. Yazma alətləri `readOnlyHint: false` ilə işarələnir və REST ilə eyni icazə/qayda yoxlamalarından keçir.
 
@@ -25,6 +25,9 @@ verilməsə repozitoriyanın default branch-ı götürülür. Yazma alətləri `
 məcburi ardıcıllıq yoxdur: AI tapşırığa uyğun aləti özü seçir. Alət təsvirləri əvvəlcə nə üçün olduğunu, sonra oxşar alətdən
 fərqini ("bütöv simvol üçün `read_files`", "patch üçün `compare`") və məhdudiyyətləri deyir. Səhifələmə kursorları, filtr
 dəyərləri və default-lar parametr təsvirlərindədir. Ayrıca discovery aləti yoxdur: `tools/list` + `instructions` kifayətdir.
+
+**Eksperimental (default söndürülüb).** `FULLREPO_RUNNERS_ENABLED=true` olduqda əlavə 11 alət gəlir (runner, workspace, execution,
+image probe): [AI-CODING-PLAN.md](AI-CODING-PLAN.md#mcp-contracts).
 
 ### Repo
 
@@ -40,6 +43,18 @@ dəyərləri və default-lar parametr təsvirlərindədir. Ayrıca discovery al�
 | `list_pulls` | `repo`, `status?` (open, closed, merged), `limit?`, `offset?` | Pull request-lər. |
 | `get_pull` | `repo`, `id` | Bir pull request-in təfərrüatı. |
 | `get_pull_checks` | `repo`, `id` | PR-ın merge oluna bilməsi: hər aktiv qayda (keçdi/keçmədi, səbəb) və insan təsdiqləri. AI PR-ı təsdiqləyə bilməz. |
+
+### Kod dəyişikliyi (S1)
+
+| Alət | Arqumentlər | Nə edir |
+|---|---|---|
+| `create_branch` | `repo`, `branchName`, `from?` (branch, tag və ya commit; default: default branch-ın ucu) | Branch yaradır (`create branch` icazəsi). Artıq varsa 409 `branch_already_exists`. |
+| `commit_files` | `repo`, `branch`, `expectedParentCommit?`, `message`, `changes` (1-100: `{path, action, content?, oldText?, newText?}`) | Bir atomik commit (`push`). `upsert` bütöv faylı, `edit` yalnız `oldText` → `newText` (faylda dəqiq bir dəfə olmalıdır), `delete` silməni bildirir. Məzmun adi mətndir, Base64 deyil. Branch irəliləyibsə 409 `branch_head_mismatch` + `currentHead`. |
+| `create_pull` | `repo`, `sourceBranch`, `title`, `targetBranch?`, `description?` | PR açır. Təsdiq və merge üçün alət yoxdur: insan edir. |
+
+Path qaydaları, repozitoriya qaydaları (secret skanı daxil), task token branch-ı REST ilə eyni kodda yoxlanır. Müqavilə və sınaq:
+[AI-CODING-S1-REPORT.md](AI-CODING-S1-REPORT.md). Yeni alətlər mövcud ChatGPT plugin-ində görünmürsə:
+[yeniləmə proseduru](AI-CODING-MCP-COMPATIBILITY.md#getting-new-tools-into-an-existing-plugin).
 
 ### Findings
 
@@ -197,7 +212,7 @@ Ayarlar config faylında `fullrepo.mcp` altındadır, mühit dəyişənləri il�
 
 Hər `tools/call` üçün bir `mcp.call` sətri yazılır (hər aktor üçün). Nəticə: `allowed`, `blocked` (qadağa və ya
 rate limit) və ya `failed` (timeout daxil). Detallar yalnız `tool`, `ref`, `path`, `id`; fayl məzmunu, patch və
-tokenlər heç vaxt yazılmır. `initialize`, `ping`, `tools/list` auditə düşmür.
+tokenlər heç vaxt yazılmır. Yazma alətlərində əlavə branch adları, `commit_files`-da dəyişiklik sayı və ilk 20 path yazılır. `initialize`, `ping`, `tools/list` auditə düşmür.
 `/mcp` üçün OAuth JWT çağırışları `actorKind: ai` ilə yazılır. `agent` üçün `azp` dəyərinin kənar boşluqları silinir və dəyər 100 simvola qədər qısaldılır, yararlı `azp` olmadıqda `oauth` yazılır. REST JWT aktoru `human` olaraq qalır.
 
 ## AI token yaratmaq

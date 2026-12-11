@@ -1,3 +1,6 @@
+mod authoring;
+pub(super) mod workspace;
+
 use super::{Failure, InternalUser};
 use crate::{
     auth::User,
@@ -38,6 +41,9 @@ enum Shape {
     Graph,
     /// Incremental context: GET with list arguments joined like graph queries.
     Context,
+    /// A commit whose plain-text changes and edits become REST changes.
+    CommitFiles,
+    ImageProbe,
 }
 
 struct Rest {
@@ -64,7 +70,17 @@ pub(super) struct Tool {
     rest: Rest,
 }
 
-pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
+/// Every tool this server offers.
+pub(super) fn registry(state: &AppState) -> impl Iterator<Item = &'static Tool> {
+    let experimental = if state.config.fullrepo.runners.enabled {
+        workspace::TOOLS.as_slice()
+    } else {
+        &[]
+    };
+    TOOLS.iter().chain(experimental)
+}
+
+static TOOLS: LazyLock<[Tool; 42]> = LazyLock::new(|| {
     let string = json!({"type":"string"});
     let segment = json!({"type":"string","minLength":1});
     let reference = json!({"type":"string","description":"Branch, tag or commit ID; default branch if omitted."});
@@ -236,6 +252,7 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
         ),
     );
     pull_checks.rest.suffix = "/checks";
+    let [create_branch, commit_files, create_pull] = authoring::tools();
     write_doc.input_schema["dependentRequired"] = json!({"id":["baseVersion"]});
     [
         read(
@@ -439,6 +456,9 @@ pub(super) static TOOLS: LazyLock<[Tool; 39]> = LazyLock::new(|| {
             (&["repo", "id"], json!({"repo":segment,"id":integer})),
             (&["id", "status"], json!({"id":integer,"status":string})),
         ),
+        create_branch,
+        commit_files,
+        create_pull,
         write(
             read(
                 "report_finding",
@@ -704,7 +724,7 @@ fn read(
         ]}),
         permission: if matches!(
             shape,
-            Shape::Repositories | Shape::TaskScope | Shape::FinishTask
+            Shape::Repositories | Shape::TaskScope | Shape::FinishTask | Shape::ImageProbe
         ) {
             None
         } else {
@@ -811,9 +831,17 @@ impl Tool {
                                             }) && fields.iter().all(|(name, value)| {
                                                 let property = &items["properties"][name];
                                                 match property["type"].as_str() {
-                                                    Some("string") => value
-                                                        .as_str()
-                                                        .is_some_and(|text| !text.is_empty()),
+                                                    Some("string") => {
+                                                        value.as_str().is_some_and(|text| {
+                                                            (!text.is_empty()
+                                                                || property["minLength"] == 0)
+                                                                && property["enum"]
+                                                                    .as_array()
+                                                                    .is_none_or(|allowed| {
+                                                                        allowed.contains(value)
+                                                                    })
+                                                        })
+                                                    }
                                                     Some("integer") => {
                                                         value.as_i64().is_some_and(|n| {
                                                             n >= property["minimum"]
@@ -946,6 +974,11 @@ impl Tool {
             return Ok(json_result(value, limit));
         }
 
+        if matches!(self.rest.shape, Shape::ImageProbe) {
+            return Ok(workspace::image_result(
+                args["seed"].as_str().unwrap_or_default(),
+            ));
+        }
         if matches!(self.rest.shape, Shape::TaskScope | Shape::FinishTask) {
             return self.run_task(state, router, user, args, limit).await;
         }
@@ -1009,7 +1042,7 @@ impl Tool {
             limit: argument("limit").as_i64().unwrap(),
             offset: argument("offset").as_i64().unwrap(),
         });
-        let body = matches!(method, Method::POST | Method::PUT).then(|| {
+        let mut body = matches!(method, Method::POST | Method::PUT).then(|| {
             let fields = self
                 .rest
                 .body
@@ -1021,6 +1054,9 @@ impl Tool {
             }
             body
         });
+        if let (Shape::CommitFiles, Some(body)) = (self.rest.shape, &mut body) {
+            body["changes"] = authoring::changes(router, user, &repo, args).await?;
+        }
         let response = dispatch(router, user, method, uri, page, body).await?;
         if matches!(self.rest.shape, Shape::File) {
             return Ok(file_result(response, args["path"].as_str().unwrap(), limit));
@@ -1107,6 +1143,10 @@ impl Tool {
                         return Ok(success(&text, value));
                     }
                 }
+            }
+            Shape::CommitFiles => {
+                // The caller wrote the message.
+                value.as_object_mut().map(|commit| commit.remove("message"));
             }
             Shape::Rules => {
                 let rules = value["rules"]
@@ -1340,6 +1380,7 @@ async fn dispatch(
                 .get::<ErrorMetadata>()
                 .map_or("http_error", |error| error.code),
             current_version: error["currentVersion"].as_i64(),
+            current_head: error["currentHead"].as_str().map(str::to_owned),
             message: error["message"]
                 .as_str()
                 .unwrap_or_else(|| parts.status.canonical_reason().unwrap_or("Request failed"))
@@ -1466,6 +1507,8 @@ mod tests {
             "claim_",
             "complete_",
             "finish_",
+            "create_",
+            "commit_",
         ];
         for text in TOOLS
             .iter()
@@ -1485,7 +1528,7 @@ mod tests {
         }
         // tools/list is read by every client session; keep it from growing unnoticed.
         let listed: Vec<_> = TOOLS.iter().map(|tool| tool.wire(true)).collect();
-        assert!(json!({"tools":listed}).to_string().len() < 52_000);
+        assert!(json!({"tools":listed}).to_string().len() < 56_000);
     }
 
     #[test]
@@ -1763,6 +1806,21 @@ mod tests {
                 "write_report",
                 json!({"repo":"r","from":"2026-12-01","to":"2026-12-02","commentary":"md"}),
                 json!({"id":1,"version":1,"content":"md","stats":{}}),
+            ),
+            (
+                "create_branch",
+                json!({"repo":"r","branchName":"b"}),
+                json!({"branch":{}}),
+            ),
+            (
+                "commit_files",
+                json!({"repo":"r","branch":"b","message":"m","changes":[{"path":"a","action":"upsert","content":""}]}),
+                json!({"id":"abc","parent":null,"branch":"b","headCommitId":"abc","message":"m","changes":[]}),
+            ),
+            (
+                "create_pull",
+                json!({"repo":"r","sourceBranch":"b","title":"t"}),
+                json!({"id":1,"status":"OPEN"}),
             ),
             ("list_automation_runs", json!({}), json!({"runs":[]})),
             (

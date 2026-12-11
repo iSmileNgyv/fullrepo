@@ -19,6 +19,7 @@ mod findings;
 pub mod gc;
 pub mod generated;
 pub mod graph;
+mod image_probe;
 mod integrations;
 mod mcp;
 mod merge;
@@ -28,6 +29,7 @@ mod pulls;
 mod releases;
 mod repositories;
 mod rules;
+pub mod runners;
 pub mod search;
 mod security;
 mod stats;
@@ -59,6 +61,7 @@ pub struct AppState {
     search_cache: Arc<search::SnapshotCache>,
     graph: Arc<graph::Runtime>,
     mcp_timeout: Duration,
+    runners: Arc<runners::Hub>,
     automation_event_slots: Arc<tokio::sync::Semaphore>,
 }
 
@@ -69,6 +72,9 @@ impl AppState {
             .connect_with(config.postgres()?)
             .await?;
         MIGRATOR.run(&pool).await?;
+        if config.fullrepo.runners.enabled {
+            runners::prepare(&pool).await?;
+        }
         Self::new(pool, config)
     }
 
@@ -150,6 +156,7 @@ impl AppState {
             !config::duration(&config.fullrepo.webhooks.poll_interval)?.is_zero(),
             "webhooks poll interval must be positive"
         );
+        let runners = Arc::new(runners::Hub::new(&config.fullrepo.runners)?);
         Ok(Self {
             pool,
             config: Arc::new(config),
@@ -160,6 +167,7 @@ impl AppState {
             search_cache,
             graph,
             mcp_timeout,
+            runners,
             automation_event_slots: Arc::new(tokio::sync::Semaphore::new(2)),
         })
     }
@@ -170,6 +178,7 @@ impl AppState {
             || async { error::ApiError::new(405, "method_not_allowed", "Method not allowed") };
         let public = auth::public_routes()
             .merge(mcp::public_routes())
+            .merge(runners::public_routes(&self.config.fullrepo.runners))
             .merge(
                 web_auth::routes().route_layer(middleware::from_fn_with_state(
                     self.clone(),
@@ -198,6 +207,7 @@ impl AppState {
             .merge(mcp::routes(&self.config.fullrepo.mcp))
             .merge(pulls::routes())
             .merge(rules::routes())
+            .merge(runners::routes(&self.config.fullrepo.runners))
             .merge(path_rules::routes())
             .merge(sync::routes())
             .merge(browse::routes())

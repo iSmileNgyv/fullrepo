@@ -25,6 +25,7 @@ async fn main() -> anyhow::Result<()> {
         state.clone(),
         stop.clone(),
     ));
+    let supervisor = tokio::spawn(fullrepo_server::runners::run(state.clone(), stop.clone()));
     let result = axum::serve(
         listener,
         state
@@ -51,6 +52,7 @@ async fn main() -> anyhow::Result<()> {
     grapher.await??;
     fullrepo_server::graph::drain_builds(&state).await;
     scheduler.await??;
+    supervisor.await??;
     result?;
     state.pool.close().await;
     Ok(())

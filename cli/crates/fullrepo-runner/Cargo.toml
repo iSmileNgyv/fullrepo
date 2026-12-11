@@ -1,0 +1,37 @@
+[package]
+name = "fullrepo-runner"
+version.workspace = true
+edition.workspace = true
+
+# The library is the wire protocol, used by the server without default features.
+[features]
+default = ["agent"]
+agent = ["dep:clap", "dep:futures-util", "dep:getrandom", "dep:tempfile", "dep:tokio", "dep:tokio-tungstenite",
+    "dep:tokio-util", "dep:tracing", "dep:tracing-subscriber", "dep:ureq", "dep:url"]
+
+[[bin]]
+name = "fullrepo-runner"
+path = "src/main.rs"
+required-features = ["agent"]
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+ed25519-dalek = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_json_canonicalizer = "0.3"
+sha2 = "0.10"
+
+clap = { version = "4", features = ["derive", "env"], optional = true }
+futures-util = { version = "0.3", optional = true }
+getrandom = { version = "0.2", optional = true }
+tempfile = { version = "3", optional = true }
+tokio = { version = "1", features = ["full"], optional = true }
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"], optional = true }
+tokio-util = { version = "0.7", optional = true }
+tracing = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
+ureq = { version = "2.12", default-features = false, features = ["tls", "json"], optional = true }
+url = { version = "2", features = ["serde"], optional = true }
