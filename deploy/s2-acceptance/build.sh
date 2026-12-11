@@ -12,6 +12,8 @@ docker run --rm --name "$RID-build" --label "fullrepo.s2-acceptance=$RID" \
   -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 -e CARGO_INCREMENTAL=0 \
   -w "$ROOT/src/cli" rust:1-bookworm bash -euo pipefail -c '
     rustc --version
+    # keyring (fr CLI credentials) links libdbus on Linux.
+    apt-get update -qq && apt-get install -y -qq --no-install-recommends libdbus-1-dev pkg-config >/dev/null
     cargo build --locked -p fullrepo-runner
     cargo build --locked --release -p fullrepo-server -p fullrepo-runner
     cargo test --locked --workspace --no-run --message-format=json > ../tests-cli.json

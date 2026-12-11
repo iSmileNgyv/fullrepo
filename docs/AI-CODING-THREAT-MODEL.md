@@ -1,13 +1,19 @@
 # AI Coding: threat model
 
-Date: 2026-12-11. Branch `main` at `b4afe93` (S0 changes uncommitted, not pushed or deployed).
-Capability tags: `existing`, `implemented (S0)`, `planned`, `unverified`.
+Date: 2026-12-11, S2 update 2026-12-12 (branch `feat/s2-runners`, not deployed).
+Capability tags: `existing`, `implemented (S0)`, `implemented (S2)`, `planned`, `unverified`.
+Operational trust model and runner setup: [RUNNERS.md](RUNNERS.md). Evidence: [S2 report](AI-CODING-S2-REPORT.md).
 
 ## Scope and trust boundaries
 
 This threat model covers FullRepo remote execution and workspace tools via MCP and REST.
 Feature gate: `FULLREPO_RUNNERS_ENABLED` (off by default, `implemented (S0)`).
-When disabled, no runner routes, tables, or workspace MCP tools exist (39 `existing` tools).
+When disabled, no runner routes, tables, or workspace MCP tools exist (42 tools since S1).
+
+**Supported trust model (S2).** A runner serves exactly one owner. Ordinary containers are not a boundary between mutually
+untrusted people: different owners must not share a runner host, and each runner needs its own container engine (the
+runner refuses an engine holding another runner's sandboxes). Shared or team runners remain unsupported until microVM or
+gVisor isolation.
 
 ```mermaid
 flowchart LR
@@ -73,6 +79,22 @@ and [tests/workspaces.rs](../cli/crates/fullrepo-server/tests/workspaces.rs).
 | Prompt injection via tools | Write tools can commit and open pull requests, but never approve, merge, delete branches or change rules; a task token limits branch and paths | server side tested in S1 | Provider approval rules vary; `unverified` |
 | Log/audit leakage | Audit stores IDs only, no commands or file content | tested in S0 | No DB retention job for exec logs |
 
+### S2 additions
+
+| Threat | Mitigation (`implemented (S2)`) | Residual risk |
+| --- | --- | --- |
+| Two owners on one engine | Runner refuses an engine with sandboxes of another runner ID (`allow_shared_engine` off) | Two engines on one host still share the kernel: one host per owner is an operational rule |
+| Engine silently weakens a sandbox | Every created container is read back (`docker inspect`) and compared with all required restrictions; a mismatch removes it (`isolation_failed`) | Kernel or runtime bugs below what `inspect` shows |
+| Job for another owner | The owner's UID is signed into every job; the runner refuses others (`wrong_owner`) | Hub signing key compromise |
+| Replay after a runner restart | Accepted job IDs are written to the state directory before running; restored on start | Deleting the state file by the runner owner |
+| Stolen runner key | Rotation by request or age (30 days); new key proves possession; old key dead once the new one signs in | A key stolen and used before the rotation |
+| Hub signing key change | Previous key endorses the new key in `ready`; runners switch without re-enrolling | Runners offline for the whole window must re-enroll |
+| Withdrawn access, running command | Supervisor round (5 s): disabled owner, push or task token gone, runner no longer allowed: execution cancelled, workspace removed, audited | Up to one round (about 5 s) of further execution |
+| Lost acceptance | An execution not accepted within 30 s fails; jobs in pings or logs count as accepted | A runner that accepts and never reports again ends as `lost` after the lease |
+| Secrets in output | Built-in credential patterns replaced by `[REDACTED]` in stored logs, errors and the stored command | Patterns are heuristics; a secret split across two chunks; custom formats |
+| Execution flooding | Per-user limit of executions per minute (30) besides workspace and MCP limits | Cost per execution is bounded only by the runner's caps |
+| Unbounded retention | Retention job (30 days): ended workspaces, finished executions, logs, old enrollment tokens | Audit events are kept |
+
 ## Private versus shared runners
 
 - **Private runners** (`implemented (S0)`): owned by one SSO user and bound to explicit repositories.
@@ -127,29 +149,34 @@ Runners refuse engines without cgroup limits or seccomp, and rootful host engine
 
 - **Runner owner trust**: the runner owner sees all workspace data on their machine and can forge results.
 - **Hub signing key compromise**: allows code execution inside active sandboxes (not directly on runner hosts).
-- **Rootless Linux untested**: S0 was tested only on macOS Docker Desktop VM; rootless Linux needs verification.
+- **Rootless Linux**: tested in S2 on Ubuntu 24.04 with Docker 29.1.3 rootless engines (cgroup v2, delegated
+  `cpu memory pids`); Podman and other distributions are not tested.
 - **In-memory `noexec` workspace**: `/workspace` uses memory, is lost on restart, and cannot run compiled binaries.
-- **Running execution on token revoke**: revoking a user token or repo permission stops new calls,
-  but an active execution runs until its timeout unless the runner is revoked.
+- **Running execution on access withdrawal**: since S2 stopped within one supervisor round (about 5 s). A revoked
+  ordinary personal token is not tracked per workspace: the person's own access counts (task tokens are tracked).
 - **Single-process gateway state**: runner revoke close frames go through the handling instance;
   other instances learn on the next 15 s ping.
-- **Replay window on restart**: runner keeps job state in memory, so restart replay relies on the 25 s deadline.
-- **Log retention**: `fullrepo_executions` and `fullrepo_execution_logs` have no retention cleanup job yet.
+- **Replay on restart**: closed in S2 by the persisted job IDs (deadline 25 s as well).
+- **Log retention**: S2 job, 30 days by default; audit events are not part of it.
 - **Host process list**: execution commands are visible in the runner host's process list.
-- **Rate limit granularity**: rate limiting applies per MCP call (120/min), not per execution cost.
+- **Rate limit granularity**: 120 MCP calls per minute and, since S2, 30 executions per user per minute; not per execution cost.
+- **Kernel sharing**: rootless containers on one host share its kernel; a kernel escape reaches the runner account and
+  its engine. Hence one owner per host.
 - **Client confirmation and vision**: how ChatGPT Plus confirms write tools and whether its model sees tool images are `unverified`;
   see [AI-CODING-MCP-COMPATIBILITY.md](AI-CODING-MCP-COMPATIBILITY.md).
 
 ## Security acceptance requirements (S2-S4)
 
-### S2: production runner platform (`planned`)
-- [ ] Convert [src/runners/schema.sql](../cli/crates/fullrepo-server/src/runners/schema.sql) into a numbered migration.
-- [ ] Run all container tests on an isolated Linux test environment, never next to other projects.
-- [ ] Verify rootless Linux Docker engine enforcement and container isolation tests in CI.
-- [ ] Test that removed repository permission and a disabled account stop access to an existing workspace.
-- [ ] Add execution cancellation on token or permission revocation, or document bounded timeout SLO.
-- [ ] Add a retention job for `fullrepo_executions` and `fullrepo_execution_logs`.
-- [ ] Document and test `FULLREPO_RUNNERS_SIGNING_KEY` rotation without breaking active runners.
+### S2: multi-user runner platform (`implemented (S2)`, see the [S2 report](AI-CODING-S2-REPORT.md))
+- [x] ~~Numbered migration~~: rejected, it would break the image-switch rollback; the schema stays idempotent and flag-gated.
+- [x] Container tests on an isolated Linux environment: separate rootless engines of dedicated users on the Linux host.
+- [x] Rootless Linux Docker enforcement and isolation tests (on the acceptance host; not in CI, there is none).
+- [x] Removed repository permission and a runner no longer allowed stop an existing workspace (tested); disabled
+  account handled by the same round (implemented, not separately tested).
+- [x] Running executions cancelled when access is withdrawn.
+- [x] Retention job for executions, logs, ended workspaces and enrollment tokens.
+- [x] Hub signing key rotation without re-enrolling, and runner key rotation (documented and tested).
+- [ ] Multi-instance gateway and immediate cross-node revoke (single instance only).
 
 ### S3: repository checkout, volumes and controlled egress (`planned`)
 - [ ] Keep all commit, branch, and PR credentials on the server; never mount or inject them into sandboxes.
