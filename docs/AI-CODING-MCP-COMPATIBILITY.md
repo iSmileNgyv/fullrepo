@@ -156,7 +156,7 @@ itself when it asks again.
 
 | Step | Action | Source |
 | --- | --- | --- |
-| 1 | Make sure the server the plugin points to runs the new version: `tools/list` must return 42 tools ([MCP.md](MCP.md), curl section). S1 is not deployed, so today it returns 39 | FullRepo |
+| 1 | Make sure the server the plugin points to runs the new version: `tools/list` must return 42 tools ([MCP.md](MCP.md), curl section). S1 is deployed since 2026-12-11 (`010c3e4`), so production returns 42 | FullRepo |
 | 2 | Personal account: open https://chatgpt.com/plugins, open the FullRepo connection, select **Refresh** | [connect-chatgpt](https://developers.openai.com/apps-sdk/deploy/connect-chatgpt) |
 | 3 | Check that the shown metadata changed: `create_branch`, `commit_files` and `create_pull` are listed, 42 tools | same page |
 | 4 | If a tool is listed but off, turn it on in the connection's details page | [developer-mode](https://developers.openai.com/api/docs/guides/developer-mode) |
