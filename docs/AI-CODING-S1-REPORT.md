@@ -7,7 +7,7 @@ Scope: make the existing REST authoring, branch and pull request APIs available 
 
 | Item | State |
 | --- | --- |
-| Code | Committed on `main`: `332be3e` (S0 and S1 as delivered), `784c0aa` (review fixes), merge `010c3e4`. **Not pushed** to `origin` |
+| Code | Committed on `main`: `332be3e` (S0 and S1 as delivered), `784c0aa` (review fixes), merge `010c3e4` (deployed); report `c38f423`. **Not pushed** to `origin` |
 | Production | `010c3e4` live at `https://fullrepo.iso.com.az` since 2026-12-11 19:52:33 UTC, image `fullrepo:latest` = `570f5370349f` |
 | Runners and execution (S0) | Deployed **off**: no `FULLREPO_RUNNERS_*` variable, no runner routes, no runner tables, no supervisor work, no workspace tools |
 | ChatGPT Plus write acceptance | Not run. The owner runs it in a real ChatGPT conversation: [procedure](#acceptance-with-chatgpt-plus) |
@@ -265,7 +265,7 @@ text. Passed: steps 0 to 5 and the opening of the pull request work, and steps 6
 - **Unverified:** ChatGPT Plus write tools, their confirmations, its own blocking, and the refresh behaviour.
 - `create_pull` needs only read permission, as REST does. REST lets a caller set the commit `author` freely; MCP does not offer
   that field. Rules work only where they are turned on.
-- **Not pushed:** `main` is three commits ahead of `origin` (four with this report).
+- **Not pushed:** local `main` (`7563fb4`) is 15 commits ahead of the last fetched `origin/main` (`876df59`), including earlier phases.
 - Production host: disk 91 % used (37 GB free). Kept on purpose: two backup sets (`...pre-ed24115`, `...pre-010c3e4`),
   `src.ed24115`, `build-010c3e4.log`, image tags `fullrepo:010c3e4` and `fullrepo:pre-ed24115`, and the Docker build cache of
   this build. Removing them is the owner's decision.
