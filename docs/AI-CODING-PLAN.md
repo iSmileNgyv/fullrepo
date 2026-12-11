@@ -1,7 +1,7 @@
 # AI Coding: architecture and plan
 
-Date: 2026-12-11. Base commit: `main` at `b4afe93` (S0 changes are uncommitted, not pushed or deployed).
-Status tags used in this document: `existing` (in `main`), `implemented (S0)` (uncommitted S0 PoC),
+Date: 2026-12-11. S0 and S1 are in `main` at `010c3e4` and deployed with runners off (not pushed to `origin`).
+Status tags used in this document: `existing` (in `main`), `implemented (S0)` (S0 PoC, off by default),
 `planned` (future work), `unverified` (external client behavior not confirmed by test or official docs).
 
 ## Product vision
@@ -34,8 +34,8 @@ allow work to move between AI clients without vendor lock-in (`existing` design 
 
 ### Missing or partial
 
-- MCP authoring: `create_branch`, `commit_files` and `create_pull` are `implemented (S1)`, uncommitted, not yet used from a
-  real ChatGPT chat. See the [S1 report](AI-CODING-S1-REPORT.md).
+- MCP authoring: `create_branch`, `commit_files` and `create_pull` are `implemented (S1)`, in `main` (`010c3e4`) and deployed
+  to production with runners off; not yet used from a real ChatGPT chat. See the [S1 report](AI-CODING-S1-REPORT.md).
 - MCP `2026-07-28` (`server/discover`, `resultType`, `ttlMs`/`cacheScope`, no `initialize`): missing
   (`planned` in S2). Fallback via `400/-32600` is `unverified`.
 - Connector tool mismatch: production ran 31 tools on 3 Dec before 39 tools deployed on 4 Dec. A stored tool list in
@@ -323,11 +323,11 @@ Handoff mechanics (`planned`):
 
 ## Implementation phases
 
-### S1: MCP authoring (`implemented (S1)`, waits for review)
+### S1: MCP authoring (`implemented (S1)`, reviewed and deployed 2026-12-11)
 - Scope: `create_branch`, `commit_files` and `create_pull` as adapters over the existing REST handlers.
 - Accepted by tests: branch, atomic multi-file commit, pull request; stale parent, foreign user, weaker token, task
   branch, path and rule refusals ([S1 report](AI-CODING-S1-REPORT.md)).
-- Open: the [real ChatGPT Plus write test](AI-CODING-S1-REPORT.md#acceptance-with-chatgpt-plus).
+- Open: the [real ChatGPT Plus write test](AI-CODING-S1-REPORT.md#acceptance-with-chatgpt-plus) in `fullrepo-ai-playground`, run by the owner.
 
 ### S2: Production hardening and operations
 - Scope (`planned`): convert [src/runners/schema.sql](../cli/crates/fullrepo-server/src/runners/schema.sql) to numbered migration
