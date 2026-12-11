@@ -57,6 +57,7 @@ pub struct Fullrepo {
     pub graph: Graph,
     pub web: Web,
     pub webhooks: Webhooks,
+    pub runners: Runners,
     /// Grace period after SIGTERM/SIGINT before the process exits even if a task does not stop.
     pub shutdown_timeout_ms: u64,
 }
@@ -77,6 +78,7 @@ impl Default for Fullrepo {
             graph: Graph::default(),
             web: Web::default(),
             webhooks: Webhooks::default(),
+            runners: Runners::default(),
             shutdown_timeout_ms: 10_000,
         }
     }
@@ -387,6 +389,27 @@ impl Default for Automations {
     }
 }
 
+/// Execution runners and workspaces: experimental, so off unless turned on explicitly.
+#[derive(Clone, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Runners {
+    pub enabled: bool,
+    /// Base64 of 32 random bytes; signs the assignments sent to runners. Changing it means every
+    /// runner must enroll again.
+    pub signing_key: String,
+    pub max_workspaces_per_user: i64,
+}
+
+impl Default for Runners {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            signing_key: String::new(),
+            max_workspaces_per_user: 3,
+        }
+    }
+}
+
 pub fn duration(raw: &str) -> Result<Duration> {
     let unit_at = raw
         .find(|ch: char| !ch.is_ascii_digit())
@@ -488,6 +511,9 @@ impl Config {
             "FULLREPO_WEBHOOKS_ENABLED" => config.fullrepo.webhooks.enabled,
             "FULLREPO_WEBHOOKS_ALLOW_PRIVATE" => config.fullrepo.webhooks.allow_private,
             "FULLREPO_WEBHOOKS_POLL_INTERVAL" => config.fullrepo.webhooks.poll_interval,
+            "FULLREPO_RUNNERS_ENABLED" => config.fullrepo.runners.enabled,
+            "FULLREPO_RUNNERS_SIGNING_KEY" => config.fullrepo.runners.signing_key,
+            "FULLREPO_RUNNERS_MAX_WORKSPACES_PER_USER" => config.fullrepo.runners.max_workspaces_per_user,
             "FULLREPO_RATE_LIMITS_LOGIN" => config.fullrepo.rate_limits.login,
             "FULLREPO_RATE_LIMITS_CONCURRENT_UPLOADS" => config.fullrepo.rate_limits.concurrent_uploads,
             "FULLREPO_MCP_AUDIENCE" => config.fullrepo.mcp.audience,

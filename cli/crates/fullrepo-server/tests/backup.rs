@@ -20,15 +20,28 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// Runs a PostgreSQL client tool inside the test database container `fullrepo-test-pg`, or another one
+/// named by `FULLREPO_TEST_PG_CONTAINER`. Set it empty to use the local tools against localhost:55432.
 fn psql(args: &[&str], input: Option<Vec<u8>>) -> Vec<u8> {
     use std::io::Write;
-    let mut child = Command::new("docker")
-        .args(["exec", "-i", "fullrepo-test-pg"])
-        .args(args)
+    let container =
+        std::env::var("FULLREPO_TEST_PG_CONTAINER").unwrap_or_else(|_| "fullrepo-test-pg".into());
+    let mut command = if container.is_empty() {
+        let mut local = Command::new(args[0]);
+        local
+            .args(["-h", "localhost", "-p", "55432"])
+            .args(&args[1..]);
+        local
+    } else {
+        let mut docker = Command::new("docker");
+        docker.args(["exec", "-i", &container]).args(args);
+        docker
+    };
+    let mut child = command
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
-        .expect("docker with the fullrepo-test-pg container");
+        .expect("the PostgreSQL client tools (see FULLREPO_TEST_PG_CONTAINER)");
     let mut stdin = child.stdin.take().unwrap();
     stdin.write_all(&input.unwrap_or_default()).unwrap();
     drop(stdin);

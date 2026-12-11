@@ -238,6 +238,7 @@ async fn create(
         .filter(|name| !name.trim().is_empty())
         .ok_or_else(|| ApiError::validation("sourceBranch", "Source branch is required"))?;
     let repo = authorized(&state.pool, &user, &key, Access::Read).await?;
+    user.require_task_branch(source)?;
     let target = input
         .target_branch
         .as_deref()

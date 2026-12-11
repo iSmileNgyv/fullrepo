@@ -1,0 +1,87 @@
+-- Experimental execution runners (docs/AI-CODING-PLAN.md, S0). Applied only when
+-- fullrepo.runners.enabled is on, so it is not a numbered migration yet. Times are UTC.
+CREATE TABLE IF NOT EXISTS fullrepo_runner_enrollments (
+    token_hash     bytea PRIMARY KEY,          -- SHA-256; the token itself is shown once
+    user_id        bigint NOT NULL REFERENCES fullrepo_users(id),
+    name           varchar(100) NOT NULL,
+    repository_ids bigint[] NOT NULL,
+    expires_at     timestamp NOT NULL,
+    used_at        timestamp
+);
+
+CREATE TABLE IF NOT EXISTS fullrepo_runners (
+    id           varchar(40) PRIMARY KEY,
+    user_id      bigint NOT NULL REFERENCES fullrepo_users(id),   -- owner; runners are private
+    name         varchar(100) NOT NULL,
+    public_key   varchar(64) NOT NULL UNIQUE,
+    kind         varchar(32) NOT NULL,
+    version      varchar(50) NOT NULL,
+    capabilities jsonb NOT NULL,
+    host         jsonb NOT NULL,
+    created_at   timestamp NOT NULL,
+    last_seen_at timestamp,
+    revoked_at   timestamp
+);
+CREATE INDEX IF NOT EXISTS runners_user_idx ON fullrepo_runners (user_id);
+
+-- The repositories whose code the owner lets this runner execute.
+CREATE TABLE IF NOT EXISTS fullrepo_runner_repositories (
+    runner_id     varchar(40) NOT NULL REFERENCES fullrepo_runners(id) ON DELETE CASCADE,
+    repository_id bigint NOT NULL REFERENCES fullrepo_repositories(id) ON DELETE CASCADE,
+    PRIMARY KEY (runner_id, repository_id)
+);
+
+CREATE TABLE IF NOT EXISTS fullrepo_workspaces (
+    id              varchar(40) PRIMARY KEY,
+    repository_id   bigint NOT NULL REFERENCES fullrepo_repositories(id) ON DELETE CASCADE,
+    user_id         bigint NOT NULL REFERENCES fullrepo_users(id),
+    task_token_id   bigint,                     -- set when a task token created it; no FK, tokens are purged
+    runner_id       varchar(40) NOT NULL REFERENCES fullrepo_runners(id),
+    profile         varchar(50) NOT NULL,
+    status          varchar(16) NOT NULL CHECK (status IN
+                        ('creating','ready','failed','destroying','destroyed','expired')),
+    limits          jsonb,
+    error           varchar(600),
+    idempotency_key varchar(100),
+    created_at      timestamp NOT NULL,
+    expires_at      timestamp NOT NULL,
+    finished_at     timestamp
+);
+CREATE UNIQUE INDEX IF NOT EXISTS workspaces_idempotency_idx
+    ON fullrepo_workspaces (user_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS workspaces_open_idx
+    ON fullrepo_workspaces (runner_id) WHERE status IN ('creating','ready','destroying');
+
+CREATE TABLE IF NOT EXISTS fullrepo_executions (
+    id                  varchar(40) PRIMARY KEY,
+    workspace_id        varchar(40) NOT NULL REFERENCES fullrepo_workspaces(id) ON DELETE CASCADE,
+    runner_id           varchar(40) NOT NULL,
+    command             text NOT NULL,
+    timeout_seconds     integer NOT NULL,
+    status              varchar(16) NOT NULL CHECK (status IN
+                            ('running','completed','failed','timed_out','cancelled','lost')),
+    exit_code           integer,
+    error               varchar(600),
+    duration_ms         bigint,
+    log_bytes           bigint NOT NULL DEFAULT 0,
+    log_truncated       boolean NOT NULL DEFAULT false,
+    last_seq            bigint NOT NULL DEFAULT 0,
+    idempotency_key     varchar(100),
+    cancel_requested_at timestamp,
+    lease_expires_at    timestamp NOT NULL,
+    created_at          timestamp NOT NULL,
+    finished_at         timestamp
+);
+-- One execution at a time per workspace.
+CREATE UNIQUE INDEX IF NOT EXISTS executions_running_idx
+    ON fullrepo_executions (workspace_id) WHERE status='running';
+CREATE UNIQUE INDEX IF NOT EXISTS executions_idempotency_idx
+    ON fullrepo_executions (workspace_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS fullrepo_execution_logs (
+    execution_id varchar(40) NOT NULL REFERENCES fullrepo_executions(id) ON DELETE CASCADE,
+    seq          bigint NOT NULL,
+    stream       varchar(6) NOT NULL CHECK (stream IN ('stdout','stderr')),
+    text         text NOT NULL,
+    PRIMARY KEY (execution_id, seq)
+);
