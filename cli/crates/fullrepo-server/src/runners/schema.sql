@@ -1,5 +1,7 @@
--- Experimental execution runners (docs/AI-CODING-PLAN.md, S0). Applied only when
--- fullrepo.runners.enabled is on, so it is not a numbered migration yet. Times are UTC.
+-- Execution runners (docs/RUNNERS.md). Applied only when fullrepo.runners.enabled is on, and
+-- idempotent: every start applies it again. Not a numbered migration on purpose: a server image
+-- without these files would refuse a database that has a migration it does not know, which would
+-- break the image-switch rollback (docs/AI-CODING-S2-REPORT.md). Times are UTC.
 CREATE TABLE IF NOT EXISTS fullrepo_runner_enrollments (
     token_hash     bytea PRIMARY KEY,          -- SHA-256; the token itself is shown once
     user_id        bigint NOT NULL REFERENCES fullrepo_users(id),
@@ -85,3 +87,12 @@ CREATE TABLE IF NOT EXISTS fullrepo_execution_logs (
     text         text NOT NULL,
     PRIMARY KEY (execution_id, seq)
 );
+
+-- S2: key rotation, pause, acknowledgement, network policy.
+ALTER TABLE fullrepo_runners ADD COLUMN IF NOT EXISTS next_public_key varchar(64);
+ALTER TABLE fullrepo_runners ADD COLUMN IF NOT EXISTS key_rotated_at timestamp;
+ALTER TABLE fullrepo_runners ADD COLUMN IF NOT EXISTS paused_at timestamp;
+ALTER TABLE fullrepo_executions ADD COLUMN IF NOT EXISTS accepted_at timestamp;
+ALTER TABLE fullrepo_workspaces ADD COLUMN IF NOT EXISTS network varchar(16) NOT NULL DEFAULT 'none';
+CREATE INDEX IF NOT EXISTS executions_created_idx ON fullrepo_executions (created_at);
+CREATE INDEX IF NOT EXISTS workspaces_finished_idx ON fullrepo_workspaces (finished_at) WHERE finished_at IS NOT NULL;

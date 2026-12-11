@@ -77,9 +77,12 @@ struct Output {
     stderr: String,
 }
 
-fn engine(args: &[&str]) -> Command {
+fn engine(host: &str, args: &[&str]) -> Command {
     let mut command = Command::new("docker");
     command.args(args).env_clear().kill_on_drop(true);
+    if !host.is_empty() {
+        command.env("DOCKER_HOST", host);
+    }
     for name in [
         "PATH",
         "HOME",
@@ -88,6 +91,9 @@ fn engine(args: &[&str]) -> Command {
         "DOCKER_CONFIG",
         "XDG_RUNTIME_DIR",
     ] {
+        if name == "DOCKER_HOST" && !host.is_empty() {
+            continue;
+        }
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
         }
@@ -99,9 +105,9 @@ fn engine(args: &[&str]) -> Command {
     command
 }
 
-async fn run(args: &[&str], stdin: &[u8]) -> Result<Output> {
+async fn run(host: &str, args: &[&str], stdin: &[u8]) -> Result<Output> {
     let work = async {
-        let mut child = engine(args)
+        let mut child = engine(host, args)
             .spawn()
             .context("Could not start the container engine CLI")?;
         let mut input = child.stdin.take().context("stdin")?;
@@ -133,8 +139,8 @@ async fn run(args: &[&str], stdin: &[u8]) -> Result<Output> {
         .context("The container engine did not answer in time")?
 }
 
-async fn checked(args: &[&str]) -> Result<String> {
-    let output = run(args, b"").await?;
+async fn checked(host: &str, args: &[&str]) -> Result<String> {
+    let output = run(host, args, b"").await?;
     ensure!(
         output.code == 0,
         "{} {}: {}",
@@ -196,15 +202,133 @@ fn create_args(
     args
 }
 
+/// Every restriction of [`create_args`] as the engine reports it for a created container. An
+/// engine that changed or ignored one (a daemon default, a plugin, a different runtime) is caught
+/// here, and the container is removed before any work reaches it.
+fn verify_container(inspect: &Value, limits: &Limits) -> std::result::Result<(), String> {
+    let host = &inspect["HostConfig"];
+    let config = &inspect["Config"];
+    let mut problems = Vec::new();
+    let mut expect = |ok: bool, what: &str| {
+        if !ok {
+            problems.push(what.to_owned());
+        }
+    };
+    expect(host["Privileged"] == false, "privileged");
+    expect(host["NetworkMode"] == "none", "network is not none");
+    expect(
+        host["ReadonlyRootfs"] == true,
+        "root file system is writable",
+    );
+    expect(
+        host["CapDrop"]
+            .as_array()
+            .is_some_and(|caps| caps.iter().any(|cap| cap == "ALL" || cap == "all")),
+        "capabilities not dropped",
+    );
+    expect(
+        host["CapAdd"].as_array().is_none_or(Vec::is_empty),
+        "capabilities added",
+    );
+    expect(
+        host["SecurityOpt"].as_array().is_some_and(|options| {
+            options.iter().any(|option| {
+                matches!(
+                    option.as_str(),
+                    Some("no-new-privileges" | "no-new-privileges:true" | "no-new-privileges=true")
+                )
+            })
+        }),
+        "no-new-privileges missing",
+    );
+    expect(
+        host["SecurityOpt"].as_array().is_none_or(|options| {
+            !options.iter().any(|option| {
+                option
+                    .as_str()
+                    .is_some_and(|text| text.contains("unconfined"))
+            })
+        }),
+        "a security profile is off",
+    );
+    expect(
+        host["Binds"].as_array().is_none_or(Vec::is_empty),
+        "host bind mounts",
+    );
+    expect(
+        inspect["Mounts"].as_array().is_none_or(Vec::is_empty),
+        "mounts or volumes",
+    );
+    expect(
+        host["Devices"].as_array().is_none_or(Vec::is_empty),
+        "devices",
+    );
+    for namespace in [
+        "PidMode",
+        "IpcMode",
+        "UTSMode",
+        "UsernsMode",
+        "CgroupnsMode",
+    ] {
+        expect(host[namespace] != "host", "a host namespace");
+    }
+    expect(
+        host["Memory"].as_u64() == Some(limits.memory_mb * 1024 * 1024),
+        "memory limit",
+    );
+    expect(host["MemorySwap"] == host["Memory"], "swap allowed");
+    expect(
+        host["PidsLimit"].as_u64() == Some(limits.pids),
+        "process limit",
+    );
+    expect(
+        host["NanoCpus"].as_f64() == Some((limits.cpus * 1e9).round()),
+        "CPU limit",
+    );
+    expect(config["User"] == USER, "user");
+    expect(
+        host["Tmpfs"][ROOT]
+            .as_str()
+            .is_some_and(|options| options.contains(&format!("size={}m", limits.disk_mb))),
+        "workspace size",
+    );
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join(", "))
+    }
+}
+
 impl Sandbox {
     pub fn new(runner_id: String, policy: Policy) -> Self {
         Self { runner_id, policy }
     }
 
+    fn host(&self) -> &str {
+        &self.policy.engine_host
+    }
+
+    /// What the runner reports about its isolation: engine mode and runtime.
+    pub async fn isolation(&self) -> Result<Value> {
+        let info: Value =
+            serde_json::from_str(&checked(self.host(), &["info", "--format={{json .}}"]).await?)
+                .context("Unexpected container engine information")?;
+        let options = info["SecurityOptions"].to_string();
+        Ok(json!({
+            "engine": if options.contains("name=rootless") {"rootless"}
+                else if info["OperatingSystem"].as_str().is_some_and(|name| name.contains("Docker Desktop")) {"vm"}
+                else {"rootful"},
+            "runtime": info["DefaultRuntime"],
+            "cgroup": info["CgroupVersion"],
+            "network": self.policy.network,
+        }))
+    }
+
     /// Refuses an engine that would silently ignore the limits or give too little isolation.
     pub async fn check_engine(&self) -> Result<()> {
-        let info: Value = serde_json::from_str(&checked(&["info", "--format={{json .}}"]).await?)
-            .context("Unexpected container engine information")?;
+        let info: Value =
+            serde_json::from_str(&checked(self.host(), &["info", "--format={{json .}}"]).await?)
+                .context("Unexpected container engine information")?;
         for limit in ["MemoryLimit", "PidsLimit", "CpuCfsQuota"] {
             ensure!(
                 info[limit] == true,
@@ -224,6 +348,29 @@ impl Sandbox {
         if !separated && !self.policy.allow_rootful_engine {
             bail!("The container engine runs as root on this host; use a rootless engine or set allow_rootful_engine");
         }
+        ensure!(
+            self.policy.network == "none",
+            "Only the network policy \"none\" is supported"
+        );
+        // One engine, one runner: workspaces of different owners never share an engine.
+        let others = checked(
+            self.host(),
+            &[
+                "ps",
+                "--all",
+                "--filter=label=fullrepo.runner",
+                "--format={{.Label \"fullrepo.runner\"}}",
+            ],
+        )
+        .await?;
+        if let Some(other) = others
+            .lines()
+            .find(|runner| !runner.is_empty() && *runner != self.runner_id)
+        {
+            if !self.policy.allow_shared_engine {
+                bail!("This container engine holds workspaces of another runner ({other}); give each runner its own engine or set allow_shared_engine");
+            }
+        }
         let total = info["MemTotal"].as_u64().unwrap_or(0) / 1024 / 1024;
         let wanted = self.policy.max_workspaces as u64 * self.policy.memory_mb;
         ensure!(
@@ -239,7 +386,7 @@ impl Sandbox {
     /// The sandboxes of this runner; containers of others are never listed or touched.
     pub async fn list(&self) -> Result<Vec<Workspace>> {
         let filter = format!("--filter=label=fullrepo.runner={}", self.runner_id);
-        let text = checked(&["ps", "--all", "--no-trunc", &filter,
+        let text = checked(self.host(), &["ps", "--all", "--no-trunc", &filter,
             "--format={{.ID}}\t{{.Label \"fullrepo.workspace\"}}\t{{.Label \"fullrepo.expires\"}}\t{{.State}}"]).await?;
         Ok(text
             .lines()
@@ -280,14 +427,17 @@ impl Sandbox {
                 format!("This runner has no profile {profile}"),
             )
         })?;
-        let image = checked(&["image", "inspect", "--format={{.Id}}", image])
-            .await
-            .map_err(|_| {
-                JobError::new(
-                    "image_missing",
-                    format!("The image {image} is not on this runner"),
-                )
-            })?;
+        let image = checked(
+            self.host(),
+            &["image", "inspect", "--format={{.Id}}", image],
+        )
+        .await
+        .map_err(|_| {
+            JobError::new(
+                "image_missing",
+                format!("The image {image} is not on this runner"),
+            )
+        })?;
         let existing = self.list().await.map_err(internal)?;
         if existing.len() >= self.policy.max_workspaces {
             return Err(JobError::new(
@@ -303,20 +453,37 @@ impl Sandbox {
         let name = format!("fullrepo-{}", id.to_lowercase());
         let args = create_args(&name, &self.runner_id, id, expires, &limits, &image);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        if let Err(error) = checked(&args).await {
+        if let Err(error) = checked(self.host(), &args).await {
             // A container that was created but did not start.
             let _ = self.destroy(id).await;
             return Err(internal(error));
         }
-        Ok(json!({"limits":limits,"image":image,"expires":expires}))
+        let inspected = checked(self.host(), &["inspect", "--type=container", &name])
+            .await
+            .map_err(internal)
+            .and_then(|text| {
+                serde_json::from_str::<Value>(&text)
+                    .map_err(|error| JobError::new("runner_error", error.to_string()))
+            })?;
+        if let Err(problem) = verify_container(&inspected[0], &limits) {
+            let _ = self.destroy(id).await;
+            return Err(JobError::new(
+                "isolation_failed",
+                format!("The engine did not apply the workspace restrictions: {problem}"),
+            ));
+        }
+        Ok(json!({"limits":limits,"image":image,"expires":expires,"network":"none"}))
     }
 
     pub async fn destroy(&self, id: &str) -> Result<(), JobError> {
         for workspace in self.list().await.map_err(internal)? {
             if workspace.id == id {
-                checked(&["rm", "--force", "--volumes", &workspace.container])
-                    .await
-                    .map_err(internal)?;
+                checked(
+                    self.host(),
+                    &["rm", "--force", "--volumes", &workspace.container],
+                )
+                .await
+                .map_err(internal)?;
             }
         }
         Ok(())
@@ -330,6 +497,7 @@ impl Sandbox {
         request["limit"] = json!(MAX_FILE_BYTES);
         // -I: ignore the workspace's Python modules and environment.
         let output = run(
+            self.host(),
             &[
                 "exec",
                 "--interactive",
@@ -373,21 +541,29 @@ impl Sandbox {
             "-c",
             "kill -9 -1 2>/dev/null; exit 0",
         ];
-        if run(&kill, b"").await.is_ok_and(|output| output.code == 0) {
+        if run(self.host(), &kill, b"")
+            .await
+            .is_ok_and(|output| output.code == 0)
+        {
             return Ok(());
         }
         // The process limit may be used up: give the kill room, then take it back.
-        let limit = checked(&["inspect", "--format={{.HostConfig.PidsLimit}}", &container])
-            .await
-            .map_err(internal)?;
+        let limit = checked(
+            self.host(),
+            &["inspect", "--format={{.HostConfig.PidsLimit}}", &container],
+        )
+        .await
+        .map_err(internal)?;
         let limit: u64 = limit
             .parse()
             .map_err(|_| JobError::new("runner_error", "Unexpected process limit"))?;
         let raised = format!("--pids-limit={}", limit + SPARE_PIDS);
         let restored = format!("--pids-limit={limit}");
-        let _ = checked(&["update", &raised, &container]).await;
-        let killed = run(&kill, b"").await.is_ok_and(|output| output.code == 0);
-        let restored = checked(&["update", &restored, &container]).await;
+        let _ = checked(self.host(), &["update", &raised, &container]).await;
+        let killed = run(self.host(), &kill, b"")
+            .await
+            .is_ok_and(|output| output.code == 0);
+        let restored = checked(self.host(), &["update", &restored, &container]).await;
         if killed && restored.is_ok() {
             return Ok(());
         }
@@ -416,10 +592,13 @@ impl Sandbox {
             ));
         }
         let started = Instant::now();
-        let mut child = engine(&["exec", &workspace.container, "/bin/sh", "-c", command])
-            .stdin(Stdio::null())
-            .spawn()
-            .map_err(|error| internal(error.into()))?;
+        let mut child = engine(
+            self.host(),
+            &["exec", &workspace.container, "/bin/sh", "-c", command],
+        )
+        .stdin(Stdio::null())
+        .spawn()
+        .map_err(|error| internal(error.into()))?;
         let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
             return Err(JobError::new("runner_error", "Missing output"));
         };
@@ -559,6 +738,60 @@ mod tests {
                     "{arg}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_container_that_lost_a_restriction_is_refused() {
+        let limits = Limits::default().clamp(&Policy::default());
+        let good = json!({
+            "HostConfig": {"Privileged":false,"NetworkMode":"none","ReadonlyRootfs":true,"CapDrop":["ALL"],
+                "CapAdd":null,"SecurityOpt":["no-new-privileges"],"Binds":null,"Devices":[],
+                "PidMode":"","IpcMode":"private","UTSMode":"","UsernsMode":"","CgroupnsMode":"private",
+                "Memory":536870912u64,"MemorySwap":536870912u64,"PidsLimit":128,"NanoCpus":1000000000u64,
+                "Tmpfs":{"/workspace":"rw,nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0700","/tmp":"rw"}},
+            "Config": {"User":"10001:10001"},
+            "Mounts": []
+        });
+        assert_eq!(verify_container(&good, &limits), Ok(()));
+        type Edit = fn(&mut Value);
+        let edits: [(Edit, &str); 10] = [
+            (
+                |v| v["HostConfig"]["Privileged"] = json!(true),
+                "privileged",
+            ),
+            (
+                |v| v["HostConfig"]["NetworkMode"] = json!("bridge"),
+                "network",
+            ),
+            (
+                |v| v["HostConfig"]["Binds"] = json!(["/var/run/docker.sock:/var/run/docker.sock"]),
+                "bind",
+            ),
+            (|v| v["Mounts"] = json!([{"Type":"volume"}]), "mounts"),
+            (
+                |v| v["HostConfig"]["PidMode"] = json!("host"),
+                "host namespace",
+            ),
+            (
+                |v| v["HostConfig"]["CapAdd"] = json!(["SYS_ADMIN"]),
+                "capabilities added",
+            ),
+            (
+                |v| {
+                    v["HostConfig"]["SecurityOpt"] =
+                        json!(["no-new-privileges", "seccomp=unconfined"])
+                },
+                "security profile",
+            ),
+            (|v| v["HostConfig"]["Memory"] = json!(0), "memory"),
+            (|v| v["HostConfig"]["MemorySwap"] = json!(-1), "swap"),
+            (|v| v["Config"]["User"] = json!("0"), "user"),
+        ];
+        for (edit, what) in edits {
+            let mut changed = good.clone();
+            edit(&mut changed);
+            assert!(verify_container(&changed, &limits).is_err(), "{what}");
         }
     }
 

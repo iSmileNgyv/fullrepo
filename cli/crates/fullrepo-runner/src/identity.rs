@@ -27,6 +27,16 @@ pub struct Policy {
     pub host_reserve_mb: u64,
     /// Accept a container engine that runs as root directly on this host.
     pub allow_rootful_engine: bool,
+    /// The container engine of this runner (`DOCKER_HOST`), e.g. a rootless engine's socket.
+    /// Empty: the environment's.
+    pub engine_host: String,
+    /// Accept an engine that holds workspaces of another runner identity. Off: one engine, one
+    /// runner, one owner.
+    pub allow_shared_engine: bool,
+    /// The runner replaces its key when it is older than this; 0 only on request.
+    pub key_max_age_days: u64,
+    /// Network access of workspaces. Only `none` exists before the egress proxy (S3).
+    pub network: String,
 }
 
 impl Default for Policy {
@@ -43,6 +53,10 @@ impl Default for Policy {
             log_bytes: 1024 * 1024,
             host_reserve_mb: 512,
             allow_rootful_engine: false,
+            engine_host: String::new(),
+            allow_shared_engine: false,
+            key_max_age_days: 30,
+            network: "none".into(),
         }
     }
 }
@@ -50,11 +64,23 @@ impl Default for Policy {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Config {
     pub runner_id: String,
+    /// The owner the server enrolled this runner for. Assignments for anyone else are refused.
+    #[serde(default)]
+    pub tenant_id: String,
     pub hub_url: Url,
     pub hub_signing_key: String,
     #[serde(default)]
     pub policy: Policy,
+    /// Where `config.json` was read from; not stored.
+    #[serde(skip)]
+    pub state_dir: Option<std::path::PathBuf>,
 }
+
+pub const KEY_FILE: &str = "identity.key";
+/// A key offered to the server and not yet confirmed.
+pub const NEXT_KEY_FILE: &str = "identity.key.next";
+/// Present: replace the key at the next opportunity.
+pub const ROTATE_REQUEST: &str = "rotate-key";
 
 /// The server URL for `path`. Plain HTTP is accepted only for loopback tests.
 pub fn endpoint(hub: &Url, path: &str, websocket: bool) -> Result<Url> {
@@ -85,34 +111,119 @@ pub fn endpoint(hub: &Url, path: &str, websocket: bool) -> Result<Url> {
 }
 
 fn private_file(path: &Path, contents: &[u8]) -> Result<()> {
+    write_private(path, contents, false)
+}
+
+/// Written completely or not at all, mode 0600.
+pub(crate) fn write_private(path: &Path, contents: &[u8], replace: bool) -> Result<()> {
     let parent = path.parent().context("Missing state directory")?;
     // Temporary files are created with mode 0600.
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     file.write_all(contents)?;
     file.as_file().sync_all()?;
-    file.persist_noclobber(path)
-        .with_context(|| format!("Could not create {}", path.display()))?;
+    if replace {
+        file.persist(path)
+            .with_context(|| format!("Could not write {}", path.display()))?;
+    } else {
+        file.persist_noclobber(path)
+            .with_context(|| format!("Could not create {}", path.display()))?;
+    }
     Ok(())
 }
 
-pub fn load(directory: &Path) -> Result<(Config, SigningKey)> {
-    let path = directory.join("identity.key");
+fn read_key(path: &Path) -> Result<SigningKey> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::symlink_metadata(&path)
-            .context("This runner is not enrolled")?
-            .permissions()
-            .mode();
-        ensure!(mode & 0o777 == 0o600, "The runner key must have mode 0600");
+        let metadata = std::fs::symlink_metadata(path).context("This runner is not enrolled")?;
+        ensure!(metadata.is_file(), "The runner key must be a regular file");
+        ensure!(
+            metadata.permissions().mode() & 0o777 == 0o600,
+            "The runner key must have mode 0600"
+        );
     }
     let key: [u8; 32] = std::fs::read(path)?
         .try_into()
         .map_err(|_| anyhow::anyhow!("Invalid runner key"))?;
-    let config: Config = serde_json::from_slice(&std::fs::read(directory.join("config.json"))?)
+    Ok(SigningKey::from_bytes(&key))
+}
+
+pub fn load(directory: &Path) -> Result<(Config, SigningKey)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(directory)?.permissions().mode();
+        ensure!(
+            mode & 0o077 == 0,
+            "The state directory must not be accessible to other users (mode 0700)"
+        );
+    }
+    let key = read_key(&directory.join(KEY_FILE))?;
+    let mut config: Config = serde_json::from_slice(&std::fs::read(directory.join("config.json"))?)
         .context("Invalid config.json")?;
     public_key(&config.hub_signing_key)?;
-    Ok((config, SigningKey::from_bytes(&key)))
+    ensure!(
+        config.policy.network == "none",
+        "Only the network policy \"none\" is supported"
+    );
+    config.state_dir = Some(directory.to_owned());
+    Ok((config, key))
+}
+
+/// Stores a changed configuration, such as a new hub key.
+pub fn save(config: &Config) -> Result<()> {
+    let directory = config
+        .state_dir
+        .as_deref()
+        .context("The configuration has no state directory")?;
+    write_private(
+        &directory.join("config.json"),
+        &serde_json::to_vec_pretty(config)?,
+        true,
+    )
+}
+
+/// Whether the key should be replaced now: on request, or by age.
+pub fn rotation_due(directory: &Path, policy: &Policy) -> bool {
+    if directory.join(ROTATE_REQUEST).exists() || directory.join(NEXT_KEY_FILE).exists() {
+        return true;
+    }
+    if policy.key_max_age_days == 0 {
+        return false;
+    }
+    std::fs::metadata(directory.join(KEY_FILE))
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age.as_secs() > policy.key_max_age_days * 86_400)
+}
+
+/// The key to offer: one offered before and not confirmed, or a new one. It replaces the current
+/// key only after the server confirms it ([`commit_rotation`]), so a crash in between loses nothing.
+pub fn next_key(directory: &Path) -> Result<SigningKey> {
+    let path = directory.join(NEXT_KEY_FILE);
+    if path.exists() {
+        return read_key(&path);
+    }
+    let mut secret = [0; 32];
+    getrandom::getrandom(&mut secret).map_err(|error| anyhow::anyhow!("{error}"))?;
+    private_file(&path, &secret)?;
+    Ok(SigningKey::from_bytes(&secret))
+}
+
+/// The server confirmed `confirmed`: it becomes the key.
+pub fn commit_rotation(directory: &Path, confirmed: &SigningKey) -> Result<()> {
+    let next = directory.join(NEXT_KEY_FILE);
+    ensure!(
+        read_key(&next)?.verifying_key() == confirmed.verifying_key(),
+        "The confirmed key is not the offered key"
+    );
+    std::fs::rename(&next, directory.join(KEY_FILE))?;
+    if let Ok(dir) = std::fs::File::open(directory) {
+        let _ = dir.sync_all();
+    }
+    let _ = std::fs::remove_file(directory.join(ROTATE_REQUEST));
+    Ok(())
 }
 
 /// Exchanges a one-time token for an identity. The private key never leaves the state directory.
@@ -155,12 +266,14 @@ pub fn enroll(directory: &Path, hub: Url, token: &str, policy: Policy) -> Result
     public_key(&response.hub_signing_key)?;
     let config = Config {
         runner_id: response.runner_id,
+        tenant_id: response.tenant_id,
         hub_url: hub,
         hub_signing_key: response.hub_signing_key,
         policy,
+        state_dir: Some(directory.to_owned()),
     };
     // A key left by an interrupted enrollment was never accepted by the server.
-    let path = directory.join("identity.key");
+    let path = directory.join(KEY_FILE);
     if path.exists() {
         std::fs::remove_file(&path)?;
     }
@@ -175,6 +288,34 @@ pub fn enroll(directory: &Path, hub: Url, token: &str, policy: Policy) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rotation_survives_a_crash_and_only_the_confirmed_key_is_kept() {
+        let directory = tempfile::tempdir().unwrap();
+        let dir = directory.path();
+        private_file(&dir.join(KEY_FILE), &[9; 32]).unwrap();
+        let policy = Policy {
+            key_max_age_days: 0,
+            ..Policy::default()
+        };
+        assert!(!rotation_due(dir, &policy));
+        std::fs::write(dir.join(ROTATE_REQUEST), b"").unwrap();
+        assert!(rotation_due(dir, &policy));
+        let offered = next_key(dir).unwrap();
+        // A crash before the confirmation: the same key is offered again.
+        assert_eq!(
+            next_key(dir).unwrap().verifying_key(),
+            offered.verifying_key()
+        );
+        assert!(commit_rotation(dir, &SigningKey::from_bytes(&[3; 32])).is_err());
+        commit_rotation(dir, &offered).unwrap();
+        assert_eq!(
+            read_key(&dir.join(KEY_FILE)).unwrap().verifying_key(),
+            offered.verifying_key()
+        );
+        assert!(!dir.join(NEXT_KEY_FILE).exists());
+        assert!(!rotation_due(dir, &policy));
+    }
 
     #[test]
     fn plain_http_is_only_for_loopback() {

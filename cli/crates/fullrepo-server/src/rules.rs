@@ -1059,7 +1059,7 @@ async fn approvers(
 
 // ---------------------------------------------------------------------------------- secrets
 
-fn builtin_secrets() -> &'static [Regex] {
+pub(crate) fn builtin_secrets() -> &'static [Regex] {
     use std::sync::LazyLock;
     static PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         [
@@ -1075,6 +1075,18 @@ fn builtin_secrets() -> &'static [Regex] {
         .collect()
     });
     &PATTERNS
+}
+
+/// `text` with everything the built-in secret patterns find replaced by `[REDACTED]`.
+pub(crate) fn redact_secrets(text: &str) -> std::borrow::Cow<'_, str> {
+    let mut result = std::borrow::Cow::Borrowed(text);
+    for pattern in builtin_secrets() {
+        if pattern.is_match(&result) {
+            result =
+                std::borrow::Cow::Owned(pattern.replace_all(&result, "[REDACTED]").into_owned());
+        }
+    }
+    result
 }
 
 /// Returns (path, line) of every added line that looks like a secret; never the line itself.

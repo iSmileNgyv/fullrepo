@@ -394,10 +394,16 @@ impl Default for Automations {
 #[serde(default, rename_all = "kebab-case")]
 pub struct Runners {
     pub enabled: bool,
-    /// Base64 of 32 random bytes; signs the assignments sent to runners. Changing it means every
-    /// runner must enroll again.
+    /// Base64 of 32 random bytes; signs the assignments sent to runners.
     pub signing_key: String,
+    /// The key `signing-key` replaces. While set, it endorses the new key to every runner that
+    /// connects, so runners switch without enrolling again (docs/RUNNERS.md).
+    pub previous_signing_key: String,
     pub max_workspaces_per_user: i64,
+    /// Executions a user may start per minute, over all workspaces.
+    pub max_executions_per_minute: i64,
+    /// Finished executions, their logs and ended workspaces are deleted after this many days.
+    pub retention_days: i64,
 }
 
 impl Default for Runners {
@@ -405,7 +411,10 @@ impl Default for Runners {
         Self {
             enabled: false,
             signing_key: String::new(),
+            previous_signing_key: String::new(),
             max_workspaces_per_user: 3,
+            max_executions_per_minute: 30,
+            retention_days: 30,
         }
     }
 }
@@ -514,6 +523,9 @@ impl Config {
             "FULLREPO_RUNNERS_ENABLED" => config.fullrepo.runners.enabled,
             "FULLREPO_RUNNERS_SIGNING_KEY" => config.fullrepo.runners.signing_key,
             "FULLREPO_RUNNERS_MAX_WORKSPACES_PER_USER" => config.fullrepo.runners.max_workspaces_per_user,
+            "FULLREPO_RUNNERS_PREVIOUS_SIGNING_KEY" => config.fullrepo.runners.previous_signing_key,
+            "FULLREPO_RUNNERS_MAX_EXECUTIONS_PER_MINUTE" => config.fullrepo.runners.max_executions_per_minute,
+            "FULLREPO_RUNNERS_RETENTION_DAYS" => config.fullrepo.runners.retention_days,
             "FULLREPO_RATE_LIMITS_LOGIN" => config.fullrepo.rate_limits.login,
             "FULLREPO_RATE_LIMITS_CONCURRENT_UPLOADS" => config.fullrepo.rate_limits.concurrent_uploads,
             "FULLREPO_MCP_AUDIENCE" => config.fullrepo.mcp.audience,

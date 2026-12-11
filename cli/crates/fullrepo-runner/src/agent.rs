@@ -2,7 +2,7 @@
 //! acknowledges them.
 
 use crate::{
-    identity::{endpoint, Config},
+    identity::{self, endpoint, Config},
     protocol::*,
     sandbox::{Limits, Sandbox},
 };
@@ -55,8 +55,12 @@ struct Gate {
 
 struct Agent {
     config: Config,
-    key: SigningKey,
-    hub: VerifyingKey,
+    /// Replaced after a confirmed key rotation.
+    key: Mutex<SigningKey>,
+    /// Replaced when the server hands over to a new, endorsed hub key.
+    hub: Mutex<VerifyingKey>,
+    /// Reported with the tools when connecting: engine mode, runtime, network policy.
+    isolation: Vec<String>,
     sandbox: Sandbox,
     jobs: Mutex<HashMap<JobRef, Job>>,
     /// Accepted assignments until their deadline, so that a repeated one does not run twice.
@@ -72,20 +76,43 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
+/// Accepted assignments outlive a restart: one that is delivered again is not run again.
+const SEEN_FILE: &str = "seen-jobs.json";
+
+fn load_seen(config: &Config) -> HashMap<JobRef, DateTime<Utc>> {
+    let now = Utc::now();
+    config
+        .state_dir
+        .as_ref()
+        .and_then(|dir| std::fs::read(dir.join(SEEN_FILE)).ok())
+        .and_then(|bytes| serde_json::from_slice::<Vec<(JobRef, DateTime<Utc>)>>(&bytes).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, deadline)| *deadline > now)
+        .collect()
+}
+
 pub async fn run(config: Config, key: SigningKey, stop: CancellationToken) -> Result<Exit> {
+    let sandbox = Sandbox::new(config.runner_id.clone(), config.policy.clone());
+    sandbox.check_engine().await?;
+    let isolation = sandbox.isolation().await?;
+    let isolation = ["engine", "runtime", "network"]
+        .iter()
+        .filter_map(|name| Some(format!("{name}:{}", isolation[name].as_str()?)))
+        .collect();
     let agent = Arc::new(Agent {
-        hub: public_key(&config.hub_signing_key)?,
-        sandbox: Sandbox::new(config.runner_id.clone(), config.policy.clone()),
+        hub: Mutex::new(public_key(&config.hub_signing_key)?),
+        isolation,
+        sandbox,
+        seen: Mutex::new(load_seen(&config)),
         config,
-        key,
+        key: Mutex::new(key),
         jobs: Mutex::default(),
-        seen: Mutex::default(),
         gates: Mutex::default(),
         outbox: Mutex::default(),
         outgoing: Notify::new(),
         creating: tokio::sync::Mutex::default(),
     });
-    agent.sandbox.check_engine().await?;
     // Commands of an earlier process are out of control: stop them. The files stay.
     for workspace in agent.sandbox.list().await? {
         if workspace.running {
@@ -142,9 +169,69 @@ pub async fn run(config: Config, key: SigningKey, stop: CancellationToken) -> Re
 }
 
 impl Agent {
+    /// Writes the accepted assignments that may still arrive again.
+    fn save_seen(&self) -> Result<()> {
+        let Some(dir) = &self.config.state_dir else {
+            return Ok(());
+        };
+        let now = Utc::now();
+        let seen: Vec<(JobRef, DateTime<Utc>)> = lock(&self.seen)
+            .iter()
+            .filter(|(_, deadline)| **deadline > now)
+            .map(|(job, deadline)| (job.clone(), *deadline))
+            .collect();
+        identity::write_private(&dir.join(SEEN_FILE), &serde_json::to_vec(&seen)?, true)
+    }
+
+    /// The hub key in `Ready`, if the key this runner trusts endorsed it.
+    fn adopt_hub_key(&self, offered: &HubKey) -> Result<()> {
+        let current = *lock(&self.hub);
+        let new = public_key(&offered.key)?;
+        if new == current {
+            return Ok(());
+        }
+        verify(
+            &current,
+            &hub_key_payload(&offered.key),
+            &offered.endorsement,
+        )
+        .context("The new hub key is not endorsed by the key this runner trusts")?;
+        let mut config = self.config.clone();
+        config.hub_signing_key = offered.key.clone();
+        identity::save(&config)?;
+        *lock(&self.hub) = new;
+        tracing::info!("hub signing key replaced");
+        Ok(())
+    }
+
+    /// The key rotation message, if one is due.
+    fn rotation(&self) -> Option<(SigningKey, Message)> {
+        let dir = self.config.state_dir.as_ref()?;
+        if !identity::rotation_due(dir, &self.config.policy) {
+            return None;
+        }
+        let next = match identity::next_key(dir) {
+            Ok(next) => next,
+            Err(error) => {
+                tracing::warn!("no new key: {error:#}");
+                return None;
+            }
+        };
+        let public = encode_public(&next);
+        let proof = sign(&next, &rotation_payload(&self.config.runner_id, &public));
+        Some((
+            next,
+            Message::KeyRotate {
+                public_key: public,
+                proof,
+            },
+        ))
+    }
+
     async fn reap(&self) {
         let now = Utc::now();
         lock(&self.seen).retain(|_, deadline| *deadline > now);
+        let _ = self.save_seen();
         for workspace in self.sandbox.list().await.unwrap_or_default() {
             if workspace.expires <= now.timestamp() {
                 match self.sandbox.destroy(&workspace.id).await {
@@ -172,6 +259,7 @@ impl Agent {
         let (mut sink, mut stream) = socket.split();
         let mut sent = 0u64;
         let mut ready = false;
+        let mut offered: Option<SigningKey> = None;
         let mut heard = Instant::now();
         let mut heartbeat = interval(Duration::from_secs(HEARTBEAT_SECONDS));
         macro_rules! send {
@@ -204,15 +292,26 @@ impl Agent {
                                 bail!("Unsupported protocol {protocol}");
                             }
                             let id = &self.config.runner_id;
+                            let signature = sign(&lock(&self.key), &auth_payload(&nonce, id));
+                            let mut capabilities = tool::ALL.map(String::from).to_vec();
+                            capabilities.extend(self.isolation.iter().cloned());
                             send!(Message::Auth {
                                 runner_id: id.clone(),
-                                signature: sign(&self.key, &auth_payload(&nonce, id)),
+                                signature,
                                 version: env!("CARGO_PKG_VERSION").into(),
-                                capabilities: tool::ALL.map(String::from).to_vec(),
+                                capabilities,
                             });
                         }
-                        Message::Ready { leases, acked } => {
+                        Message::Ready { leases, acked, hub_key } => {
                             tracing::info!(runner = self.config.runner_id, "connected");
+                            if let Some(hub_key) = hub_key {
+                                // Without the new key, every later assignment would be refused.
+                                self.adopt_hub_key(&hub_key)?;
+                            }
+                            if let Some((next, message)) = self.rotation() {
+                                send!(message);
+                                offered = Some(next);
+                            }
                             // Executions the server gave up on must stop.
                             for (job, state) in lock(&self.jobs).iter() {
                                 if state.exec && !leases.contains(job) {
@@ -242,6 +341,15 @@ impl Agent {
                             lock(&self.outbox).items.retain(|(_, item, _)| item.job != job);
                         }
                         Message::Ack(last) => self.acknowledge(&last, false),
+                        Message::KeyRotated { public_key } => {
+                            if let (Some(next), Some(dir)) = (offered.take(), &self.config.state_dir) {
+                                if encode_public(&next) == public_key {
+                                    identity::commit_rotation(dir, &next)?;
+                                    *lock(&self.key) = next;
+                                    tracing::info!("runner key replaced");
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -261,6 +369,12 @@ impl Agent {
                     }
                     let jobs = lock(&self.jobs).keys().cloned().collect();
                     send!(Message::Ping { jobs: Some(jobs) });
+                    if offered.is_none() {
+                        if let Some((next, message)) = self.rotation() {
+                            send!(message);
+                            offered = Some(next);
+                        }
+                    }
                 }
             }
         }
@@ -296,10 +410,17 @@ impl Agent {
     fn assign(self: Arc<Self>, assignment: Assignment) -> Result<(), (&'static str, String)> {
         let payload = assignment_payload(&assignment)
             .map_err(|error| ("invalid_input", error.to_string()))?;
-        verify(&self.hub, &payload, &assignment.sig)
+        let hub = *lock(&self.hub);
+        verify(&hub, &payload, &assignment.sig)
             .map_err(|_| ("bad_signature", "The signature is not valid".to_owned()))?;
         if assignment.input["runner_id"] != self.config.runner_id.as_str() {
             return Err(("bad_signature", "Signed for another runner".into()));
+        }
+        // A runner works for its owner only, whatever else the server may ask.
+        if !self.config.tenant_id.is_empty()
+            && assignment.input["owner"] != self.config.tenant_id.as_str()
+        {
+            return Err(("wrong_owner", "Signed for another owner".into()));
         }
         let deadline = DateTime::parse_from_rfc3339(&assignment.deadline)
             .map_err(|error| ("invalid_input", error.to_string()))?
@@ -321,6 +442,14 @@ impl Agent {
                 return Err(("overloaded", "Too many jobs".into()));
             }
             lock(&self.seen).insert(job.clone(), deadline);
+            // Recorded before it runs: after a crash it is refused, never repeated.
+            if let Err(error) = self.save_seen() {
+                lock(&self.seen).remove(&job);
+                return Err((
+                    "runner_error",
+                    format!("Could not record the job: {error:#}"),
+                ));
+            }
             let exec = assignment.tool == tool::EXEC;
             jobs.insert(
                 job.clone(),

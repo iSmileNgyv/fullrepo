@@ -54,6 +54,7 @@ struct Workspace {
     runner_name: String,
     runner_allowed: bool,
     profile: String,
+    network: String,
     status: String,
     limits: Option<Value>,
     error: Option<String>,
@@ -62,7 +63,7 @@ struct Workspace {
 }
 
 /// The caller's own workspaces. A task token reaches only those it created itself.
-const WORKSPACE: &str = "SELECT w.id,w.runner_id,r.name AS runner_name,w.profile,w.status,w.limits,w.error,
+const WORKSPACE: &str = "SELECT w.id,w.runner_id,r.name AS runner_name,w.profile,w.network,w.status,w.limits,w.error,
         w.created_at,w.expires_at,
         (r.revoked_at IS NULL AND r.user_id=w.user_id AND EXISTS (SELECT FROM fullrepo_runner_repositories a
             WHERE a.runner_id=r.id AND a.repository_id=w.repository_id)) AS runner_allowed
@@ -135,6 +136,8 @@ fn refusal(error: JobError) -> ApiError {
         "file_too_large" => (400, "file_too_large"),
         "unknown_profile" => (400, "unknown_profile"),
         "runner_timeout" => (504, "runner_timeout"),
+        "isolation_failed" => (502, "isolation_failed"),
+        "image_missing" => (409, "image_missing"),
         _ => (502, "runner_error"),
     };
     ApiError::new(status, code, super::clipped(&error.message, 500))
@@ -144,7 +147,7 @@ fn view(state: &AppState, workspace: &Workspace) -> Value {
     json!({"id":workspace.id,"status":current_status(workspace),"profile":workspace.profile,
         "runner":{"id":workspace.runner_id,"name":workspace.runner_name,
             "status":if state.runners.online(&workspace.runner_id) {"online"} else {"offline"}},
-        "limits":workspace.limits,"error":workspace.error,"network":"none",
+        "limits":workspace.limits,"error":workspace.error,"network":workspace.network,
         "createdAt":api_date::format(workspace.created_at),"expiresAt":api_date::format(workspace.expires_at)})
 }
 
@@ -165,6 +168,8 @@ struct Create {
     profile: Option<String>,
     ttl_minutes: Option<i64>,
     idempotency_key: Option<String>,
+    /// Network access of the workspace. `none` is the only policy until the egress proxy (S3).
+    network: Option<String>,
 }
 
 async fn create(
@@ -178,6 +183,14 @@ async fn create(
     let profile = input.profile.unwrap_or_else(|| "python".into());
     if profile.is_empty() || profile.len() > 50 || profile.contains('\0') {
         return Err(ApiError::validation("profile", "Unknown profile"));
+    }
+    let network = input.network.unwrap_or_else(|| "none".into());
+    if network != "none" {
+        return Err(ApiError::new(
+            400,
+            "network_policy_unsupported",
+            "Workspaces have no network access; the only network policy is \"none\"",
+        ));
     }
     let ttl = input.ttl_minutes.unwrap_or(60);
     if !(1..=MAX_TTL_MINUTES).contains(&ttl) {
@@ -199,8 +212,9 @@ async fn create(
             return Ok((StatusCode::OK, Json(view(&state, &workspace))));
         }
     }
-    let capabilities: Value = sqlx::query_scalar(
-        "SELECT r.capabilities FROM fullrepo_runners r JOIN fullrepo_runner_repositories a ON a.runner_id=r.id
+    let (capabilities, paused): (Value, bool) = sqlx::query_as(
+        "SELECT r.capabilities,r.paused_at IS NOT NULL FROM fullrepo_runners r
+         JOIN fullrepo_runner_repositories a ON a.runner_id=r.id
          WHERE r.id=$1 AND r.user_id=$2 AND a.repository_id=$3 AND r.revoked_at IS NULL",
     )
     .bind(&input.runner_id)
@@ -208,12 +222,25 @@ async fn create(
     .bind(repo.id)
     .fetch_optional(&mut *tx)
     .await?
-    .ok_or_else(|| ApiError::new(404, "runner_not_found", "No such runner for this repository"))?;
+    .ok_or_else(|| {
+        ApiError::new(
+            404,
+            "runner_not_found",
+            "No such runner for this repository",
+        )
+    })?;
     if !supported(&capabilities) {
         return Err(ApiError::new(
             409,
             "runner_unsupported",
             "This runner has no sandbox; workspaces need one",
+        ));
+    }
+    if paused {
+        return Err(ApiError::new(
+            409,
+            "runner_paused",
+            "The runner's owner paused it; it takes no new workspace",
         ));
     }
     if !state.runners.online(&input.runner_id) {
@@ -236,8 +263,8 @@ async fn create(
     let id = new_id("wsp");
     sqlx::query(
         "INSERT INTO fullrepo_workspaces
-           (id,repository_id,user_id,task_token_id,runner_id,profile,status,idempotency_key,created_at,expires_at)
-         VALUES ($1,$2,$3,$4,$5,$6,'creating',$7,$8,$9)",
+           (id,repository_id,user_id,task_token_id,runner_id,profile,status,idempotency_key,created_at,expires_at,network)
+         VALUES ($1,$2,$3,$4,$5,$6,'creating',$7,$8,$9,$10)",
     )
     .bind(&id)
     .bind(repo.id)
@@ -248,6 +275,7 @@ async fn create(
     .bind(&input.idempotency_key)
     .bind(now())
     .bind(now() + Duration::minutes(ttl))
+    .bind(&network)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -553,6 +581,30 @@ async fn start(
         ));
     }
     let (repo, workspace) = usable(&state, &user, &key, &id, Access::Push).await?;
+    let started: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM fullrepo_executions e JOIN fullrepo_workspaces w ON w.id=e.workspace_id
+         WHERE w.user_id=$1 AND e.created_at > $2 - interval '1 minute'",
+    )
+    .bind(user.user_id)
+    .bind(now())
+    .fetch_one(&state.pool)
+    .await?;
+    let rate = state.config.fullrepo.runners.max_executions_per_minute;
+    // A repeated request is answered below with the execution it started; it starts nothing.
+    let repeat: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM fullrepo_executions WHERE workspace_id=$1 AND idempotency_key=$2)",
+    )
+    .bind(&id)
+    .bind(&input.idempotency_key)
+    .fetch_one(&state.pool)
+    .await?;
+    if started >= rate && !repeat {
+        return Err(ApiError::new(
+            429,
+            "execution_rate_limited",
+            format!("At most {rate} executions per minute; try again shortly"),
+        ));
+    }
     let execution = new_id("job");
     let inserted = sqlx::query(
         "INSERT INTO fullrepo_executions
@@ -562,7 +614,9 @@ async fn start(
     .bind(&execution)
     .bind(&id)
     .bind(&workspace.runner_id)
-    .bind(&input.command)
+    // Shown later to people and models: known credential shapes are not kept. The runner gets the
+    // command as given.
+    .bind(crate::rules::redact_secrets(&input.command).as_ref())
     .bind(timeout)
     .bind(&input.idempotency_key)
     .bind(now() + Duration::seconds(LEASE_SECONDS))

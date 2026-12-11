@@ -109,6 +109,21 @@ pub enum Message {
         leases: Vec<JobRef>,
         #[serde(default)]
         acked: Vec<SeqRef>,
+        /// A new hub signing key, endorsed by the key the runner knows (FullRepo extension; other
+        /// runners ignore it).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hub_key: Option<HubKey>,
+    },
+    /// The runner asks to replace its key; `proof` is signed by the new key (FullRepo extension).
+    #[serde(rename = "key.rotate")]
+    KeyRotate {
+        public_key: String,
+        proof: String,
+    },
+    /// The server stored the new key: it is accepted from the next connection on.
+    #[serde(rename = "key.rotated")]
+    KeyRotated {
+        public_key: String,
     },
     Ping {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -166,6 +181,13 @@ pub enum Message {
     Unknown,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct HubKey {
+    pub key: String,
+    /// Signature of [`hub_key_payload`] by the previous hub key.
+    pub endorsement: String,
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct EnrollRequest {
     pub enroll_token: String,
@@ -193,6 +215,17 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 pub fn auth_payload(nonce: &str, runner_id: &str) -> Vec<u8> {
     format!("{nonce}\n{runner_id}").into_bytes()
+}
+
+/// What the previous hub key signs to hand over to its successor.
+pub fn hub_key_payload(new_key: &str) -> Vec<u8> {
+    format!("fullrepo-hub-key\n{new_key}").into_bytes()
+}
+
+/// What a runner's new key signs to prove its possession. The session itself is authenticated by
+/// the old key.
+pub fn rotation_payload(runner_id: &str, new_key: &str) -> Vec<u8> {
+    format!("fullrepo-runner-key\n{runner_id}\n{new_key}").into_bytes()
 }
 
 /// Fields joined by line feeds; the input is hashed in canonical JSON (RFC 8785).
@@ -318,6 +351,50 @@ mod tests {
             edit(&mut changed);
             assert!(!valid(&changed));
         }
+    }
+
+    #[test]
+    fn extensions_are_optional_for_other_runners() {
+        let ready: Message =
+            serde_json::from_value(json!({"type":"ready","leases":[],"acked":[]})).unwrap();
+        assert!(matches!(ready, Message::Ready { hub_key: None, .. }));
+        let text = serde_json::to_string(&ready).unwrap();
+        assert!(!text.contains("hub_key"), "{text}");
+        let unknown: Message =
+            serde_json::from_value(json!({"type":"something.new","x":1})).unwrap();
+        assert!(matches!(unknown, Message::Unknown));
+    }
+
+    #[test]
+    fn a_hub_key_endorsement_and_a_rotation_proof_bind_their_keys() {
+        let old = SigningKey::from_bytes(&[1; 32]);
+        let new = SigningKey::from_bytes(&[2; 32]);
+        let endorsement = sign(&old, &hub_key_payload(&encode_public(&new)));
+        assert!(verify(
+            &old.verifying_key(),
+            &hub_key_payload(&encode_public(&new)),
+            &endorsement
+        )
+        .is_ok());
+        assert!(verify(
+            &old.verifying_key(),
+            &hub_key_payload(&encode_public(&old)),
+            &endorsement
+        )
+        .is_err());
+        let proof = sign(&new, &rotation_payload("rnr_1", &encode_public(&new)));
+        assert!(verify(
+            &new.verifying_key(),
+            &rotation_payload("rnr_1", &encode_public(&new)),
+            &proof
+        )
+        .is_ok());
+        assert!(verify(
+            &new.verifying_key(),
+            &rotation_payload("rnr_2", &encode_public(&new)),
+            &proof
+        )
+        .is_err());
     }
 
     #[test]

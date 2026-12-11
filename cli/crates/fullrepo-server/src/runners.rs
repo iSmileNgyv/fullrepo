@@ -28,7 +28,7 @@ use axum::{
 use chrono::{Duration, NaiveDateTime, SecondsFormat, Utc};
 use ed25519_dalek::SigningKey;
 use fullrepo_runner::protocol::{
-    self, tool, Assignment, JobError, JobRef, Message, SeqRef, Status,
+    self, tool, Assignment, HubKey, JobError, JobRef, Message, SeqRef, Status,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -46,6 +46,8 @@ use tokio::sync::{mpsc, oneshot};
 
 const ENROLLMENT_MINUTES: i64 = 15;
 const LEASE_SECONDS: i64 = 60;
+/// A runner that has not accepted an execution by then never will.
+const ACCEPT_SECONDS: i64 = 30;
 /// The runner applies its own limit; this one holds even if it does not.
 const MAX_LOG_BYTES: i64 = 1024 * 1024;
 
@@ -57,6 +59,12 @@ pub fn routes(config: &config::Runners) -> Router<AppState> {
         .route("/api/runners", get(list_own))
         .route("/api/runners/enrollments", post(create_enrollment))
         .route("/api/runners/{id}", delete(revoke))
+        .route("/api/runners/{id}/pause", post(pause))
+        .route("/api/runners/{id}/resume", post(resume))
+        .route(
+            "/api/runners/{id}/repositories",
+            axum::routing::put(set_repositories),
+        )
         .route("/api/repositories/{key}/runners", get(list_for_repository))
         .merge(workspaces::routes())
 }
@@ -87,6 +95,8 @@ pub async fn prepare(pool: &PgPool) -> sqlx::Result<()> {
 /// instances.
 pub struct Hub {
     key: Option<SigningKey>,
+    /// The current key, endorsed by the previous one, for runners that still trust the previous.
+    handover: Option<HubKey>,
     epoch: AtomicU64,
     connections: Mutex<HashMap<String, Connection>>,
     pending: Mutex<HashMap<String, (String, oneshot::Sender<Answer>)>>,
@@ -97,6 +107,8 @@ type Answer = std::result::Result<Value, JobError>;
 #[derive(Clone)]
 struct Connection {
     epoch: u64,
+    /// The owner's user UID; signed into every assignment.
+    owner: Arc<str>,
     sender: mpsc::Sender<Outgoing>,
     /// Leftovers of earlier connections are cleaned up; jobs may be assigned.
     ready: Arc<AtomicBool>,
@@ -137,8 +149,22 @@ impl Hub {
                     "fullrepo.runners.signing-key must be 32 random bytes in Base64: {error}"
                 )
             })?;
+        let previous = (config.enabled && !config.previous_signing_key.trim().is_empty())
+            .then(|| protocol::signing_key(&config.previous_signing_key))
+            .transpose()
+            .map_err(|error| {
+                anyhow::anyhow!("fullrepo.runners.previous-signing-key must be 32 random bytes in Base64: {error}")
+            })?;
+        let handover = key.as_ref().zip(previous).and_then(|(key, previous)| {
+            let public = protocol::encode_public(key);
+            (public != protocol::encode_public(&previous)).then(|| HubKey {
+                endorsement: protocol::sign(&previous, &protocol::hub_key_payload(&public)),
+                key: public,
+            })
+        });
         Ok(Self {
             key,
+            handover,
             epoch: AtomicU64::new(0),
             connections: Mutex::default(),
             pending: Mutex::default(),
@@ -180,7 +206,9 @@ impl Hub {
         seconds: i64,
     ) -> std::result::Result<(), JobError> {
         let key = self.key.as_ref().ok_or_else(offline)?;
+        let owner = self.connection(runner).ok_or_else(offline)?.owner;
         input["runner_id"] = json!(runner);
+        input["owner"] = json!(&*owner);
         let mut assignment = Assignment {
             job: JobRef {
                 job_id: job_id.into(),
@@ -392,6 +420,8 @@ struct RunnerRow {
     host: Value,
     created_at: NaiveDateTime,
     last_seen_at: Option<NaiveDateTime>,
+    key_rotated_at: Option<NaiveDateTime>,
+    paused_at: Option<NaiveDateTime>,
     repositories: Vec<String>,
 }
 
@@ -399,11 +429,26 @@ struct RunnerRow {
 fn status(state: &AppState, row: &RunnerRow) -> &'static str {
     if !supported(&row.capabilities) {
         "unsupported"
+    } else if row.paused_at.is_some() {
+        "paused"
     } else if state.runners.online(&row.id) {
         "online"
     } else {
         "offline"
     }
+}
+
+/// What the runner reported about its sandbox: `engine:rootless`, `runtime:runc`, `network:none`.
+fn isolation(capabilities: &Value) -> Value {
+    let mut map = serde_json::Map::new();
+    for item in capabilities.as_array().into_iter().flatten() {
+        if let Some((name, value)) = item.as_str().and_then(|text| text.split_once(':')) {
+            if matches!(name, "engine" | "runtime" | "network") {
+                map.insert(name.into(), json!(value));
+            }
+        }
+    }
+    Value::Object(map)
 }
 
 fn supported(capabilities: &Value) -> bool {
@@ -416,7 +461,7 @@ fn supported(capabilities: &Value) -> bool {
 
 async fn runners(state: &AppState, user: &User, repository: Option<i64>) -> Result<Json<Value>> {
     let rows: Vec<RunnerRow> = sqlx::query_as(
-        "SELECT r.id,r.name,r.version,r.capabilities,r.host,r.created_at,r.last_seen_at,
+        "SELECT r.id,r.name,r.version,r.capabilities,r.host,r.created_at,r.last_seen_at,r.key_rotated_at,r.paused_at,
                 ARRAY(SELECT p.repo_key::text FROM fullrepo_runner_repositories a
                       JOIN fullrepo_repositories p ON p.id=a.repository_id
                       WHERE a.runner_id=r.id ORDER BY 1) AS repositories
@@ -434,7 +479,11 @@ async fn runners(state: &AppState, user: &User, repository: Option<i64>) -> Resu
         .map(|row| {
             let mut value = json!({"id":row.id,"name":row.name,"status":status(state,row),"host":row.host,
                 "version":row.version,"createdAt":api_date::format(row.created_at),
-                "lastSeenAt":row.last_seen_at.map(api_date::format)});
+                "lastSeenAt":row.last_seen_at.map(api_date::format),
+                "connected":state.runners.online(&row.id),
+                "isolation":isolation(&row.capabilities),
+                "keyRotatedAt":row.key_rotated_at.map(api_date::format),
+                "pausedAt":row.paused_at.map(api_date::format)});
             if repository.is_none() {
                 value["repositories"] = json!(row.repositories);
             }
@@ -508,6 +557,147 @@ async fn revoke(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Paused: keeps its workspaces and running executions, takes no new workspace.
+async fn pause(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    set_paused(&state, &user, &id, true).await
+}
+
+async fn resume(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    set_paused(&state, &user, &id, false).await
+}
+
+async fn set_paused(state: &AppState, user: &User, id: &str, paused: bool) -> Result<StatusCode> {
+    if user.actor_kind == ActorKind::Ai || user.task_repository_id.is_some() {
+        return Err(ApiError::forbidden("Only the runner's owner can change it"));
+    }
+    let name: String = sqlx::query_scalar(
+        "UPDATE fullrepo_runners SET paused_at=CASE WHEN $3 THEN coalesce(paused_at,$4) END
+         WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL RETURNING name",
+    )
+    .bind(id)
+    .bind(user.user_id)
+    .bind(paused)
+    .bind(now())
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| ApiError::new(404, "runner_not_found", "Runner not found"))?;
+    let action = if paused {
+        "runner.pause"
+    } else {
+        "runner.resume"
+    };
+    audit::allowed(
+        &state.pool,
+        user,
+        None,
+        action,
+        &name,
+        json!({"runnerId":id}),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct RunnerRepositories {
+    repositories: Vec<String>,
+}
+
+/// Replaces the repositories whose code the runner may run. Adding one needs push permission, as
+/// at enrollment; workspaces of a removed one are ended by the supervisor.
+async fn set_repositories(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    Input(input): Input<RunnerRepositories>,
+) -> Result<Json<Value>> {
+    if user.auth_method == Via::Pat || user.actor_kind == ActorKind::Ai {
+        return Err(ApiError::new(
+            403,
+            "sso_required",
+            "A runner's repositories can only be changed by a user signed in through SSO",
+        ));
+    }
+    if !(1..=50).contains(&input.repositories.len()) {
+        return Err(ApiError::validation(
+            "repositories",
+            "Name between 1 and 50 repositories",
+        ));
+    }
+    let owned: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM fullrepo_runners WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL",
+    )
+    .bind(&id)
+    .bind(user.user_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let name = owned.ok_or_else(|| ApiError::new(404, "runner_not_found", "Runner not found"))?;
+    let mut ids = Vec::new();
+    for key in &input.repositories {
+        ids.push(authorized(&state.pool, &user, key, Access::Push).await?.id);
+    }
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("DELETE FROM fullrepo_runner_repositories WHERE runner_id=$1")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO fullrepo_runner_repositories (runner_id,repository_id) SELECT $1,unnest($2::bigint[])
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(&id)
+    .bind(&ids)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    audit::allowed(
+        &state.pool,
+        &user,
+        None,
+        "runner.repositories",
+        &name,
+        json!({"runnerId":id,"repositories":input.repositories}),
+    )
+    .await;
+    Ok(Json(json!({"id":id,"repositories":input.repositories})))
+}
+
+/// An event no person caused directly: a runner connecting, the supervisor ending work.
+pub(super) async fn system_audit(
+    pool: &PgPool,
+    user_id: Option<i64>,
+    repository_id: Option<i64>,
+    action: &str,
+    target: &str,
+    outcome: &str,
+    details: Value,
+) {
+    let stored = sqlx::query(
+        "INSERT INTO fullrepo_audit_events (occurred_at,repository_id,user_id,actor_kind,agent,action,target,outcome,details)
+         VALUES ($1,$2,$3,'human','fullrepo-runners',$4,$5,$6,$7)",
+    )
+    .bind(now())
+    .bind(repository_id)
+    .bind(user_id)
+    .bind(action)
+    .bind(clipped(target, 500))
+    .bind(outcome)
+    .bind(details)
+    .execute(pool)
+    .await;
+    if let Err(error) = stored {
+        tracing::warn!(%error, action, "audit event not stored");
+    }
+}
+
 // ------------------------------------------------------------------ gateway
 
 async fn connect(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
@@ -539,7 +729,7 @@ async fn close(socket: &mut WebSocket, code: u16) {
 async fn authenticate(
     state: &AppState,
     socket: &mut WebSocket,
-) -> std::result::Result<(String, bool), u16> {
+) -> std::result::Result<(String, bool, String), u16> {
     let nonce = random_token().map_err(|_| close_code::ERROR)?;
     let challenge = Message::Challenge {
         nonce: nonce.clone(),
@@ -561,8 +751,12 @@ async fn authenticate(
     else {
         return Err(protocol::CLOSE_PROTOCOL);
     };
-    let key: Option<String> = sqlx::query_scalar(
-        "SELECT r.public_key FROM fullrepo_runners r JOIN fullrepo_users u ON u.id=r.user_id
+    if !protocol::valid_id(&runner_id, "rnr") {
+        return Err(protocol::CLOSE_REVOKED);
+    }
+    let row: Option<(String, Option<String>, i64, String)> = sqlx::query_as(
+        "SELECT r.public_key,r.next_public_key,r.user_id,u.user_uid FROM fullrepo_runners r
+         JOIN fullrepo_users u ON u.id=r.user_id
          WHERE r.id=$1 AND r.revoked_at IS NULL AND u.is_active",
     )
     .bind(&runner_id)
@@ -570,8 +764,8 @@ async fn authenticate(
     .await
     // Not "revoked": the runner would remove its workspaces.
     .map_err(|_| close_code::ERROR)?;
-    let valid = key.is_some_and(|key| {
-        protocol::public_key(&key).is_ok_and(|key| {
+    let signed_by = |key: &str| {
+        protocol::public_key(key).is_ok_and(|key| {
             protocol::verify(
                 &key,
                 &protocol::auth_payload(&nonce, &runner_id),
@@ -579,10 +773,61 @@ async fn authenticate(
             )
             .is_ok()
         })
-    });
-    if !valid {
-        tracing::warn!("runner authentication refused");
+    };
+    let Some((current, next, user_id, owner)) = row else {
+        tracing::warn!("runner authentication refused: unknown or revoked runner");
         return Err(protocol::CLOSE_REVOKED);
+    };
+    if !signed_by(&current) {
+        // The key offered in a rotation proves itself by signing in: it replaces the old one.
+        let promoted = match &next {
+            Some(next) if signed_by(next) => sqlx::query(
+                "UPDATE fullrepo_runners SET public_key=next_public_key,next_public_key=NULL,key_rotated_at=$3
+                 WHERE id=$1 AND next_public_key=$2",
+            )
+            .bind(&runner_id)
+            .bind(next)
+            .bind(now())
+            .execute(&state.pool)
+            .await
+            .map_err(|_| close_code::ERROR)?
+            .rows_affected()
+                == 1,
+            _ => false,
+        };
+        if !promoted {
+            tracing::warn!(
+                runner = runner_id,
+                "runner authentication refused: wrong key"
+            );
+            system_audit(
+                &state.pool,
+                Some(user_id),
+                None,
+                "runner.auth",
+                &runner_id,
+                "blocked",
+                json!({"runnerId":runner_id,"reason":"invalid_signature"}),
+            )
+            .await;
+            return Err(protocol::CLOSE_REVOKED);
+        }
+        system_audit(
+            &state.pool,
+            Some(user_id),
+            None,
+            "runner.key_rotated",
+            &runner_id,
+            "allowed",
+            json!({"runnerId":runner_id}),
+        )
+        .await;
+    } else if next.is_some() {
+        // Signed in with the old key: an offered key that was never used is forgotten.
+        let _ = sqlx::query("UPDATE fullrepo_runners SET next_public_key=NULL WHERE id=$1")
+            .bind(&runner_id)
+            .execute(&state.pool)
+            .await;
     }
     let capabilities = json!(capabilities);
     if version.len() > 50 || capabilities.to_string().len() > 8192 {
@@ -595,21 +840,32 @@ async fn authenticate(
     .bind(&runner_id)
     .bind(now())
     .bind(version)
-    .bind(capabilities)
+    .bind(&capabilities)
     .execute(&state.pool)
     .await
     .map_err(|_| close_code::ERROR)?;
-    Ok((runner_id, supported))
+    system_audit(
+        &state.pool,
+        Some(user_id),
+        None,
+        "runner.connect",
+        &runner_id,
+        "allowed",
+        json!({"runnerId":runner_id,"supported":supported,"isolation":isolation(&capabilities)}),
+    )
+    .await;
+    Ok((runner_id, supported, owner))
 }
 
 async fn session(state: AppState, mut socket: WebSocket) {
-    let (runner, supported) = match authenticate(&state, &mut socket).await {
+    let (runner, supported, owner) = match authenticate(&state, &mut socket).await {
         Ok(runner) => runner,
         Err(code) => return close(&mut socket, code).await,
     };
     let (sender, mut outgoing) = mpsc::channel(256);
     let connection = Connection {
         epoch: state.runners.epoch.fetch_add(1, Ordering::Relaxed),
+        owner: owner.into(),
         sender,
         ready: Arc::default(),
     };
@@ -664,6 +920,7 @@ async fn serve(
         attempt: 1,
     };
     let ready = Message::Ready {
+        hub_key: state.runners.handover.clone(),
         leases: running.iter().map(|(id, _)| job(id)).collect(),
         acked: running
             .iter()
@@ -799,6 +1056,47 @@ async fn receive(
             .map_err(failed)?;
             Ok(Some(Message::Pong))
         }
+        Message::JobAccept { job } => {
+            sqlx::query(
+                "UPDATE fullrepo_executions SET accepted_at=coalesce(accepted_at,$3)
+                 WHERE id=$1 AND runner_id=$2 AND status='running'",
+            )
+            .bind(&job.job_id)
+            .bind(runner)
+            .bind(now())
+            .execute(&state.pool)
+            .await
+            .map_err(failed)?;
+            Ok(None)
+        }
+        Message::KeyRotate { public_key, proof } => {
+            let valid = protocol::public_key(&public_key).is_ok_and(|key| {
+                protocol::verify(
+                    &key,
+                    &protocol::rotation_payload(runner, &public_key),
+                    &proof,
+                )
+                .is_ok()
+            });
+            if !valid {
+                return Err(protocol::CLOSE_PROTOCOL);
+            }
+            // A key in use anywhere, or this runner's own, is not a new key.
+            let stored = sqlx::query(
+                "UPDATE fullrepo_runners SET next_public_key=$2 WHERE id=$1 AND revoked_at IS NULL
+                   AND NOT EXISTS (SELECT FROM fullrepo_runners o
+                                   WHERE o.public_key=$2 OR (o.next_public_key=$2 AND o.id<>$1))",
+            )
+            .bind(runner)
+            .bind(&public_key)
+            .execute(&state.pool)
+            .await
+            .map_err(failed)?;
+            if stored.rows_affected() == 0 {
+                return Err(protocol::CLOSE_PROTOCOL);
+            }
+            Ok(Some(Message::KeyRotated { public_key }))
+        }
         Message::JobReject {
             job,
             reason,
@@ -834,6 +1132,8 @@ async fn receive(
                 _ => "stdout",
             };
             let text = text.unwrap_or_default().replace('\0', "\u{fffd}");
+            // Logs are read by people and models later: known credential shapes are not kept.
+            let text = crate::rules::redact_secrets(&text).into_owned();
             let known = log(state, runner, &reference, stream, &text, lease)
                 .await
                 .map_err(failed)?;
@@ -963,7 +1263,7 @@ async fn finish(
     .bind(runner)
     .bind(status)
     .bind(exit_code)
-    .bind(error.map(|error| clipped(&error.to_string(), 600)))
+    .bind(error.map(|error| clipped(&crate::rules::redact_secrets(&error.to_string()), 600)))
     .bind(output["duration_ms"].as_i64())
     .bind(output["log_truncated"] == true)
     .bind(seq.and_then(|seq| i64::try_from(seq).ok()))
@@ -1028,6 +1328,192 @@ pub async fn tick(state: &AppState) -> sqlx::Result<()> {
     .await?;
     for (id, runner) in expired {
         workspaces::remove(state, &runner, &id);
+    }
+    // Assigned but never accepted: the runner did not take it, so it did not run.
+    let unaccepted: Vec<(String, String)> = sqlx::query_as(
+        "UPDATE fullrepo_executions SET status='failed',finished_at=$1,
+                error='The runner did not accept the execution; it did not run'
+         WHERE status='running' AND accepted_at IS NULL AND created_at < $1 - $2 * interval '1 second'
+         RETURNING id,runner_id",
+    )
+    .bind(now())
+    .bind(ACCEPT_SECONDS as f64)
+    .fetch_all(&state.pool)
+    .await?;
+    for (id, runner) in unaccepted {
+        let _ = state.runners.send(
+            &runner,
+            Message::JobRevoked(JobRef {
+                job_id: id,
+                attempt: 1,
+            }),
+        );
+    }
+    withdraw(state).await?;
+    retain(state, false).await
+}
+
+/// Ends the work of anyone who may no longer do it: a disabled account, a repository permission
+/// taken away, a task token revoked or expired, a runner no longer allowed for the repository. The
+/// check of every request does not reach a command that is already running; this does, within
+/// one supervisor round.
+async fn withdraw(state: &AppState) -> sqlx::Result<()> {
+    #[derive(sqlx::FromRow)]
+    struct Open {
+        id: String,
+        runner_id: String,
+        repository_id: i64,
+        repo_key: String,
+        user_id: i64,
+        is_active: bool,
+        is_admin: bool,
+        task_token_id: Option<i64>,
+        runner_allowed: bool,
+    }
+    let open: Vec<Open> = sqlx::query_as(
+        "SELECT w.id,w.runner_id,w.repository_id,p.repo_key::text AS repo_key,w.user_id,u.is_active,u.is_admin,
+                w.task_token_id,
+                (r.revoked_at IS NULL AND EXISTS (SELECT FROM fullrepo_runner_repositories a
+                    WHERE a.runner_id=r.id AND a.repository_id=w.repository_id)) AS runner_allowed
+         FROM fullrepo_workspaces w JOIN fullrepo_users u ON u.id=w.user_id
+         JOIN fullrepo_runners r ON r.id=w.runner_id JOIN fullrepo_repositories p ON p.id=w.repository_id
+         WHERE w.status IN ('creating','ready')",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    for workspace in open {
+        let reason = if !workspace.is_active {
+            Some("account_disabled")
+        } else if !workspace.runner_allowed {
+            Some("runner_not_allowed")
+        } else if !may_push(
+            state,
+            &workspace.repo_key,
+            workspace.user_id,
+            workspace.is_admin,
+            workspace.task_token_id,
+        )
+        .await
+        {
+            Some("permission_withdrawn")
+        } else {
+            None
+        };
+        let Some(reason) = reason else { continue };
+        let cancelled: Option<String> = sqlx::query_scalar(
+            "UPDATE fullrepo_executions SET status='cancelled',error='Access to the workspace was withdrawn',finished_at=$2
+             WHERE workspace_id=$1 AND status='running' RETURNING id",
+        )
+        .bind(&workspace.id)
+        .bind(now())
+        .fetch_optional(&state.pool)
+        .await?;
+        if let Some(job_id) = &cancelled {
+            let _ = state.runners.send(
+                &workspace.runner_id,
+                Message::JobRevoked(JobRef {
+                    job_id: job_id.clone(),
+                    attempt: 1,
+                }),
+            );
+        }
+        let ended = sqlx::query(
+            "UPDATE fullrepo_workspaces SET status='destroying',error=$2 WHERE id=$1 AND status IN ('creating','ready')",
+        )
+        .bind(&workspace.id)
+        .bind(format!("Access was withdrawn ({reason})"))
+        .execute(&state.pool)
+        .await?;
+        if ended.rows_affected() == 1 {
+            workspaces::remove(state, &workspace.runner_id, &workspace.id);
+            system_audit(
+                &state.pool,
+                Some(workspace.user_id),
+                Some(workspace.repository_id),
+                "workspace.withdrawn",
+                &workspace.id,
+                "allowed",
+                json!({"workspaceId":workspace.id,"runnerId":workspace.runner_id,"reason":reason,
+                    "cancelledExecution":cancelled}),
+            )
+            .await;
+        }
+    }
+    Ok(())
+}
+
+/// Whether the workspace's owner, through the credential that created it, may still push.
+async fn may_push(
+    state: &AppState,
+    key: &str,
+    user_id: i64,
+    is_admin: bool,
+    task_token: Option<i64>,
+) -> bool {
+    let Ok(repo) = crate::repositories::repository(&state.pool, key).await else {
+        return false;
+    };
+    let user = User {
+        user_id,
+        user_uid: String::new(),
+        email: String::new(),
+        display_name: None,
+        is_admin,
+        token_id: task_token,
+        credential_fingerprint: None,
+        token_name: None,
+        token_prefix: None,
+        actor_kind: ActorKind::Human,
+        agent: None,
+        task_repository_id: task_token.map(|_| repo.id),
+        task_branch: None,
+        auth_method: Via::Pat,
+    };
+    let Ok(mut conn) = state.pool.acquire().await else {
+        // Unknown is not withdrawn: the next round asks again.
+        return true;
+    };
+    crate::repositories::resolve(&mut conn, &user, &repo)
+        .await
+        .is_ok_and(|(permissions, _)| permissions.0[Access::Push as usize])
+}
+
+/// Deletes what is older than the retention period: ended workspaces with their executions and
+/// logs, finished executions of open workspaces, used or expired enrollment tokens. Once an hour.
+pub async fn retain(state: &AppState, force: bool) -> sqlx::Result<()> {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    {
+        let mut last = lock(&LAST);
+        if !force && last.is_some_and(|at| at.elapsed() < Wait::from_secs(3600)) {
+            return Ok(());
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    let days = state.config.fullrepo.runners.retention_days.max(1) as f64;
+    let before = "$1 - $2 * interval '1 day'";
+    let workspaces = sqlx::query(&format!(
+        "DELETE FROM fullrepo_workspaces WHERE finished_at IS NOT NULL AND finished_at < {before}
+           AND status IN ('destroyed','failed','expired')"
+    ))
+    .bind(now())
+    .bind(days)
+    .execute(&state.pool)
+    .await?
+    .rows_affected();
+    let executions = sqlx::query(&format!(
+        "DELETE FROM fullrepo_executions WHERE status<>'running' AND finished_at < {before}"
+    ))
+    .bind(now())
+    .bind(days)
+    .execute(&state.pool)
+    .await?
+    .rows_affected();
+    sqlx::query("DELETE FROM fullrepo_runner_enrollments WHERE expires_at < $1 - interval '1 day'")
+        .bind(now())
+        .execute(&state.pool)
+        .await?;
+    if workspaces + executions > 0 {
+        tracing::info!(workspaces, executions, "old runner records removed");
     }
     Ok(())
 }

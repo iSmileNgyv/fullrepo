@@ -2,6 +2,10 @@
 //!
 //! Tests marked `ignored` start real containers and need a container engine with `python:3.12-slim`:
 //! `cargo test -p fullrepo-server --test workspaces -- --include-ignored --nocapture`
+//!
+//! Engine selection (docs/RUNNERS.md): `FULLREPO_TEST_ENGINE` is the `DOCKER_HOST` of the engine the
+//! runners use (empty: the environment's), `FULLREPO_TEST_ENGINE_B` a second, separate engine for the
+//! two-user test, `FULLREPO_TEST_ALLOW_ROOTFUL=1` accepts a rootful engine.
 mod common;
 
 use common::{granted_user, Http, Repo, Server, User};
@@ -20,11 +24,19 @@ use tokio_util::sync::CancellationToken;
 /// Test-only signing key.
 const KEY: &str = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
 
+/// Another test-only signing key.
+const KEY2: &str = "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg=";
+
 async fn start() -> (Server, Http) {
+    start_with(|_| {}).await
+}
+
+async fn start_with(tweak: impl FnOnce(&mut fullrepo_server::config::Config)) -> (Server, Http) {
     let server = Server::start_config(|config| {
         config.fullrepo.runners.enabled = true;
         config.fullrepo.runners.signing_key = KEY.into();
         config.fullrepo.mcp.calls_per_minute = 10_000;
+        tweak(config);
     })
     .await;
     fullrepo_server::runners::prepare(&server.state.pool)
@@ -106,6 +118,10 @@ impl Mcp {
     }
 }
 
+fn token_of(http: &Http, user: &User, kind: &str) -> String {
+    token(http, user, kind)
+}
+
 fn token(http: &Http, user: &User, kind: &str) -> String {
     http.req("POST", "/api/auth/tokens")
         .auth(&user.jwt())
@@ -172,6 +188,7 @@ fn enrollment(http: &Http, user: &User, repo: &str) -> String {
 
 struct Runner {
     id: String,
+    policy: Policy,
     directory: tempfile::TempDir,
     stop: CancellationToken,
     task: tokio::task::JoinHandle<anyhow::Result<Exit>>,
@@ -183,29 +200,50 @@ fn policy() -> Policy {
         pids: 64,
         disk_mb: 16,
         log_bytes: 64 * 1024,
+        engine_host: std::env::var("FULLREPO_TEST_ENGINE").unwrap_or_default(),
+        allow_rootful_engine: std::env::var("FULLREPO_TEST_ALLOW_ROOTFUL").is_ok_and(|v| v == "1"),
+        // Several test runners share the test engine; the two-user test turns this off.
+        allow_shared_engine: true,
+        key_max_age_days: 0,
         ..Policy::default()
     }
 }
 
 impl Runner {
     async fn start(http: &Http, user: &User, repo: &str) -> Self {
+        Self::start_policy(http, user, repo, policy()).await
+    }
+
+    async fn start_policy(http: &Http, user: &User, repo: &str, policy: Policy) -> Self {
+        let (directory, path, id) = Self::enroll(http, user, repo, policy.clone()).await;
+        let stop = CancellationToken::new();
+        let task = Self::spawn(&path, stop.clone());
+        Self {
+            id,
+            policy,
+            directory,
+            stop,
+            task,
+        }
+    }
+
+    /// Enrolled, not started.
+    async fn enroll(
+        http: &Http,
+        user: &User,
+        repo: &str,
+        policy: Policy,
+    ) -> (tempfile::TempDir, std::path::PathBuf, String) {
         let directory = tempfile::tempdir().unwrap();
         let (http, user, repo) = (http.clone(), user.clone(), repo.to_owned());
         let path = directory.path().join("state");
         let state = path.clone();
         let config = blocking(move || {
             let token = enrollment(&http, &user, &repo);
-            identity::enroll(&state, http.base().parse().unwrap(), &token, policy()).unwrap()
+            identity::enroll(&state, http.base().parse().unwrap(), &token, policy).unwrap()
         })
         .await;
-        let stop = CancellationToken::new();
-        let task = Self::spawn(&path, stop.clone());
-        Self {
-            id: config.runner_id,
-            directory,
-            stop,
-            task,
-        }
+        (directory, path, config.runner_id)
     }
 
     fn spawn(
@@ -223,14 +261,14 @@ impl Runner {
     }
 
     fn sandbox(&self) -> Sandbox {
-        Sandbox::new(self.id.clone(), policy())
+        Sandbox::new(self.id.clone(), self.policy.clone())
     }
 
     /// Stops the process and removes what it created.
     async fn finish(self) {
         self.stop.cancel();
         let _ = tokio::time::timeout(Duration::from_secs(30), self.task).await;
-        let sandbox = Sandbox::new(self.id.clone(), policy());
+        let sandbox = Sandbox::new(self.id.clone(), self.policy.clone());
         for workspace in sandbox.list().await.unwrap() {
             sandbox.destroy(&workspace.id).await.unwrap();
         }
@@ -616,6 +654,588 @@ async fn a_lost_execution_is_reported_and_the_expired_workspace_ends() {
         .await;
     assert_eq!(workspace["status"], "expired");
     status(&client, &fake.id, "offline").await;
+    server.close().await;
+}
+
+// ------------------------------------------------------------------ S2 without containers
+
+/// Answers like a sandbox runner without creating anything: workspaces "exist", executions are
+/// accepted only while `accept` is set and then log one line and keep running.
+#[derive(Clone)]
+struct Responder {
+    accept: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    revoked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Responder {
+    fn start(mut socket: Socket, accept: bool) -> Self {
+        let responder = Self {
+            accept: std::sync::Arc::new(accept.into()),
+            revoked: std::sync::Arc::default(),
+        };
+        let this = responder.clone();
+        tokio::spawn(async move {
+            while let Some(Ok(frame)) = socket.next().await {
+                let Frame::Text(text) = frame else { continue };
+                let Ok(message) = serde_json::from_str::<Message>(&text) else {
+                    continue;
+                };
+                match message {
+                    Message::JobRevoked(job) => this.revoked.lock().unwrap().push(job.job_id),
+                    Message::JobAssign(assignment) => {
+                        let job = assignment.job.clone();
+                        let reference = |seq| SeqRef {
+                            job: job.clone(),
+                            seq,
+                        };
+                        let output = match assignment.tool.as_str() {
+                            protocol::tool::RECONCILE => json!({"present":[],"removed":[]}),
+                            protocol::tool::CREATE => {
+                                json!({"limits":{"cpus":1.0,"memory_mb":256}})
+                            }
+                            protocol::tool::EXEC => {
+                                if this.accept.load(std::sync::atomic::Ordering::SeqCst) {
+                                    put(&mut socket, &Message::JobAccept { job: job.clone() })
+                                        .await;
+                                    put(&mut socket, &Message::JobEvent {
+                                        reference: reference(1),
+                                        at: String::new(),
+                                        kind: "log".into(),
+                                        stream: Some("stdout".into()),
+                                        text: Some("key AKIAIOSFODNN7EXAMPLE and token='hunter2hunter2'\n".into()),
+                                    })
+                                    .await;
+                                }
+                                continue;
+                            }
+                            _ => json!({}),
+                        };
+                        put(&mut socket, &Message::JobAccept { job: job.clone() }).await;
+                        put(
+                            &mut socket,
+                            &Message::JobResult {
+                                reference: reference(1),
+                                status: protocol::Status::Succeeded,
+                                output: Some(output),
+                                error: None,
+                            },
+                        )
+                        .await;
+                    }
+                    _ => {}
+                }
+            }
+        });
+        responder
+    }
+}
+
+async fn connected(fake: &Fake) -> (Socket, Option<protocol::HubKey>) {
+    let mut socket = fake.authenticate(&fake.id, &protocol::tool::ALL).await;
+    match next(&mut socket).await {
+        Ok(Message::Ready { hub_key, .. }) => (socket, hub_key),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_runner_replaces_its_key_and_the_old_key_stops_working() {
+    let (server, http) = start().await;
+    let fake = blocking(move || {
+        let repo = http.new_repo();
+        let token = enrollment(&http, &repo.owner, &repo.key);
+        Fake::enroll(&http, &token, 1, &protocol::tool::ALL).2
+    })
+    .await;
+    let new = ed25519_dalek::SigningKey::from_bytes(&[42; 32]);
+    let public = protocol::encode_public(&new);
+    let payload = protocol::rotation_payload(&fake.id, &public);
+
+    // Signed by the old key: no proof that the runner holds the new one.
+    let (mut socket, hub_key) = connected(&fake).await;
+    assert!(hub_key.is_none(), "no handover without a previous key");
+    let forged = Message::KeyRotate {
+        public_key: public.clone(),
+        proof: protocol::sign(&fake.key, &payload),
+    };
+    put(&mut socket, &forged).await;
+    assert_eq!(
+        next(&mut socket).await.unwrap_err(),
+        protocol::CLOSE_PROTOCOL
+    );
+
+    // Another runner's key cannot be taken over.
+    let (mut socket, _) = connected(&fake).await;
+    let own = protocol::encode_public(&fake.key);
+    let reuse = Message::KeyRotate {
+        public_key: own.clone(),
+        proof: protocol::sign(&fake.key, &protocol::rotation_payload(&fake.id, &own)),
+    };
+    put(&mut socket, &reuse).await;
+    assert_eq!(
+        next(&mut socket).await.unwrap_err(),
+        protocol::CLOSE_PROTOCOL
+    );
+
+    let (mut socket, _) = connected(&fake).await;
+    put(
+        &mut socket,
+        &Message::KeyRotate {
+            public_key: public.clone(),
+            proof: protocol::sign(&new, &payload),
+        },
+    )
+    .await;
+    match next(&mut socket).await.unwrap() {
+        Message::KeyRotated { public_key } => assert_eq!(public_key, public),
+        other => panic!("{other:?}"),
+    }
+    drop(socket);
+
+    let rotated = Fake {
+        id: fake.id.clone(),
+        key: new,
+        url: fake.url.clone(),
+    };
+    let (socket, _) = connected(&rotated).await;
+    drop(socket);
+    let mut old = fake.authenticate(&fake.id, &protocol::tool::ALL).await;
+    assert_eq!(
+        next(&mut old).await.unwrap_err(),
+        protocol::CLOSE_REVOKED,
+        "the old key is dead"
+    );
+    let (stored, rotated_at): (String, Option<chrono::NaiveDateTime>) =
+        sqlx::query_as("SELECT public_key,key_rotated_at FROM fullrepo_runners WHERE id=$1")
+            .bind(&fake.id)
+            .fetch_one(&server.state.pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, public);
+    assert!(rotated_at.is_some());
+    let events: Vec<(String, String)> = sqlx::query_as(
+        "SELECT action,outcome FROM fullrepo_audit_events WHERE target=$1 AND action LIKE 'runner.%' ORDER BY id",
+    )
+    .bind(&fake.id)
+    .fetch_all(&server.state.pool)
+    .await
+    .unwrap();
+    assert!(
+        events.contains(&("runner.key_rotated".into(), "allowed".into())),
+        "{events:?}"
+    );
+    assert!(
+        events.contains(&("runner.auth".into(), "blocked".into())),
+        "{events:?}"
+    );
+    evidence(
+        "runner key rotation",
+        "old-key proof 4400, key reuse 4400, new key promoted, old key 4401, audited",
+    );
+    server.close().await;
+}
+
+#[tokio::test]
+async fn a_new_hub_key_is_handed_over_by_the_previous_one() {
+    let (server, http) = start_with(|config| {
+        config.fullrepo.runners.signing_key = KEY2.into();
+        config.fullrepo.runners.previous_signing_key = KEY.into();
+    })
+    .await;
+    let (body, fake) = blocking(move || {
+        let repo = http.new_repo();
+        let token = enrollment(&http, &repo.owner, &repo.key);
+        let (_, body, fake) = Fake::enroll(&http, &token, 1, &protocol::tool::ALL);
+        (body, fake)
+    })
+    .await;
+    let old = protocol::signing_key(KEY).unwrap();
+    let new = protocol::encode_public(&protocol::signing_key(KEY2).unwrap());
+    assert_eq!(
+        body["hub_signing_key"],
+        new.as_str(),
+        "new runners get the new key"
+    );
+    let (_socket, hub_key) = connected(&fake).await;
+    let hub_key = hub_key.expect("a handover");
+    assert_eq!(hub_key.key, new);
+    protocol::verify(
+        &old.verifying_key(),
+        &protocol::hub_key_payload(&new),
+        &hub_key.endorsement,
+    )
+    .unwrap();
+    evidence(
+        "hub key handover",
+        "Ready carries the new key, endorsed by the previous key",
+    );
+    server.close().await;
+}
+
+#[tokio::test]
+async fn only_the_owner_pauses_a_runner_or_changes_its_repositories() {
+    let (server, http) = start().await;
+    blocking(move || {
+        let repo = http.new_repo();
+        let foreign = http.new_repo();
+        let token = enrollment(&http, &repo.owner, &repo.key);
+        let fake = Fake::enroll(&http, &token, 1, &protocol::tool::ALL).2;
+        let pause = format!("/api/runners/{}/pause", fake.id);
+        let resume = format!("/api/runners/{}/resume", fake.id);
+        let ai = token_of(&http, &repo.owner, "ai");
+        assert_eq!(http.req("POST", &pause).bearer(&ai).send().status, 403);
+        assert_eq!(
+            http.req("POST", &pause)
+                .auth(&foreign.owner.jwt())
+                .send()
+                .status,
+            404
+        );
+        assert_eq!(
+            http.req("POST", &pause)
+                .auth(&repo.owner.jwt())
+                .send()
+                .status,
+            204
+        );
+        let list = http
+            .req("GET", "/api/runners")
+            .auth(&repo.owner.jwt())
+            .send()
+            .ok();
+        assert_eq!(list["runners"][0]["status"], "paused", "{list}");
+        let refused = http
+            .req("POST", &repo.api("/workspaces"))
+            .auth(&repo.auth())
+            .json(&json!({"runnerId":fake.id}))
+            .send();
+        assert_eq!(refused.status, 409);
+        assert_eq!(
+            refused.json()["error"],
+            "runner_paused",
+            "{:?}",
+            refused.json()
+        );
+        assert_eq!(
+            http.req("POST", &resume)
+                .auth(&repo.owner.jwt())
+                .send()
+                .status,
+            204
+        );
+        let list = http
+            .req("GET", "/api/runners")
+            .auth(&repo.owner.jwt())
+            .send()
+            .ok();
+        assert_eq!(list["runners"][0]["status"], "offline");
+
+        let repositories = format!("/api/runners/{}/repositories", fake.id);
+        let set = |auth: &common::Auth, keys: &[&str]| {
+            http.req("PUT", &repositories)
+                .auth(auth)
+                .json(&json!({"repositories":keys}))
+                .send()
+                .status
+        };
+        assert_eq!(set(&repo.auth(), &[&repo.key]), 403, "a PAT cannot");
+        assert_eq!(
+            set(&repo.owner.jwt(), &[&foreign.key]),
+            403,
+            "no push on the other repository"
+        );
+        assert_eq!(
+            set(&foreign.owner.jwt(), &[&foreign.key]),
+            404,
+            "not their runner"
+        );
+        assert_eq!(set(&repo.owner.jwt(), &[&repo.key]), 200);
+        let network = http
+            .req("POST", &repo.api("/workspaces"))
+            .auth(&repo.auth())
+            .json(&json!({"runnerId":fake.id,"network":"bridge"}))
+            .send();
+        assert_eq!(network.status, 400);
+        assert_eq!(network.json()["error"], "network_policy_unsupported");
+    })
+    .await;
+    evidence(
+        "runner owner controls",
+        "AI 403, stranger 404, paused refuses workspaces, network bridge 400",
+    );
+    server.close().await;
+}
+
+#[tokio::test]
+async fn unaccepted_executions_fail_and_withdrawn_access_ends_running_work() {
+    let (server, http) = start().await;
+    let (repo, owner_client, member_user, member_client, fake_owner, fake_member) = blocking({
+        let http = http.clone();
+        move || {
+            let repo = http.new_repo();
+            let (member_user, member_client) = member(&http, &repo);
+            let fake_owner = Fake::enroll(
+                &http,
+                &enrollment(&http, &repo.owner, &repo.key),
+                1,
+                &protocol::tool::ALL,
+            )
+            .2;
+            let fake_member = Fake::enroll(
+                &http,
+                &enrollment(&http, &member_user, &repo.key),
+                2,
+                &protocol::tool::ALL,
+            )
+            .2;
+            (
+                repo.clone(),
+                owner(&http, &repo),
+                member_user,
+                member_client,
+                fake_owner,
+                fake_member,
+            )
+        }
+    })
+    .await;
+    let pool = &server.state.pool;
+    let silent = Responder::start(connected(&fake_owner).await.0, false);
+    status(&owner_client, &fake_owner.id, "online").await;
+    let owner_workspace = workspace(&owner_client, &fake_owner.id).await;
+    let started = owner_client
+        .call(
+            "start_execution",
+            json!({"workspaceId":owner_workspace,"command":"true"}),
+        )
+        .await;
+    let id = started["id"].as_str().unwrap().to_owned();
+    sqlx::query(
+        "UPDATE fullrepo_executions SET created_at=created_at-interval '31 seconds' WHERE id=$1",
+    )
+    .bind(&id)
+    .execute(pool)
+    .await
+    .unwrap();
+    fullrepo_server::runners::tick(&server.state).await.unwrap();
+    let state = owner_client
+        .call("get_execution", json!({"executionId":id}))
+        .await;
+    assert_eq!(state["status"], "failed", "{state}");
+    assert!(
+        state["error"].as_str().unwrap().contains("did not accept"),
+        "{state}"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        silent.revoked.lock().unwrap().contains(&id),
+        "the runner is told to drop it"
+    );
+    evidence(
+        "unaccepted execution",
+        "failed after 30 s, runner sent job.revoked",
+    );
+
+    // Accepted work keeps running; its log keeps no credentials, nor does the stored command.
+    silent
+        .accept
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let started = owner_client
+        .call(
+            "start_execution",
+            json!({"workspaceId":owner_workspace,"command":"echo token='hunter2hunter2'"}),
+        )
+        .await;
+    let id = started["id"].as_str().unwrap().to_owned();
+    assert!(
+        !started["command"].as_str().unwrap().contains("hunter2"),
+        "{started}"
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    sqlx::query(
+        "UPDATE fullrepo_executions SET created_at=created_at-interval '31 seconds' WHERE id=$1",
+    )
+    .bind(&id)
+    .execute(pool)
+    .await
+    .unwrap();
+    fullrepo_server::runners::tick(&server.state).await.unwrap();
+    let state = owner_client
+        .call("get_execution", json!({"executionId":id}))
+        .await;
+    assert_eq!(state["status"], "running", "{state}");
+    let tail = state["logTail"].as_str().unwrap();
+    assert!(
+        tail.contains("[REDACTED]")
+            && !tail.contains("AKIAIOSFODNN7EXAMPLE")
+            && !tail.contains("hunter2"),
+        "{tail}"
+    );
+    evidence("secret redaction", tail.trim());
+
+    // The member works on its own runner; then the owner takes push away.
+    let member_runner = Responder::start(connected(&fake_member).await.0, true);
+    status(&member_client, &fake_member.id, "online").await;
+    let member_workspace = workspace(&member_client, &fake_member.id).await;
+    let running = member_client
+        .call(
+            "start_execution",
+            json!({"workspaceId":member_workspace,"command":"sleep 600"}),
+        )
+        .await;
+    let running = running["id"].as_str().unwrap().to_owned();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    fullrepo_server::runners::tick(&server.state).await.unwrap();
+    assert_eq!(
+        member_client
+            .call("get_execution", json!({"executionId":running}))
+            .await["status"],
+        "running"
+    );
+    let flags = json!({"canRead":true,"canPull":true,"canPush":false,"canCreateBranch":false,
+        "canDeleteBranch":false,"canMerge":false,"canCreateTag":false,"canDeleteTag":false,
+        "canManageRepo":false,"canBypassTaskPolicy":false});
+    {
+        let (repo, member_user) = (repo.clone(), member_user.clone());
+        blocking(move || common::grant(&repo, &member_user, flags)).await;
+    }
+    fullrepo_server::runners::tick(&server.state).await.unwrap();
+    let (status_now, error): (String, Option<String>) =
+        sqlx::query_as("SELECT status,error FROM fullrepo_executions WHERE id=$1")
+            .bind(&running)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(status_now, "cancelled");
+    assert!(error.unwrap().contains("withdrawn"));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(member_runner.revoked.lock().unwrap().contains(&running));
+    let (ws_status, ws_error): (String, Option<String>) =
+        sqlx::query_as("SELECT status,error FROM fullrepo_workspaces WHERE id=$1")
+            .bind(&member_workspace)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(ws_status, "destroyed", "the runner was told to remove it");
+    assert!(ws_error.unwrap().contains("permission_withdrawn"));
+    evidence(
+        "permission withdrawn",
+        "running execution cancelled, runner sent job.revoked, workspace destroyed",
+    );
+
+    // The owner's runner no longer allowed for the repository.
+    {
+        let (http, repo, runner) = (http.clone(), repo.clone(), fake_owner.id.clone());
+        let other = blocking(move || {
+            let other = http.new_repo();
+            common::grant(
+                &other,
+                &repo.owner,
+                json!({"canRead":true,"canPull":true,"canPush":true,"canCreateBranch":true,
+                "canDeleteBranch":false,"canMerge":false,"canCreateTag":false,"canDeleteTag":false,
+                "canManageRepo":false,"canBypassTaskPolicy":false}),
+            );
+            http.req("PUT", &format!("/api/runners/{runner}/repositories"))
+                .auth(&repo.owner.jwt())
+                .json(&json!({"repositories":[other.key]}))
+                .send()
+                .expect(200);
+            other
+        })
+        .await;
+        let _ = other;
+    }
+    fullrepo_server::runners::tick(&server.state).await.unwrap();
+    let ws_status: String =
+        sqlx::query_scalar("SELECT status FROM fullrepo_workspaces WHERE id=$1")
+            .bind(&owner_workspace)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(
+        matches!(ws_status.as_str(), "destroying" | "destroyed"),
+        "{ws_status}"
+    );
+    let reasons: Vec<String> = sqlx::query_scalar(
+        "SELECT details->>'reason' FROM fullrepo_audit_events WHERE action='workspace.withdrawn' ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(reasons, ["permission_withdrawn", "runner_not_allowed"]);
+    evidence(
+        "runner removed from repository",
+        "workspace ended; audit reasons {reasons:?}",
+    );
+    server.close().await;
+}
+
+#[tokio::test]
+async fn executions_are_rate_limited_and_old_records_are_removed() {
+    let (server, http) =
+        start_with(|config| config.fullrepo.runners.max_executions_per_minute = 1).await;
+    let (client, fake) = blocking(move || {
+        let repo = http.new_repo();
+        let fake = Fake::enroll(
+            &http,
+            &enrollment(&http, &repo.owner, &repo.key),
+            1,
+            &protocol::tool::ALL,
+        )
+        .2;
+        (owner(&http, &repo), fake)
+    })
+    .await;
+    let _runner = Responder::start(connected(&fake).await.0, true);
+    status(&client, &fake.id, "online").await;
+    let workspace = workspace(&client, &fake.id).await;
+    client
+        .call(
+            "start_execution",
+            json!({"workspaceId":workspace,"command":"true","idempotencyKey":"one"}),
+        )
+        .await;
+    let again = client
+        .call(
+            "start_execution",
+            json!({"workspaceId":workspace,"command":"true","idempotencyKey":"one"}),
+        )
+        .await;
+    assert_eq!(
+        again["command"], "true",
+        "a repeated request is not counted"
+    );
+    let code = client
+        .refused(
+            "start_execution",
+            json!({"workspaceId":workspace,"command":"true","idempotencyKey":"two"}),
+        )
+        .await;
+    assert_eq!(code, "execution_rate_limited");
+
+    let pool = &server.state.pool;
+    sqlx::query("UPDATE fullrepo_executions SET status='completed',finished_at=(now() AT TIME ZONE 'UTC')-interval '31 days'")
+        .execute(pool).await.unwrap();
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM fullrepo_execution_logs")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert!(kept > 0);
+    fullrepo_server::runners::retain(&server.state, true)
+        .await
+        .unwrap();
+    let left: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM fullrepo_executions),(SELECT count(*) FROM fullrepo_execution_logs),
+                (SELECT count(*) FROM fullrepo_workspaces)",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(left, (0, 0, 1), "the open workspace stays");
+    evidence(
+        "execution rate and retention",
+        "2nd execution in a minute 429; 31-day-old execution and logs deleted",
+    );
     server.close().await;
 }
 
@@ -1390,5 +2010,299 @@ async fn a_killed_runner_process_recovers_and_expired_workspaces_are_removed() {
     let cleaned = command(&["cleanup"]).output().unwrap();
     assert!(cleaned.status.success(), "{cleaned:?}");
     assert!(sandbox.list().await.unwrap().is_empty());
+    server.close().await;
+}
+
+// ------------------------------------------------------------------ S2 with real containers
+
+fn strict(engine: &str) -> Policy {
+    Policy {
+        engine_host: engine.into(),
+        allow_shared_engine: false,
+        ..policy()
+    }
+}
+
+/// The command lines of the workspace's processes.
+async fn processes(client: &Mcp, workspace: &str) -> String {
+    let listed = client
+        .run(
+            workspace,
+            "for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline 2>/dev/null; echo; done",
+        )
+        .await;
+    listed["logTail"].as_str().unwrap_or_default().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs two separate container engines: FULLREPO_TEST_ENGINE and FULLREPO_TEST_ENGINE_B"]
+async fn two_users_with_their_own_runners_and_engines_stay_apart() {
+    let engine_a = policy().engine_host;
+    let engine_b = std::env::var("FULLREPO_TEST_ENGINE_B").expect("FULLREPO_TEST_ENGINE_B");
+    assert_ne!(engine_a, engine_b, "two engines");
+    let (server, http) = start().await;
+    let (repo_a, repo_b, a, b) = blocking({
+        let http = http.clone();
+        move || {
+            let (repo_a, repo_b) = (http.new_repo(), http.new_repo());
+            let (a, b) = (owner(&http, &repo_a), owner(&http, &repo_b));
+            (repo_a, repo_b, a, b)
+        }
+    })
+    .await;
+    let runner_a = Runner::start_policy(&http, &repo_a.owner, &repo_a.key, strict(&engine_a)).await;
+    let runner_b = Runner::start_policy(&http, &repo_b.owner, &repo_b.key, strict(&engine_b)).await;
+    status(&a, &runner_a.id, "online").await;
+    status(&b, &runner_b.id, "online").await;
+    let listed = blocking({
+        let (http, user) = (http.clone(), repo_a.owner.clone());
+        move || {
+            http.req("GET", "/api/runners")
+                .auth(&user.jwt())
+                .send()
+                .ok()
+        }
+    })
+    .await;
+    evidence("runner A as its owner sees it", &listed["runners"][0]);
+    assert_eq!(listed["runners"][0]["isolation"]["network"], "none");
+
+    let wa = workspace(&a, &runner_a.id).await;
+    let wb = workspace(&b, &runner_b.id).await;
+    let ra = a.run(&wa, "python3 -c 'print(\"from A\")'").await;
+    let rb = b.run(&wb, "python3 -c 'print(\"from B\")'").await;
+    assert_eq!(
+        (ra["status"].clone(), ra["exitCode"].clone()),
+        (json!("completed"), json!(0)),
+        "{ra}"
+    );
+    assert_eq!(
+        (rb["status"].clone(), rb["exitCode"].clone()),
+        (json!("completed"), json!(0)),
+        "{rb}"
+    );
+    assert!(ra["logTail"].as_str().unwrap().contains("from A"));
+
+    // B reaches nothing of A, by any ID it learns.
+    let seen = b.call("list_runners", json!({})).await;
+    assert!(!seen.to_string().contains(&runner_a.id), "{seen}");
+    assert_eq!(
+        b.refused("create_workspace", json!({"runnerId":runner_a.id}))
+            .await,
+        "runner_not_found"
+    );
+    for (tool, arguments) in [
+        ("get_workspace", json!({"workspaceId":wa})),
+        (
+            "read_workspace_file",
+            json!({"workspaceId":wa,"path":"x.py"}),
+        ),
+        (
+            "write_workspace_file",
+            json!({"workspaceId":wa,"path":"x.py","content":"1"}),
+        ),
+        ("start_execution", json!({"workspaceId":wa,"command":"id"})),
+        ("destroy_workspace", json!({"workspaceId":wa})),
+    ] {
+        assert_eq!(
+            b.refused(tool, arguments).await,
+            "workspace_not_found",
+            "{tool}"
+        );
+    }
+    for tool in ["get_execution", "get_execution_logs", "cancel_execution"] {
+        assert_eq!(
+            b.refused(tool, json!({"executionId":ra["id"]})).await,
+            "execution_not_found",
+            "{tool}"
+        );
+    }
+    let b_on_a = Mcp {
+        repo: repo_a.key.clone(),
+        ..b.clone()
+    };
+    let code = b_on_a
+        .refused("get_workspace", json!({"workspaceId":wa}))
+        .await;
+    evidence("B naming A's repository", &code);
+    assert_ne!(
+        code, "workspace_not_found",
+        "refused before any workspace lookup"
+    );
+    evidence(
+        "cross-user",
+        "B: runner_not_found, workspace_not_found x5, execution_not_found x3",
+    );
+
+    // Each engine holds only its own runner's sandbox.
+    let on_a: Vec<String> = runner_a
+        .sandbox()
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|w| w.id)
+        .collect();
+    let on_b: Vec<String> = runner_b
+        .sandbox()
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|w| w.id)
+        .collect();
+    assert_eq!((on_a, on_b), (vec![wa.clone()], vec![wb.clone()]));
+    assert!(Sandbox::new(runner_a.id.clone(), strict(&engine_b))
+        .list()
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(Sandbox::new(runner_b.id.clone(), strict(&engine_a))
+        .list()
+        .await
+        .unwrap()
+        .is_empty());
+
+    // One engine, one runner: a second identity on A's engine is refused.
+    let (_directory, path, _) =
+        Runner::enroll(&http, &repo_b.owner, &repo_b.key, strict(&engine_a)).await;
+    let (config, key) = identity::load(&path).unwrap();
+    let refused = agent::run(config, key, CancellationToken::new())
+        .await
+        .unwrap_err();
+    evidence("second runner on A's engine", &refused);
+    assert!(refused.to_string().contains("another runner"), "{refused}");
+
+    // Failed and timed-out executions leave nothing running.
+    let failed = a.run(&wa, "sleep 301 & exit 3").await;
+    assert_eq!(
+        (failed["status"].clone(), failed["exitCode"].clone()),
+        (json!("completed"), json!(3)),
+        "{failed}"
+    );
+    let timed = a.run_for(&wa, "sleep 302", 2).await;
+    assert_eq!(timed["status"], "timed_out", "{timed}");
+    let left = processes(&a, &wa).await;
+    evidence(
+        "processes after a failed and a timed-out execution",
+        left.replace('\n', " | "),
+    );
+    assert!(
+        !left.contains("sleep 301") && !left.contains("sleep 302"),
+        "{left}"
+    );
+
+    // Destroying removes the container, on its own engine only.
+    a.call("destroy_workspace", json!({"workspaceId":wa})).await;
+    assert!(runner_a.sandbox().list().await.unwrap().is_empty());
+    assert_eq!(
+        runner_b.sandbox().list().await.unwrap().len(),
+        1,
+        "B's workspace stays"
+    );
+    b.call("destroy_workspace", json!({"workspaceId":wb})).await;
+    runner_a.finish().await;
+    runner_b.finish().await;
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a container engine"]
+async fn a_runner_follows_a_hub_key_change_and_rotates_its_own_key() {
+    let (server, http) = start_with(|config| {
+        config.fullrepo.runners.signing_key = KEY2.into();
+        config.fullrepo.runners.previous_signing_key = KEY.into();
+    })
+    .await;
+    let (repo, client) = blocking({
+        let http = http.clone();
+        move || {
+            let repo = http.new_repo();
+            let client = owner(&http, &repo);
+            (repo, client)
+        }
+    })
+    .await;
+    let (directory, path, id) = Runner::enroll(&http, &repo.owner, &repo.key, policy()).await;
+    // As if enrolled before the change: it trusts only the previous hub key.
+    let (mut config, _) = identity::load(&path).unwrap();
+    let old_hub = protocol::encode_public(&protocol::signing_key(KEY).unwrap());
+    let new_hub = protocol::encode_public(&protocol::signing_key(KEY2).unwrap());
+    config.hub_signing_key = old_hub;
+    identity::save(&config).unwrap();
+    std::fs::write(path.join(identity::ROTATE_REQUEST), b"").unwrap();
+    let old_key: [u8; 32] = std::fs::read(path.join(identity::KEY_FILE))
+        .unwrap()
+        .try_into()
+        .unwrap();
+
+    let stop = CancellationToken::new();
+    let task = Runner::spawn(&path, stop.clone());
+    status(&client, &id, "online").await;
+    let ws = workspace(&client, &id).await;
+    assert_eq!(
+        identity::load(&path).unwrap().0.hub_signing_key,
+        new_hub,
+        "adopted and stored"
+    );
+    for _ in 0..100 {
+        if !path.join(identity::NEXT_KEY_FILE).exists()
+            && !path.join(identity::ROTATE_REQUEST).exists()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let new_key = std::fs::read(path.join(identity::KEY_FILE)).unwrap();
+    assert_ne!(new_key, old_key, "the runner committed a new key");
+    stop.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(30), task).await;
+
+    // The next connection signs in with the new key, which replaces the old one.
+    let stop = CancellationToken::new();
+    let task = Runner::spawn(&path, stop.clone());
+    status(&client, &id, "online").await;
+    let ran = client.run(&ws, "echo after rotation").await;
+    assert_eq!(ran["exitCode"], 0, "{ran}");
+    let (stored, offered, rotated): (String, Option<String>, Option<chrono::NaiveDateTime>) =
+        sqlx::query_as(
+            "SELECT public_key,next_public_key,key_rotated_at FROM fullrepo_runners WHERE id=$1",
+        )
+        .bind(&id)
+        .fetch_one(&server.state.pool)
+        .await
+        .unwrap();
+    let new_key: [u8; 32] = new_key.try_into().unwrap();
+    assert_eq!(
+        stored,
+        protocol::encode_public(&ed25519_dalek::SigningKey::from_bytes(&new_key))
+    );
+    assert!(offered.is_none() && rotated.is_some());
+    let old = Fake {
+        id: id.clone(),
+        key: ed25519_dalek::SigningKey::from_bytes(&old_key),
+        url: http.base().replace("http://", "ws://") + "/runner/v1",
+    };
+    let mut socket = old.authenticate(&id, &protocol::tool::ALL).await;
+    assert_eq!(
+        next(&mut socket).await.unwrap_err(),
+        protocol::CLOSE_REVOKED
+    );
+    evidence(
+        "hub key and runner key",
+        "hub key adopted from the endorsement; runner key rotated; old key 4401; work continued",
+    );
+    client
+        .call("destroy_workspace", json!({"workspaceId":ws}))
+        .await;
+    Runner {
+        id,
+        policy: policy(),
+        directory,
+        stop,
+        task,
+    }
+    .finish()
+    .await;
     server.close().await;
 }

@@ -29,9 +29,10 @@ futures-util = { version = "0.3", optional = true }
 getrandom = { version = "0.2", optional = true }
 tempfile = { version = "3", optional = true }
 tokio = { version = "1", features = ["full"], optional = true }
-tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"], optional = true }
+# Public CAs plus the system store, which honours SSL_CERT_FILE for a self-hosted server with a private CA.
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots", "rustls-tls-native-roots"], optional = true }
 tokio-util = { version = "0.7", optional = true }
 tracing = { version = "0.1", optional = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
-ureq = { version = "2.12", default-features = false, features = ["tls", "json"], optional = true }
+ureq = { version = "2.12", default-features = false, features = ["tls", "native-certs", "json"], optional = true }
 url = { version = "2", features = ["serde"], optional = true }

@@ -38,6 +38,11 @@ enum Action {
     Run,
     /// Remove every workspace of this runner from this machine.
     Cleanup,
+    /// Replace the runner's key: the running process does it within a heartbeat, otherwise the
+    /// next start does. The old key stops working once the server confirms the new one.
+    RotateKey,
+    /// Check the container engine and show what this runner reports about its isolation.
+    Check,
 }
 
 #[tokio::main]
@@ -77,6 +82,17 @@ async fn main() -> Result<()> {
                 Exit::Revoked => bail!("This runner was revoked; its workspaces were removed"),
                 Exit::Replaced => bail!("Another process runs with this identity"),
             }
+        }
+        Action::RotateKey => {
+            identity::load(&cli.state_dir)?;
+            std::fs::write(cli.state_dir.join(identity::ROTATE_REQUEST), b"")?;
+            println!("Key rotation requested");
+        }
+        Action::Check => {
+            let (config, _) = identity::load(&cli.state_dir)?;
+            let sandbox = Sandbox::new(config.runner_id.clone(), config.policy);
+            sandbox.check_engine().await?;
+            println!("{}", sandbox.isolation().await?);
         }
         Action::Cleanup => {
             let (config, _) = identity::load(&cli.state_dir)?;
