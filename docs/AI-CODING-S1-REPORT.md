@@ -1,21 +1,24 @@
 # AI Coding: S1 report
 
-Date: 2026-12-11, final review and deploy 2026-12-11/12.
+Date: 2026-12-11, final review and deploy 2026-12-11/12, production acceptance and closure 2026-12-12.
 Scope: make the existing REST authoring, branch and pull request APIs available through MCP.
+
+**S1 is closed.** The owner ran the production acceptance through ChatGPT Plus and FullRepo MCP; every requested scenario
+passed ([results](#production-acceptance-result)).
 
 ## Status
 
 | Item | State |
 | --- | --- |
-| Code | Committed on `main`: `332be3e` (S0 and S1 as delivered), `784c0aa` (review fixes), merge `010c3e4` (deployed); report `c38f423`. **Not pushed** to `origin` |
+| Code | Committed on `main`: `332be3e` (S0 and S1 as delivered), `784c0aa` (review fixes), merge `010c3e4` (deployed); report `c38f423`. Pushed to `origin/main` on 2026-12-12 (fast-forward, no force) |
 | Production | `010c3e4` live at `https://fullrepo.iso.com.az` since 2026-12-11 19:52:33 UTC, image `fullrepo:latest` = `570f5370349f` |
 | Runners and execution (S0) | Deployed **off**: no `FULLREPO_RUNNERS_*` variable, no runner routes, no runner tables, no supervisor work, no workspace tools |
-| ChatGPT Plus write acceptance | Not run. The owner runs it in a real ChatGPT conversation: [procedure](#acceptance-with-chatgpt-plus) |
+| ChatGPT Plus write acceptance | **Passed** in production, run by the owner: [results](#production-acceptance-result) |
 
 ## Result
 
 An AI client can create a branch, commit several files at once and open a pull request through MCP. The server part is
-tested and deployed. **Use from a real ChatGPT Plus chat is unverified.**
+tested and deployed, and a real ChatGPT Plus conversation used it against production with the expected results.
 
 ## MCP tool contracts
 
@@ -189,16 +192,48 @@ Only if data was damaged: stop `server`, restore `database.dump` into an empty d
 volume as in [deploy/README.md](../deploy/README.md#backup-and-restore), then start the server. Writes made after
 19:48:57 UTC 2026-12-11 would be lost.
 
+## Production acceptance result
+
+Run by the owner in a real ChatGPT Plus conversation against `https://fullrepo.iso.com.az/mcp` (deployed `010c3e4`, runners
+off), in the throwaway repository `fullrepo-ai-playground`, following the [procedure](#acceptance-with-chatgpt-plus) below.
+Reported to us on 2026-12-12 as passed in every requested scenario:
+
+| Scenario | Result |
+| --- | --- |
+| Branch creation (`create_branch`) | Passed |
+| Targeted editing (`commit_files` with `edit`) | Passed |
+| Atomic multi-file commits | Passed |
+| Optimistic concurrency (stale `expectedParentCommit` gives `branch_head_mismatch` and `currentHead`, nothing written) | Passed |
+| Pull request creation (`create_pull`) | Passed |
+| Protected branch (direct commit to review-only `main` refused) | Passed |
+| Read-only paths (`protected/` gives `path_forbidden`) | Passed |
+| Secret scanning (example key refused, not repeated) | Passed |
+| Blocked paths (`.env` refused) | Passed |
+| Atomic rejection (one refused change leaves the whole commit unwritten) | Passed |
+| Overlapping edit detection (`edit_ambiguous`) | Passed |
+
+Limitations that stay part of the record:
+
+- **Python tests were not executed.** `tests/test_calc.py` and `tests/test_sub.py` were committed, never run: FullRepo
+  has no execution runtime in production. Running tests is S2/S3 work.
+- **Approval enforcement was verified through merge checks.** ChatGPT has no tool to approve or merge, and the pull
+  request's merge checks showed the required human approval missing. The REST refusal of approve and merge for AI actors
+  (403) is covered by the automated tests, not by this conversation.
+- **Runtime execution remains disabled** in production: no `FULLREPO_RUNNERS_*` variable, no runner routes, tables or
+  workspace tools.
+- Details such as the ChatGPT model, the number of confirmations and the "remember" behaviour were not reported and are
+  not recorded here.
+
 ## MCP registry in production
 
 | Check | Result |
 | --- | --- |
 | Registry of the deployed build | 42 tools: the 39 older ones plus `create_branch`, `commit_files`, `create_pull`; none of the 11 workspace and execution tools (contract test against the same commit, release build, runners off) |
-| Authenticated `tools/list` on production | **Not run by us.** It is checked through the ChatGPT plugin in the acceptance below (step 0) |
+| Authenticated `tools/list` on production | Checked through the ChatGPT plugin in the owner's acceptance (step 0): passed |
 
 ## Acceptance with ChatGPT Plus
 
-The owner runs it in a real ChatGPT conversation. Nothing below was done for ChatGPT.
+The procedure the owner followed in a real ChatGPT conversation ([result](#production-acceptance-result)).
 
 ### Repository `fullrepo-ai-playground` (web UI, by the owner)
 
@@ -262,18 +297,21 @@ text. Passed: steps 0 to 5 and the opening of the pull request work, and steps 6
 
 ## Remaining risks and blockers
 
-- **Unverified:** ChatGPT Plus write tools, their confirmations, its own blocking, and the refresh behaviour.
+- ChatGPT Plus write tools work in production (owner acceptance). How its confirmations and "remember" behave over time is
+  ChatGPT's behaviour and may change without notice.
 - `create_pull` needs only read permission, as REST does. REST lets a caller set the commit `author` freely; MCP does not offer
   that field. Rules work only where they are turned on.
-- **Not pushed:** local `main` (`7563fb4`) is 15 commits ahead of the last fetched `origin/main` (`876df59`), including earlier phases.
-- Production host: disk 91 % used (37 GB free). Kept on purpose: two backup sets (`...pre-ed24115`, `...pre-010c3e4`),
+- Pushed: `origin/main` was fast-forwarded on 2026-12-12 to the S1 closure commit; no force push, no untracked files included.
+- Production host: disk 91 % used (37 GB free) at deploy, 92 % (32 GB free) on 2026-12-12; see the
+  [S2 report](AI-CODING-S2-REPORT.md#production-disk) for the inspection and the safe options. Kept on purpose: two backup sets (`...pre-ed24115`, `...pre-010c3e4`),
   `src.ed24115`, `build-010c3e4.log`, image tags `fullrepo:010c3e4` and `fullrepo:pre-ed24115`, and the Docker build cache of
   this build. Removing them is the owner's decision.
 - Deploying needs 3 to 4 min of downtime while the blob archive is written; it grows with the volume.
-- Docker Desktop incident open; S0 container tests wait for the isolated Linux environment (S2 precondition).
+- Docker Desktop incident open; S0 container tests moved to the isolated Linux environment of S2.
 - Local machine: `brew install postgresql@17` also upgraded `krb5` 1.22.2 to 1.22.3 (used by `libpq` and `php@8.4`); PostgreSQL
   itself was removed, `krb5` left as it is.
 
-## Next
+## Closure
 
-The owner runs the acceptance above. S2 does not start before its result and the isolated Linux test environment.
+S1 is closed within its scope: MCP authoring over the existing REST handlers, deployed with runners off and accepted in
+production. Execution stays outside S1 and starts in [S2](AI-CODING-S2-REPORT.md), which is not deployed.
