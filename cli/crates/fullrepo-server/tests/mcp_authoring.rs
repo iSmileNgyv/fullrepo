@@ -13,6 +13,7 @@ const BASE: &[(&str, &[u8])] = &[
     ("src/old.rs", b"old\n"),
     ("infra/a.yml", b"x: 1\n"),
     ("twice.txt", b"same\nsame\n"),
+    ("overlap.txt", b"ababab"),
     ("data.bin", b"a\0b"),
 ];
 
@@ -261,6 +262,7 @@ async fn invalid_changes_commit_nothing() {
         for (change, expected) in [
             (edit("src/a.rs", "missing", "x"), "edit_not_found"),
             (edit("twice.txt", "same", "x"), "edit_ambiguous"),
+            (edit("overlap.txt", "abab", "x"), "edit_ambiguous"),
             (edit("nope.txt", "a", "b"), "file_not_found"),
             (edit("data.bin", "a", "b"), "binary_file"),
             (json!({"path":"a","action":"upsert"}), "invalid_change"),

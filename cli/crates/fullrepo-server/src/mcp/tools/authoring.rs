@@ -146,18 +146,18 @@ pub(super) async fn changes(
                     }
                 };
                 let content = files[index].2.get_or_insert_default();
-                match content.matches(old).count() {
-                    1 => *content = content.replacen(old, new, 1),
-                    0 => {
+                match unique(content, old) {
+                    Ok(at) => content.replace_range(at..at + old.len(), new),
+                    Err(0) => {
                         return Err(invalid(
                             "edit_not_found",
                             format!("{path}: oldText is not in the file; read it again and copy the text exactly"),
                         ))
                     }
-                    count => {
+                    Err(_) => {
                         return Err(invalid(
                             "edit_ambiguous",
-                            format!("{path}: oldText occurs {count} times; add surrounding lines"),
+                            format!("{path}: oldText occurs more than once; add surrounding lines"),
                         ))
                     }
                 }
@@ -171,6 +171,17 @@ pub(super) async fn changes(
             None => json!({"path":path,"action":"delete"}),
         })
         .collect())
+}
+
+/// Where `needle` starts if it occurs exactly once, overlapping occurrences included ("abab" is twice
+/// in "ababab"); otherwise how often it occurs, counting stops at 2.
+fn unique(haystack: &str, needle: &str) -> Result<usize, usize> {
+    let first = haystack.find(needle).ok_or(0usize)?;
+    let next = first + needle.chars().next().map_or(1, char::len_utf8);
+    match haystack[next..].contains(needle) {
+        false => Ok(first),
+        true => Err(2),
+    }
 }
 
 async fn current(
@@ -194,3 +205,18 @@ async fn current(
         .ok_or_else(|| invalid("binary_file", format!("{path}: not a text file")))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::unique;
+
+    #[test]
+    fn edits_need_one_occurrence_overlaps_included() {
+        assert_eq!(unique("a = 1\nb = 2\n", "b = 2"), Ok(6));
+        assert_eq!(unique("ababab", "abab"), Err(2));
+        assert_eq!(unique("aaa", "aa"), Err(2));
+        assert_eq!(unique("same same", "same"), Err(2));
+        assert_eq!(unique("abc", "x"), Err(0));
+        assert_eq!(unique("ğüş ğüş", "ğüş ğ"), Ok(0));
+        assert_eq!(unique("ğğğ", "ğğ"), Err(2));
+    }
+}
