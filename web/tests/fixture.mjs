@@ -41,10 +41,31 @@ const source = [
   'export function dispatchEvent(event: DispatchEvent) {',
   '  return { ...event, attempts: event.attempts + 1 }',
   '}',
+  '',
+  'export interface DeliveryPolicy {',
+  '  maxAttempts: number',
+  '  baseDelayMs: number',
+  '}',
+  '',
+  'const defaultPolicy: DeliveryPolicy = {',
+  '  maxAttempts: 4,',
+  '  baseDelayMs: 250,',
+  '}',
+  '',
+  'export function retryAfter(',
+  '  event: DispatchEvent,',
+  '  policy = defaultPolicy,',
+  '): number | null {',
+  '  if (event.attempts >= policy.maxAttempts) return null',
+  '',
+  '  // Double the delay after each failed delivery.',
+  '  return policy.baseDelayMs * 2 ** event.attempts',
+  '}',
 ].join('\n')
 const entries = {
   '': [treeEntry('docs', 'DIR'), treeEntry('src', 'DIR'), treeEntry('large', 'DIR'), treeEntry('.editorconfig'),
-    treeEntry('README.md'), treeEntry('package.json'), treeEntry('tsconfig.json')],
+    treeEntry('README.md'), treeEntry('Dockerfile'), treeEntry('package.json'), treeEntry('tsconfig.json')],
+  docs: [treeEntry('docs/delivery.md')],
   src: [treeEntry('src/dispatch.ts'), treeEntry('src/delivery config.ts'), treeEntry('src/literal%20.ts'), treeEntry('src/transport.ts')],
   large: Array.from({ length: 850 }, (_, index) => treeEntry(`large/entry-${index}.ts`)),
 }
@@ -67,7 +88,7 @@ const data = {
   })) },
   '/path-rules/effective': { rules: [] },
   '/outline': { path: 'src/dispatch.ts', ref, commit: head, indexed: true, status: 'text',
-    symbols: [{ name: 'DispatchEvent', kind: 'interface', line: 1 }, { name: 'dispatchEvent', kind: 'function', line: 7 }] },
+    symbols: [{ name: 'DispatchEvent', kind: 'interface', line: 1 }, { name: 'dispatchEvent', kind: 'function', line: 7 }, { name: 'DeliveryPolicy', kind: 'interface', line: 11 }, { name: 'retryAfter', kind: 'function', line: 21 }] },
   '/findings': { findings: [], nextBefore: null },
   '/automation-runs': { runs: [] },
   '/automations': { automations: [] },
@@ -147,6 +168,11 @@ async function handle(req, res) {
       return send({ message: 'File not found: ' + file }, 404)
     }
     res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'X-Fullrepo-Commit': head })
+    if (file === 'Dockerfile') return res.end('FROM node:22-slim\nWORKDIR /app\nCOPY . .\nRUN npm ci\nCMD ["npm", "start"]\n')
+    if (file === 'package.json') return res.end('{"name":"orbit-api","scripts":{"test":"node --test"}}\n')
+    if (file === 'tsconfig.json') return res.end('{"compilerOptions":{"strict":true,"target":"ES2022"}}\n')
+    if (file === '.editorconfig') return res.end('root = true\n[*]\nindent_style = space\nindent_size = 2\n')
+    if (file === 'docs/delivery.md') return res.end('# Event delivery\n\nDelivery retries keep the original event ID.\n')
     return res.end(file === 'README.md'
       ? '# Orbit API\n\nOrbit API receives, validates, and dispatches platform events.\n\n## Development\n\nRun `npm test` to check the delivery contract.'
       : file === 'src/transport.ts' ? Array.from({ length: 1600 }, (_, index) => `// Transport record ${index + 1}`).join('\n') : source)

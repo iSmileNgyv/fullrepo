@@ -18,9 +18,10 @@ interface Item {
   to: string
 }
 
-export function QuickSearch({ repository, commands }: {
+export function QuickSearch({ repository, commands, workbench }: {
   repository?: { key: string; branch: string }
   commands: NavItem[]
+  workbench?: boolean
 }) {
   const router = useRouter()
   const trigger = useRef<HTMLButtonElement>(null)
@@ -115,7 +116,7 @@ export function QuickSearch({ repository, commands }: {
       <Dialog.Root open={open} onOpenChange={close}>
         <Dialog.Portal>
           <Dialog.Overlay className="dialog-overlay" />
-          <Dialog.Content className="command-dialog" onCloseAutoFocus={(event) => { event.preventDefault(); trigger.current?.focus() }}>
+          <Dialog.Content className={workbench ? "command-dialog workbench-palette" : "command-dialog"} onCloseAutoFocus={(event) => { event.preventDefault(); trigger.current?.focus() }}>
             <Dialog.Title className="sr-only">Command palette</Dialog.Title>
             <Dialog.Description className="sr-only">Navigate FullRepo or search repository content.</Dialog.Description>
             <Command label="FullRepo commands" shouldFilter={false}>

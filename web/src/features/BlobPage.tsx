@@ -4,12 +4,14 @@ import { useMemo, useState } from 'react'
 import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { useQuery } from '@tanstack/react-query'
-import { FileText, History, ListTree, Lock, Users } from 'lucide-react'
+import { Braces, Download, History, ListTree, Lock, SquareFunction, Users } from 'lucide-react'
 import { api, pathAccess, rawUrl } from '../lib/api'
 import { baseName, formatBytes } from '../lib/format'
 import { useFindings } from '../lib/queries'
 import { blameUrl, commitsUrl, findingsUrl } from '../lib/refs'
 import { SplitView } from '../components/SplitView'
+import { SourceWorkspace } from '../components/SourceWorkspace'
+import { FileGlyph, fileTypeLabel } from '../components/FileGlyph'
 import { Breadcrumb, LatestCommit, useRefPath, useSwitchRef } from '../components/codeParts'
 import { FindingSeverityBadge, FindingStatusBadge } from '../components/findingParts'
 import { useRepoCtx } from '../components/RepoLayout'
@@ -68,7 +70,10 @@ function OutlinePanel({ repo, path, refName, onSymbol }: { repo: string; path: s
             className="flex min-w-0 flex-1 items-baseline gap-2 px-3 py-0.5 text-fg hover:no-underline"
             title={`${s.kind} ${s.name}, line ${s.line}`}
           >
-            <span className="w-14 shrink-0 text-[10px] uppercase text-muted">{s.kind}</span>
+            <span className="shrink-0 self-center text-accent" aria-hidden>
+              {s.kind === 'function' || s.kind === 'method' ? <SquareFunction size={13} /> : <Braces size={13} />}
+            </span>
+            <span className="sr-only">{s.kind}</span>
             <span className="min-w-0 flex-1 truncate font-mono text-xs">{s.name}</span>
             <span className="text-xs text-muted">{s.line}</span>
           </a>
@@ -195,61 +200,45 @@ export default function BlobPage() {
   const lineCount = text ? text.split('\n').length - Number(text.endsWith('\n')) : null
 
   return (
-    <div>
-      <div className="mb-3 flex flex-wrap items-center gap-3">
+    <SourceWorkspace repo={key} refName={ref} path={path} isFile ready={ready}>
+      <div className="source-toolbar">
         <RefSelector refs={refs} current={ref} onSelect={(r) => switchRef(r, path)} />
         <Breadcrumb repo={key} name={info.name} refName={ref} path={path} isFile />
       </div>
       {file.isSuccess && <FileFindings repo={key} branch={ref} path={path} />}
-      <Box>
-        <LatestCommit repo={key} refName={ref} path={path} />
-        <div className="flex flex-wrap items-center gap-2 border-b border-line bg-subtle px-3 py-1.5 text-xs text-muted">
-          <FileText className="h-4 w-4" aria-hidden />
-          <span className="font-medium text-fg">{baseName(path)}</span>
-          {lineCount !== null && <span>{lineCount} lines</span>}
-          {bytes && <span>· {formatBytes(bytes.byteLength)}</span>}
-          {locked && (
-            <span className="flex items-center gap-1 text-warn" title="This path is protected by a path rule">
-              <Lock className="h-3.5 w-3.5" aria-hidden />
-              You can&apos;t change this file
-            </span>
-          )}
-          <span className="flex-1" />
-          <button
-            type="button"
-            className={btn}
-            onClick={() => setShowOutline((v) => !v)}
-            aria-expanded={showOutline}
-            disabled={!bytes || binary}
-          >
-            <ListTree className="h-3.5 w-3.5" aria-hidden />
-            Outline
-          </button>
-          <button type="button" className={btn} onClick={openRaw} disabled={!bytes}>
-            Raw
-          </button>
-          <a className={`${btn} hover:no-underline`} href={rawUrl(key, path, ref)} download={baseName(path)}>
-            Download
-          </a>
-          <Link className={`${btn} hover:no-underline`} href={blameUrl(key, ref, path)}>
-            <Users className="h-3.5 w-3.5" aria-hidden />
-            Blame
-          </Link>
-          <Link className={`${btn} hover:no-underline`} href={commitsUrl(key, ref, path)}>
-            <History className="h-3.5 w-3.5" aria-hidden />
-            History
-          </Link>
+      <div className="source-editor">
+        <div className="editor-tabs">
+          <h1 className="editor-active-file" title={path}>
+            <FileGlyph path={path} />
+            <span className="truncate">{baseName(path) || 'Source'}</span>
+          </h1>
+          <div className="editor-tools" aria-label="File actions">
+            <button type="button" onClick={() => setShowOutline((v) => !v)} aria-expanded={showOutline} disabled={!bytes || binary}>
+              <ListTree size={15} aria-hidden /> Outline
+            </button>
+            <button type="button" onClick={openRaw} disabled={!bytes}>Raw</button>
+            <a href={rawUrl(key, path, ref)} download={baseName(path)}><Download size={14} aria-hidden /> Download</a>
+            <Link href={blameUrl(key, ref, path)}><Users size={14} aria-hidden /> Blame</Link>
+            <Link href={commitsUrl(key, ref, path)}><History size={14} aria-hidden /> History</Link>
+          </div>
         </div>
         {showOutline && bytes && !binary ? (
-          <SplitView label="Resize outline and source" aside={
-            <aside aria-label="Outline and dependencies">
+          <SplitView label="Resize outline and source" side="end" size="205px" className="editor-split" aside={
+            <aside className="editor-inspector" aria-label="Outline and dependencies">
               <SidePanel key={path} repo={key} path={path} refName={ref} />
             </aside>
           }>
-            {body}
+            <div className="editor-code">{body}</div>
           </SplitView>
-        ) : body}
-      </Box>
-    </div>
+        ) : <div className="editor-code">{body}</div>}
+        <div className="editor-status">
+          <span className="font-medium text-fg">{fileTypeLabel(path)}</span>
+          {lineCount !== null && <span>{lineCount} lines</span>}
+          {bytes && <span>{formatBytes(bytes.byteLength)}</span>}
+          {locked && <span className="flex items-center gap-1 text-warn"><Lock size={13} aria-hidden /> Read-only path</span>}
+        </div>
+        <LatestCommit repo={key} refName={ref} path={path} showHistory={false} />
+      </div>
+    </SourceWorkspace>
   )
 }

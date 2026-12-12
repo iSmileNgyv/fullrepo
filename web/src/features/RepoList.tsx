@@ -7,10 +7,10 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { toast } from 'sonner'
 import { useRouter } from 'next/navigation'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowUpRight, BookMarked, GitBranch, Globe, Lock, Plus, Search, X } from 'lucide-react'
+import { ArrowRight, ArrowUpDown, GitBranch, Globe, Layers3, Lock, Plus, Search, X } from 'lucide-react'
 import { api } from '../lib/api'
 import { timeAgo } from '../lib/format'
-import { Badge, Box, btn, btnPrimary, Empty, ErrorBox, input, Skeleton } from '../components/ui'
+import { btn, Empty, ErrorBox, input, Skeleton } from '../components/ui'
 
 function NewRepositoryDialog({ onClose }: { onClose: () => void }) {
   const { push: navigate } = useRouter()
@@ -40,7 +40,7 @@ function NewRepositoryDialog({ onClose }: { onClose: () => void }) {
     <Dialog.Root open onOpenChange={(open) => { if (!open) onClose() }}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="form-dialog">
+        <Dialog.Content className="form-dialog workbench-palette">
           <form onSubmit={submit} className="p-5">
             <div className="mb-3 flex items-center justify-between">
               <Dialog.Title className="text-base font-semibold">New repository</Dialog.Title>
@@ -86,7 +86,7 @@ function NewRepositoryDialog({ onClose }: { onClose: () => void }) {
           <button type="button" className={btn} onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className={btnPrimary} disabled={create.isPending}>
+          <button type="submit" className="pilot-button pilot-button--primary" disabled={create.isPending}>
             Create repository
           </button>
         </div>
@@ -97,64 +97,89 @@ function NewRepositoryDialog({ onClose }: { onClose: () => void }) {
   )
 }
 
+const filters = [
+  { key: 'all', label: 'All repositories' },
+  { key: 'private', label: 'Private' },
+  { key: 'public', label: 'Public' },
+] as const
+
 export default function RepoList() {
   const repos = useQuery({ queryKey: ['repositories'], queryFn: api.repositories })
   const [filter, setFilter] = useState('')
+  const [visibility, setVisibility] = useState<(typeof filters)[number]['key']>('all')
+  const [sort, setSort] = useState<'activity' | 'name'>('activity')
   const [creating, setCreating] = useState(false)
   const q = filter.trim().toLowerCase()
   const shown = (repos.data ?? [])
+    .filter((r) => visibility === 'all' || r.privateRepo === (visibility === 'private'))
     .filter((r) => !q || r.name.toLowerCase().includes(q) || (r.description ?? '').toLowerCase().includes(q))
-    .sort((a, b) => a.name.localeCompare(b.name))
+    .sort((a, b) => {
+      const byDate = Date.parse(b.updatedAt ?? b.createdAt) - Date.parse(a.updatedAt ?? a.createdAt)
+      return (sort === 'activity' ? byDate : 0) || a.name.localeCompare(b.name)
+    })
 
   return (
-    <section className="max-w-6xl">
-      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="page-title">Repositories</h1>
-          <p className="mt-1 text-sm text-muted">Browse source, review changes, and manage repository access.</p>
-        </div>
-        <button type="button" className={btnPrimary} onClick={() => setCreating(true)}>
-          <Plus className="h-4 w-4" aria-hidden /> New repository
+    <section className="pilot-content catalog">
+      <header className="catalog-heading">
+        <h1 className="workbench-title">Repositories</h1>
+        <button type="button" className="pilot-button pilot-button--primary" onClick={() => setCreating(true)}>
+          <Plus size={16} aria-hidden /> New repository
         </button>
-      </div>
-      <div className="mb-3 flex items-center justify-between gap-3">
-        <div className="relative max-w-sm flex-1">
-          <Search className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-muted" aria-hidden />
-          <input className={`${input} pl-8`} placeholder="Filter repositories…" value={filter}
-            onChange={(event) => setFilter(event.target.value)} aria-label="Find a repository" />
+      </header>
+      <div className="catalog-toolbar">
+        <div className="catalog-filters" role="group" aria-label="Repository visibility">
+          {filters.map(({ key, label }) => (
+            <button key={key} type="button" aria-pressed={visibility === key} onClick={() => setVisibility(key)}>{label}</button>
+          ))}
         </div>
-        {repos.data && <span className="text-xs text-muted">{shown.length} {shown.length === 1 ? 'repository' : 'repositories'}</span>}
+        <div className="catalog-controls">
+          <label className="catalog-search">
+            <Search size={15} aria-hidden />
+            <input placeholder="Filter repositories…" value={filter}
+              onChange={(event) => setFilter(event.target.value)} aria-label="Find a repository" />
+          </label>
+          <label className="catalog-sort">
+            <ArrowUpDown size={14} aria-hidden />
+            <select value={sort} onChange={(event) => setSort(event.target.value === 'name' ? 'name' : 'activity')} aria-label="Sort repositories">
+              <option value="activity">Recently updated</option>
+              <option value="name">Name A–Z</option>
+            </select>
+          </label>
+        </div>
       </div>
       {repos.isPending ? <Skeleton label="Loading repositories" /> : repos.isError ? (
         <ErrorBox error={repos.error} />
-      ) : shown.length === 0 ? (
-        <Box><Empty>{q ? 'No repositories match your search.' : 'No repositories yet.'}</Empty></Box>
       ) : (
-        <Box>
-          <div className="hidden items-center justify-between border-b border-line bg-subtle px-4 py-2 text-xs font-medium text-muted sm:flex">
-            <span>Repository</span><span>Last updated</span>
+        <div className="catalog-results">
+          <div className="catalog-labels" aria-hidden>
+            <span>Repository <span className="catalog-count">{shown.length}</span></span>
+            <span>Branch</span><span>Updated</span><span />
           </div>
-          <ul className="divide-y divide-line">
-            {shown.map((r) => (
-              <li key={r.id}>
-                <Link href={`/${encodeURIComponent(r.key)}`} className="flex min-w-0 items-start gap-3 p-3 text-fg hover:bg-subtle hover:no-underline sm:px-4">
-                  <span className="repo-mark"><BookMarked size={17} aria-hidden /></span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold wrap-anywhere">{r.name}</span>
-                      <Badge>{r.privateRepo ? <Lock size={11} aria-hidden /> : <Globe size={11} aria-hidden />}{r.privateRepo ? 'Private' : 'Public'}</Badge>
-                      {r.defaultBranch && <span className="hidden items-center gap-1 font-mono text-xs text-muted md:inline-flex"><GitBranch size={12} aria-hidden />{r.defaultBranch}</span>}
+          {shown.length === 0 ? <Empty>{q || visibility !== 'all' ? 'No repositories match these filters.' : 'No repositories yet.'}</Empty> : (
+            <ul>
+              {shown.map((r) => (
+                <li key={r.id}>
+                  <Link href={`/${encodeURIComponent(r.key)}`} className="catalog-row" prefetch={false}>
+                    <div className="catalog-repo">
+                      <span className="catalog-repo-mark"><Layers3 size={19} aria-hidden /></span>
+                      <div className="min-w-0">
+                        <div className="catalog-repo-name">
+                          <span>{r.name}</span>
+                          <span className="pilot-badge">{r.privateRepo ? <Lock size={11} aria-hidden /> : <Globe size={11} aria-hidden />}{r.privateRepo ? 'Private' : 'Public'}</span>
+                        </div>
+                        {r.description && <p>{r.description}</p>}
+                        <span className="catalog-mobile-meta">{r.defaultBranch && `${r.defaultBranch} · `}{timeAgo(r.updatedAt ?? r.createdAt)}</span>
+                      </div>
                     </div>
-                    {r.description && <p className="mt-0.5 wrap-anywhere text-sm text-muted">{r.description}</p>}
-                    <div className="mt-1 text-xs text-muted sm:hidden">Updated {timeAgo(r.updatedAt ?? r.createdAt)}</div>
-                  </div>
-                  <span className="hidden shrink-0 self-center text-xs text-muted sm:inline">{timeAgo(r.updatedAt ?? r.createdAt)}</span>
-                  <ArrowUpRight size={15} className="shrink-0 self-center text-muted" aria-hidden />
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </Box>
+                    <span className="catalog-branch">{r.defaultBranch && <><GitBranch size={13} aria-hidden /><span className="truncate">{r.defaultBranch}</span></>}</span>
+                    <span className="catalog-updated">{timeAgo(r.updatedAt ?? r.createdAt)}</span>
+                    <ArrowRight size={15} className="catalog-arrow" aria-hidden />
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
       {creating && <NewRepositoryDialog onClose={() => setCreating(false)} />}
     </section>

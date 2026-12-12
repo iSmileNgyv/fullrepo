@@ -1,5 +1,5 @@
-import TreePage from '../../../features/TreePage'
+import RepoOverview from '../../../features/RepoOverview'
 
 export default function Route() {
-  return <TreePage />
+  return <RepoOverview />
 }

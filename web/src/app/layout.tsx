@@ -3,6 +3,7 @@ import { Suspense } from 'react'
 import '@fontsource-variable/geist'
 import '@fontsource-variable/geist-mono'
 import '../index.css'
+import '../workbench.css'
 import { Providers } from './providers'
 import { Skeleton } from '../components/ui'
 

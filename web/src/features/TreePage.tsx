@@ -4,7 +4,7 @@ import { lazy, Suspense, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import Link from 'next/link'
 import { useQuery } from '@tanstack/react-query'
-import { BookOpen, File as FileIcon, Folder, Search } from 'lucide-react'
+import { BookOpen, Folder, Search } from 'lucide-react'
 import { api } from '../lib/api'
 import type { TreeEntry } from '../lib/api'
 import { baseName, firstLine, timeAgo } from '../lib/format'
@@ -12,6 +12,8 @@ import { blobUrl, treeUrl } from '../lib/refs'
 import { Breadcrumb, LatestCommit, useRefPath, useSwitchRef } from '../components/codeParts'
 import { useRepoCtx } from '../components/RepoLayout'
 import { RefSelector } from '../components/RefSelector'
+import { FileGlyph } from '../components/FileGlyph'
+import { SourceWorkspace } from '../components/SourceWorkspace'
 import { Box, CopyButton, Empty, ErrorBox, input, Skeleton, Spinner } from '../components/ui'
 
 const Markdown = lazy(() => import('../components/Markdown'))
@@ -40,7 +42,7 @@ function LastCommitCell({ repo, refName, entry, enabled }: { repo: string; refNa
   )
 }
 
-function Readme({ repo, refName, entries }: { repo: string; refName: string; entries: TreeEntry[] }) {
+export function Readme({ repo, refName, entries }: { repo: string; refName: string; entries: TreeEntry[] }) {
   const readme = entries.find((e) => e.type === 'FILE' && /^readme(\.(md|markdown))?$/i.test(e.name))
   const q = useQuery({
     queryKey: ['readme', repo, refName, readme?.path, readme?.blobHash],
@@ -77,7 +79,7 @@ function Readme({ repo, refName, entries }: { repo: string; refName: string; ent
 }
 
 /** Shown instead of the tree while the repository has no branches yet. */
-function EmptyRepo({ repo }: { repo: string }) {
+export function EmptyRepo({ repo }: { repo: string }) {
   const server = window.location.origin
   const steps = [
     `fr login ${server}`,
@@ -139,7 +141,7 @@ function DirectoryTable({ repo, refName, path, entries }: { repo: string; refNam
       <tr key={entry.path} className="h-9 border-b border-line hover:bg-subtle" aria-rowindex={index + 1}>
         <td className="w-[45%] px-3 sm:w-[35%]">
           <Link prefetch={false} href={directory ? treeUrl(repo, refName, entry.path) : blobUrl(repo, refName, entry.path)} className="flex items-center gap-2 text-fg">
-            {directory ? <Folder size={16} className="shrink-0 text-accent" aria-hidden /> : <FileIcon size={16} className="shrink-0 text-muted" aria-hidden />}
+            <FileGlyph path={entry.path} folder={directory} />
             <span className="truncate" title={entry.name}>{baseName(entry.name)}</span>
           </Link>
         </td>
@@ -188,12 +190,13 @@ export default function TreePage() {
   if (empty) return <EmptyRepo repo={key} />
 
   return (
-    <div>
-      <div className="mb-3 flex flex-wrap items-center gap-3">
+    <SourceWorkspace repo={key} refName={ref} path={path} ready={ready}>
+      <h1 className="sr-only">{path ? `Source directory ${path}` : `${info.name} source`}</h1>
+      <div className="source-toolbar">
         <RefSelector refs={refs} current={ref} onSelect={(r) => switchRef(r, path)} />
         <Breadcrumb repo={key} name={info.name} refName={ref} path={path} />
       </div>
-      <Box>
+      <Box className="source-directory">
         <LatestCommit repo={key} refName={ref} path={path} />
         {!ready || tree.isPending ? (
           <Skeleton label="Loading directory" />
@@ -206,6 +209,6 @@ export default function TreePage() {
         )}
       </Box>
       {tree.data && <Readme repo={key} refName={ref} entries={tree.data.entries} />}
-    </div>
+    </SourceWorkspace>
   )
 }

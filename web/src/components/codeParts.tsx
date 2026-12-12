@@ -75,7 +75,7 @@ export function CommitMeta({ c }: { c: CommitSnapshot }) {
 }
 
 /** The "latest commit" strip above file tables. */
-export function LatestCommit({ repo, refName, path }: { repo: string; refName: string; path: string }) {
+export function LatestCommit({ repo, refName, path, showHistory = true }: { repo: string; refName: string; path: string; showHistory?: boolean }) {
   const q = useQuery({
     queryKey: ['latest', repo, refName],
     queryFn: async () => {
@@ -91,11 +91,11 @@ export function LatestCommit({ repo, refName, path }: { repo: string; refName: s
   })
   const c = q.data
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-subtle px-3 py-2 text-sm">
+    <div className="latest-commit flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-subtle px-3 py-2 text-sm">
       {c ? (
         <>
           <CommitMeta c={c} />
-          <Link href={commitUrl(repo, c.id)} className="min-w-0 flex-1 truncate text-fg">
+          <Link href={commitUrl(repo, c.id)} className="latest-commit-message min-w-0 flex-1 truncate text-fg" title={firstLine(c.message)}>
             {firstLine(c.message)}
           </Link>
           <span className="flex items-center gap-1 font-mono text-xs text-muted">
@@ -109,10 +109,10 @@ export function LatestCommit({ repo, refName, path }: { repo: string; refName: s
       ) : (
         <span className="flex-1 text-muted">{q.isPending ? 'Loading…' : 'No commits yet'}</span>
       )}
-      <Link href={commitsUrl(repo, refName, path)} className="flex items-center gap-1 text-fg">
+      {showHistory && <Link href={commitsUrl(repo, refName, path)} className="flex items-center gap-1 text-fg">
         <History className="h-4 w-4" aria-hidden />
         History
-      </Link>
+      </Link>}
     </div>
   )
 }

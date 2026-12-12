@@ -6,7 +6,7 @@ import Image from 'next/image'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import * as Dialog from '@radix-ui/react-dialog'
-import { BookMarked, ChevronRight, LogOut, Menu, Moon, PanelLeft, Plug, Sun, X } from 'lucide-react'
+import { BookMarked, ChevronRight, Layers3, LogOut, Menu, Moon, PanelLeft, Plug, Sparkles, Sun, X } from 'lucide-react'
 import { useTheme } from 'next-themes'
 import { logoutUrl } from '../lib/api'
 import { useSelf } from '../lib/queries'
@@ -39,8 +39,9 @@ export function ThemeToggle() {
   )
 }
 
-export function WorkspaceFrame({ children, groups, repository }: {
+export function WorkspaceFrame({ children, groups, repository, pilot }: {
   children: ReactNode
+  pilot?: 'catalog' | 'overview' | 'source'
   groups?: { label: string; items: NavItem[] }[]
   repository?: { key: string; name: string; branch: string; searchable: boolean }
 }) {
@@ -55,18 +56,20 @@ export function WorkspaceFrame({ children, groups, repository }: {
   const current = groups?.flatMap((group) => group.items).find((item) => item.on)
   const workspace = [
     { to: '/', label: 'Repositories', icon: BookMarked, on: pathname === '/' },
-    { to: '/connect', label: 'Connect AI', icon: Plug, on: pathname === '/connect' },
+    { to: '/connect', label: 'Connect AI', icon: pilot ? Sparkles : Plug, on: pathname === '/connect' },
   ]
   const navigation = [{ label: 'Workspace', items: workspace }, ...(groups ?? [])]
   const sidebar = (
     <>
-      <Link href="/" className="sidebar-brand" onClick={() => setMobileOpen(false)}><Brand /></Link>
+      <Link href="/" className="sidebar-brand" onClick={() => setMobileOpen(false)}>
+        {pilot ? <span className="brand workbench-brand"><span className="workbench-emblem"><Layers3 size={18} strokeWidth={2} aria-hidden /></span><span>FullRepo</span></span> : <Brand />}
+      </Link>
       <nav aria-label="Workspace navigation" className="sidebar-scroll">
         {navigation.map((group) => (
           <div key={group.label} className="sidebar-group">
             <div className="sidebar-label">{group.label}</div>
             {group.items.map(({ label, to, icon: Icon, on }) => (
-              <Link key={label} href={to} prefetch={false} title={label} aria-current={on ? 'page' : undefined} className="sidebar-link" onClick={() => setMobileOpen(false)}>
+              <Link key={label} href={to} prefetch={false} title={label} aria-current={on ? 'page' : undefined} className="sidebar-link" aria-label={pilot ? label : undefined} onClick={() => setMobileOpen(false)}>
                 <Icon size={16} aria-hidden />
                 <span>{label}</span>
               </Link>
@@ -82,7 +85,7 @@ export function WorkspaceFrame({ children, groups, repository }: {
     </>
   )
   return (
-    <div className="workspace-frame" data-collapsed={collapsed}>
+    <div className={`workspace-frame ${pilot ? `workbench workbench--${pilot}` : ''}`} data-collapsed={collapsed}>
       <a href="#workspace-main" className="skip-link">Skip to content</a>
       <aside className="desktop-sidebar">{sidebar}</aside>
       <div className="min-w-0">
@@ -93,7 +96,7 @@ export function WorkspaceFrame({ children, groups, repository }: {
             </Dialog.Trigger>
             <Dialog.Portal>
               <Dialog.Overlay className="dialog-overlay" />
-              <Dialog.Content className="mobile-sidebar">
+              <Dialog.Content className={pilot ? "mobile-sidebar workbench-drawer" : "mobile-sidebar"}>
                 <Dialog.Title className="sr-only">Workspace navigation</Dialog.Title>
                 <Dialog.Description className="sr-only">Choose a workspace or repository page.</Dialog.Description>
                 <Dialog.Close className="icon-button absolute right-3 top-3" aria-label="Close navigation"><X size={18} /></Dialog.Close>
@@ -121,7 +124,7 @@ export function WorkspaceFrame({ children, groups, repository }: {
               </>
             ) : <span>{pathname === '/connect' ? 'Connect AI' : 'Repositories'}</span>}
           </div>
-          <QuickSearch repository={repository?.searchable ? repository : undefined} commands={[...workspace, ...(groups?.flatMap((group) => group.items) ?? [])]} />
+          <QuickSearch workbench={!!pilot} repository={repository?.searchable ? repository : undefined} commands={[...workspace, ...(groups?.flatMap((group) => group.items) ?? [])]} />
           <ThemeToggle />
         </header>
         <main id="workspace-main" className="workspace-main">{children}</main>
@@ -140,7 +143,9 @@ export interface NavItem {
 /** Rust remains responsible for authentication. The API client handles login redirects on 401. */
 export function AppShell({ children }: { children: ReactNode }) {
   const self = useSelf()
-  if (self.isPending) return <WorkspaceFrame><Skeleton /></WorkspaceFrame>
-  if (self.isError) return <WorkspaceFrame><ErrorBox error={self.error} /></WorkspaceFrame>
+  const pathname = usePathname()
+  const pilot = pathname === '/' ? 'catalog' : undefined
+  if (self.isPending) return <WorkspaceFrame pilot={pilot}><Skeleton /></WorkspaceFrame>
+  if (self.isError) return <WorkspaceFrame pilot={pilot}><ErrorBox error={self.error} /></WorkspaceFrame>
   return children
 }
