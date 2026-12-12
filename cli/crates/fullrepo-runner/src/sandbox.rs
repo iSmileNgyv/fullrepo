@@ -1,14 +1,19 @@
 //! Workspaces as locked-down containers, driven through the container engine's CLI.
 //!
 //! Nothing of the host is mounted: the workspace is a size-limited in-memory file system inside the
-//! container, files go in and out through a helper that runs there as the same unprivileged user,
-//! and there is no network. The runner's key and connection stay in the runner process.
+//! container, files go in and out through `fullrepo-helper`, which the approved images carry and
+//! which runs there as the same unprivileged user, and there is no network. The runner's key and
+//! connection stay in the runner process.
 
 use crate::{
+    egress,
     identity::Policy,
-    protocol::{check_path, valid_id, JobError, LOG_CHUNK_BYTES, MAX_FILE_BYTES},
+    protocol::{
+        check_path, valid_id, JobError, LOG_CHUNK_BYTES, MAX_MESSAGE_BYTES, PROXY_VARIABLES,
+    },
 };
 use anyhow::{bail, ensure, Context, Result};
+use fullrepo_sandbox_helper as helper;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -21,14 +26,15 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-const ROOT: &str = "/workspace";
+const ROOT: &str = helper::ROOT;
 const USER: &str = "10001:10001";
+/// What a helper call may print: a result message must still fit.
+const HELPER_OUTPUT: u64 = (MAX_MESSAGE_BYTES - 64 * 1024) as u64;
 const ENGINE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Room for a kill command when the workspace used up its process limit.
 const SPARE_PIDS: u64 = 16;
 /// PID 1 ignores signals from inside, restarts its sleep when everything is killed and reaps orphans.
 const IDLE: &str = "while :; do sleep 3600 & wait; done";
-const FILE_HELPER: &str = include_str!("file_helper.py");
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -37,6 +43,7 @@ pub struct Limits {
     pub memory_mb: u64,
     pub pids: u64,
     pub disk_mb: u64,
+    pub tmp_mb: u64,
 }
 
 impl Limits {
@@ -54,6 +61,7 @@ impl Limits {
             memory_mb: pick(self.memory_mb, policy.memory_mb),
             pids: pick(self.pids, policy.pids),
             disk_mb: pick(self.disk_mb, policy.disk_mb),
+            tmp_mb: pick(self.tmp_mb, policy.tmp_mb),
         }
     }
 }
@@ -64,6 +72,21 @@ pub struct Workspace {
     pub container: String,
     pub expires: i64,
     pub running: bool,
+    /// The workspace's network policy: `none` or `registries`.
+    pub network: String,
+}
+
+/// One command.
+pub struct ExecRequest<'a> {
+    pub command: &'a str,
+    pub timeout_s: u64,
+    /// Relative to the workspace root; empty: the root.
+    pub cwd: &'a str,
+    pub env: serde_json::Map<String, Value>,
+    /// Through the egress bridge (`registries` workspaces only).
+    pub network: bool,
+    /// Output kept, at most the policy's.
+    pub log_bytes: usize,
 }
 
 pub struct Sandbox {
@@ -115,7 +138,7 @@ async fn run(host: &str, args: &[&str], stdin: &[u8]) -> Result<Output> {
         let stderr = child.stderr.take().context("stderr")?;
         let (mut out, mut err) = (Vec::new(), Vec::new());
         // Output of a sandbox process is untrusted: read at most a Base64 file and some JSON.
-        let mut stdout = stdout.take(4 * MAX_FILE_BYTES as u64);
+        let mut stdout = stdout.take(HELPER_OUTPUT);
         let mut stderr = stderr.take(16 * 1024);
         let (_, read, errors) = tokio::join!(
             async move {
@@ -163,6 +186,7 @@ fn create_args(
     expires: i64,
     limits: &Limits,
     image: &str,
+    network: &str,
 ) -> Vec<String> {
     let memory = format!("{}m", limits.memory_mb);
     let mut args: Vec<String> = ["run", "--detach", "--pull=never", "--log-driver=none"]
@@ -173,6 +197,7 @@ fn create_args(
         format!("--label=fullrepo.runner={runner}"),
         format!("--label=fullrepo.workspace={id}"),
         format!("--label=fullrepo.expires={expires}"),
+        format!("--label=fullrepo.network={network}"),
         "--hostname=workspace".into(),
         "--network=none".into(),
         "--ipc=private".into(),
@@ -188,11 +213,15 @@ fn create_args(
         "--ulimit=core=0".into(),
         "--ulimit=nofile=1024:1024".into(),
         "--shm-size=8m".into(),
+        // exec: compiled programs and build scripts run here. nosuid and nodev stay.
         format!(
-            "--tmpfs={ROOT}:rw,nosuid,nodev,size={}m,uid=10001,gid=10001,mode=0700",
+            "--tmpfs={ROOT}:rw,exec,nosuid,nodev,size={}m,uid=10001,gid=10001,mode=0700",
             limits.disk_mb
         ),
-        "--tmpfs=/tmp:rw,nosuid,nodev,size=16m,mode=1777".into(),
+        format!(
+            "--tmpfs=/tmp:rw,exec,nosuid,nodev,size={}m,mode=1777",
+            limits.tmp_mb
+        ),
         "--env=HOME=/tmp".into(),
         "--entrypoint=/bin/sh".into(),
         image.into(),
@@ -286,18 +315,16 @@ fn verify_container(inspect: &Value, limits: &Limits) -> std::result::Result<(),
         "CPU limit",
     );
     expect(config["User"] == USER, "user");
-    expect(
-        host["Tmpfs"][ROOT]
-            .as_str()
-            .is_some_and(|options| options.contains(&format!("size={}m", limits.disk_mb))),
-        "workspace size",
-    );
-    expect(
-        host["Tmpfs"]["/tmp"]
-            .as_str()
-            .is_some_and(|options| options.contains("size=16m")),
-        "/tmp size",
-    );
+    let tmpfs = |path: &str, size: u64| {
+        host["Tmpfs"][path].as_str().is_some_and(|options| {
+            let options: Vec<&str> = options.split(',').collect();
+            options.contains(&format!("size={size}m").as_str())
+                && options.contains(&"nosuid")
+                && options.contains(&"nodev")
+        })
+    };
+    expect(tmpfs(ROOT, limits.disk_mb), "workspace size or options");
+    expect(tmpfs("/tmp", limits.tmp_mb), "/tmp size or options");
     expect(
         host["ShmSize"].as_u64() == Some(8 * 1024 * 1024),
         "shared memory size",
@@ -380,10 +407,7 @@ impl Sandbox {
         if !separated && !self.policy.allow_rootful_engine {
             bail!("The container engine runs as root on this host; use a rootless engine or set allow_rootful_engine");
         }
-        ensure!(
-            self.policy.network == "none",
-            "Only the network policy \"none\" is supported"
-        );
+        self.policy.check()?;
         // One engine, one runner: workspaces of different owners never share an engine.
         let others = checked(
             self.host(),
@@ -419,7 +443,7 @@ impl Sandbox {
     pub async fn list(&self) -> Result<Vec<Workspace>> {
         let filter = format!("--filter=label=fullrepo.runner={}", self.runner_id);
         let text = checked(self.host(), &["ps", "--all", "--no-trunc", &filter,
-            "--format={{.ID}}\t{{.Label \"fullrepo.workspace\"}}\t{{.Label \"fullrepo.expires\"}}\t{{.State}}"]).await?;
+            "--format={{.ID}}\t{{.Label \"fullrepo.workspace\"}}\t{{.Label \"fullrepo.expires\"}}\t{{.State}}\t{{.Label \"fullrepo.network\"}}"]).await?;
         Ok(text
             .lines()
             .filter_map(|line| {
@@ -429,6 +453,10 @@ impl Sandbox {
                     id: fields.next()?.into(),
                     expires: fields.next()?.parse().ok()?,
                     running: fields.next()? == "running",
+                    network: match fields.next() {
+                        Some("registries") => "registries".into(),
+                        _ => "none".into(),
+                    },
                 })
             })
             .collect())
@@ -449,9 +477,20 @@ impl Sandbox {
         profile: &str,
         ttl_s: u64,
         wish: &Limits,
+        network: &str,
     ) -> Result<Value, JobError> {
         if !valid_id(id, "wsp") {
             return Err(JobError::new("invalid_input", "Invalid workspace ID"));
+        }
+        match network {
+            "none" => {}
+            "registries" if self.policy.network == "registries" => {}
+            _ => {
+                return Err(JobError::new(
+                    "network_policy_unsupported",
+                    format!("This runner's owner does not allow the network policy {network:?}"),
+                ))
+            }
         }
         let image = self.policy.images.get(profile).ok_or_else(|| {
             JobError::new(
@@ -483,7 +522,15 @@ impl Sandbox {
         let limits = wish.clamp(&self.policy);
         let expires = chrono::Utc::now().timestamp() + ttl_s.clamp(1, self.policy.ttl_s) as i64;
         let name = format!("fullrepo-{}", id.to_lowercase());
-        let args = create_args(&name, &self.runner_id, id, expires, &limits, &image);
+        let args = create_args(
+            &name,
+            &self.runner_id,
+            id,
+            expires,
+            &limits,
+            &image,
+            network,
+        );
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         if let Err(error) = checked(self.host(), &args).await {
             // A container that was created but did not start.
@@ -504,7 +551,22 @@ impl Sandbox {
                 format!("The engine did not apply the workspace restrictions: {problem}"),
             ));
         }
-        Ok(json!({"limits":limits,"image":image,"expires":expires,"network":"none"}))
+        // Only images with the helper work: it is how files go in and out.
+        let version = run(self.host(), &["exec", &name, helper::PATH, "version"], b"").await;
+        if !version.is_ok_and(|output| {
+            output.code == 0 && String::from_utf8_lossy(&output.stdout).trim() == helper::VERSION
+        }) {
+            let _ = self.destroy(id).await;
+            return Err(JobError::new(
+                "image_unsupported",
+                format!(
+                    "The image of profile {profile} has no {} at {}; build it from deploy/sandbox-images",
+                    helper::VERSION,
+                    helper::PATH
+                ),
+            ));
+        }
+        Ok(json!({"limits":limits,"image":image,"expires":expires,"network":network}))
     }
 
     pub async fn destroy(&self, id: &str) -> Result<(), JobError> {
@@ -521,13 +583,12 @@ impl Sandbox {
         Ok(())
     }
 
-    pub async fn file(&self, id: &str, path: &str, mut request: Value) -> Result<Value, JobError> {
-        check_path(path).map_err(|error| JobError::new("invalid_path", error.to_string()))?;
+    /// One request to the workspace's helper (`fsops::answer`): `{"op": ...}`.
+    pub async fn helper(&self, id: &str, request: &Value) -> Result<Value, JobError> {
+        if let Some(path) = request["path"].as_str().filter(|path| !path.is_empty()) {
+            check_path(path).map_err(|error| JobError::new("invalid_path", error.to_string()))?;
+        }
         let workspace = self.find(id).await?;
-        request["path"] = json!(path);
-        request["root"] = json!(ROOT);
-        request["limit"] = json!(MAX_FILE_BYTES);
-        // -I: ignore the workspace's Python modules and environment.
         let output = run(
             self.host(),
             &[
@@ -535,10 +596,7 @@ impl Sandbox {
                 "--interactive",
                 "--workdir=/",
                 &workspace.container,
-                "python3",
-                "-I",
-                "-c",
-                FILE_HELPER,
+                helper::PATH,
             ],
             request.to_string().as_bytes(),
         )
@@ -611,8 +669,7 @@ impl Sandbox {
     pub async fn exec(
         &self,
         id: &str,
-        command: &str,
-        timeout_s: u64,
+        request: ExecRequest<'_>,
         cancel: &CancellationToken,
         log: impl Fn(&'static str, String),
     ) -> Result<Value, JobError> {
@@ -623,18 +680,84 @@ impl Sandbox {
                 "The workspace is not running",
             ));
         }
+        if !request.cwd.is_empty() {
+            self.helper(id, &json!({"op":"directory","path":request.cwd}))
+                .await
+                .map_err(|error| {
+                    JobError::new(
+                        "invalid_working_directory",
+                        format!("{}: {}", request.cwd, error.message),
+                    )
+                })?;
+        }
+        let mut env = request.env;
+        if PROXY_VARIABLES.iter().any(|name| env.contains_key(*name)) {
+            return Err(JobError::new(
+                "invalid_input",
+                "Proxy variables are set by the network policy",
+            ));
+        }
+        let (notes, mut noted) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let bridge = if request.network {
+            if workspace.network != "registries" || self.policy.network != "registries" {
+                return Err(JobError::new(
+                    "network_not_allowed",
+                    "This workspace has no network access",
+                ));
+            }
+            let proxy = engine(
+                self.host(),
+                &[
+                    "exec",
+                    "--interactive",
+                    &workspace.container,
+                    helper::PATH,
+                    "proxy",
+                ],
+            )
+            .spawn()
+            .map_err(|error| internal(error.into()))?;
+            let bridge = egress::Bridge::start(proxy, self.policy.clone(), notes.clone())
+                .await
+                .map_err(|error| JobError::new("network_bridge_failed", error))?;
+            for name in &PROXY_VARIABLES[..4] {
+                env.insert(name.to_string(), json!(bridge.proxy_url()));
+            }
+            for name in &PROXY_VARIABLES[4..] {
+                env.insert(name.to_string(), json!(""));
+            }
+            Some(bridge)
+        } else {
+            None
+        };
+        drop(notes);
         let started = Instant::now();
         let mut child = engine(
             self.host(),
-            &["exec", &workspace.container, "/bin/sh", "-c", command],
+            &[
+                "exec",
+                "--interactive",
+                &workspace.container,
+                helper::PATH,
+                "exec",
+            ],
         )
-        .stdin(Stdio::null())
         .spawn()
         .map_err(|error| internal(error.into()))?;
-        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        let (Some(mut stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
             return Err(JobError::new("runner_error", "Missing output"));
         };
-        let left = std::sync::atomic::AtomicUsize::new(self.policy.log_bytes);
+        // The values travel on standard input, never on a command line of the host.
+        let start = json!({"command":request.command,"cwd":request.cwd,"env":env});
+        stdin
+            .write_all(start.to_string().as_bytes())
+            .await
+            .map_err(|error| internal(error.into()))?;
+        drop(stdin);
+        let budget = request.log_bytes.clamp(1, self.policy.log_bytes);
+        let left = std::sync::atomic::AtomicUsize::new(budget);
         let finished = async {
             let (_, _, status) = tokio::join!(
                 forward("stdout", stdout, &left, &log),
@@ -643,21 +766,37 @@ impl Sandbox {
             );
             status
         };
+        let notes = async {
+            while let Some(note) = noted.recv().await {
+                log("stderr", note);
+            }
+            std::future::pending::<()>().await;
+        };
         let status = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(JobError::new("cancelled", "The execution was cancelled")),
-            () = tokio::time::sleep(Duration::from_secs(timeout_s.clamp(1, self.policy.exec_timeout_s))) =>
+            () = tokio::time::sleep(Duration::from_secs(request.timeout_s.clamp(1, self.policy.exec_timeout_s))) =>
                 return Err(JobError::new("timeout", "The execution reached its time limit")),
             status = finished => status.map_err(|error| internal(error.into()))?,
+            () = notes => unreachable!(),
         };
         let code = status
             .code()
             .ok_or_else(|| JobError::new("runner_error", "The container engine CLI was killed"))?;
-        Ok(json!({
+        let mut output = json!({
             "exit_code":code,
             "duration_ms":started.elapsed().as_millis() as u64,
             "log_truncated":left.load(std::sync::atomic::Ordering::Relaxed)==0
-        }))
+        });
+        if let Some(bridge) = bridge {
+            use std::sync::atomic::Ordering::Relaxed;
+            while let Ok(note) = noted.try_recv() {
+                log("stderr", note);
+            }
+            output["network"] = json!({"connections":bridge.usage.connections.load(Relaxed),
+                "refused":bridge.usage.refused.load(Relaxed),"bytes":bridge.usage.bytes.load(Relaxed)});
+        }
+        Ok(output)
     }
 }
 
@@ -716,12 +855,14 @@ mod tests {
             memory_mb: 1,
             pids: 0,
             disk_mb: u64::MAX,
+            tmp_mb: 8,
         }
         .clamp(&policy);
         assert_eq!(limits.cpus, policy.cpus);
         assert_eq!(limits.memory_mb, 1);
         assert_eq!(limits.pids, policy.pids);
         assert_eq!(limits.disk_mb, policy.disk_mb);
+        assert_eq!(limits.tmp_mb, 8);
         let limits = Limits {
             cpus: -1.0,
             ..Limits::default()
@@ -738,6 +879,7 @@ mod tests {
             1,
             &Limits::default().clamp(&Policy::default()),
             "image",
+            "none",
         );
         for required in [
             "--network=none",
@@ -781,8 +923,8 @@ mod tests {
                 "CapAdd":null,"SecurityOpt":["no-new-privileges"],"Binds":null,"Devices":[],
                 "PidMode":"","IpcMode":"private","UTSMode":"","UsernsMode":"","CgroupnsMode":"private",
                 "Memory":536870912u64,"MemorySwap":536870912u64,"PidsLimit":128,"NanoCpus":1000000000u64,
-                "Tmpfs":{"/workspace":"rw,nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0700",
-                    "/tmp":"rw,nosuid,nodev,size=16m,mode=1777"},
+                "Tmpfs":{"/workspace":"rw,exec,nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0700",
+                    "/tmp":"rw,exec,nosuid,nodev,size=64m,mode=1777"},
                 "ShmSize":8388608u64,"OomKillDisable":null,"Sysctls":null,
                 "Ulimits":[{"Name":"core","Hard":0,"Soft":0},{"Name":"nofile","Hard":1024,"Soft":1024}]},
             "Config": {"User":"10001:10001"},
@@ -790,7 +932,7 @@ mod tests {
         });
         assert_eq!(verify_container(&good, &limits), Ok(()));
         type Edit = fn(&mut Value);
-        let edits: [(Edit, &str); 15] = [
+        let edits: [(Edit, &str); 17] = [
             (
                 |v| v["HostConfig"]["Privileged"] = json!(true),
                 "privileged",
@@ -836,6 +978,14 @@ mod tests {
                 "sysctls",
             ),
             (|v| v["HostConfig"]["ShmSize"] = json!(1u64 << 30), "shm"),
+            (
+                |v| v["HostConfig"]["Tmpfs"]["/workspace"] = json!("rw,exec,size=64m"),
+                "setuid programs in the workspace",
+            ),
+            (
+                |v| v["HostConfig"]["Tmpfs"]["/tmp"] = json!("rw,exec,nosuid,size=64m"),
+                "devices in /tmp",
+            ),
         ];
         for (edit, what) in edits {
             let mut changed = good.clone();

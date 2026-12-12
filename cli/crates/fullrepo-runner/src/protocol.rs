@@ -12,11 +12,26 @@ pub const PROTOCOL: u32 = 1;
 pub const HEARTBEAT_SECONDS: u64 = 15;
 /// Without any message for this long the connection is dead.
 pub const DEAD_SECONDS: u64 = 45;
-/// An inline file (256 KiB) in the worst JSON escaping (6 bytes per byte) fits.
-pub const MAX_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
-/// Largest file content and largest log chunk carried in a message.
+/// An inline text file (256 KiB) in the worst JSON escaping (6 bytes per byte), a batch of
+/// [`BATCH_BYTES`] in Base64 and a change manifest fit.
+pub const MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
+/// Largest file content written as text and largest single read.
 pub const MAX_FILE_BYTES: usize = 256 * 1024;
+/// Largest content of one batch of files (materialization, reads for a commit), before Base64.
+pub const BATCH_BYTES: usize = 1024 * 1024;
+/// Largest change manifest a runner sends.
+pub const MANIFEST_BYTES: usize = 3 * 1024 * 1024;
 pub const LOG_CHUNK_BYTES: usize = 8 * 1024;
+
+/// Set by the runner for network executions; a request cannot set them.
+pub const PROXY_VARIABLES: [&str; 6] = [
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "NO_PROXY",
+    "no_proxy",
+];
 
 pub const CLOSE_PROTOCOL: u16 = 4400;
 pub const CLOSE_REVOKED: u16 = 4401;
@@ -31,7 +46,21 @@ pub mod tool {
     pub const READ: &str = "fs.read";
     pub const WRITE: &str = "fs.write";
     pub const EXEC: &str = "exec.run";
-    pub const ALL: [&str; 6] = [CREATE, DESTROY, RECONCILE, READ, WRITE, EXEC];
+    /// S3: workspace files beyond read and write.
+    pub const DELETE: &str = "fs.delete";
+    pub const LIST: &str = "fs.list";
+    pub const SEARCH: &str = "fs.search";
+    /// Every file that is not ignored, with its hash.
+    pub const MANIFEST: &str = "fs.manifest";
+    /// Hash or type of named paths, ignored ones included.
+    pub const HASH: &str = "fs.hash";
+    pub const READ_MANY: &str = "fs.read_many";
+    /// Writes repository files into a new workspace.
+    pub const UNPACK: &str = "fs.unpack";
+    pub const ALL: [&str; 13] = [
+        CREATE, DESTROY, RECONCILE, READ, WRITE, EXEC, DELETE, LIST, SEARCH, MANIFEST, HASH,
+        READ_MANY, UNPACK,
+    ];
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]

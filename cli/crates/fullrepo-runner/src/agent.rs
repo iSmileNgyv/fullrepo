@@ -4,7 +4,7 @@
 use crate::{
     identity::{self, endpoint, Config},
     protocol::*,
-    sandbox::{Limits, Sandbox},
+    sandbox::{ExecRequest, Limits, Sandbox},
 };
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -96,10 +96,18 @@ pub async fn run(config: Config, key: SigningKey, stop: CancellationToken) -> Re
     let sandbox = Sandbox::new(config.runner_id.clone(), config.policy.clone());
     sandbox.check_engine().await?;
     let isolation = sandbox.isolation().await?;
-    let isolation = ["engine", "runtime", "network"]
+    let mut isolation: Vec<String> = ["engine", "runtime", "network"]
         .iter()
         .filter_map(|name| Some(format!("{name}:{}", isolation[name].as_str()?)))
         .collect();
+    // The execution profiles this runner has images for.
+    isolation.extend(
+        config
+            .policy
+            .images
+            .keys()
+            .map(|profile| format!("profile:{profile}")),
+    );
     let agent = Arc::new(Agent {
         hub: Mutex::new(public_key(&config.hub_signing_key)?),
         isolation,
@@ -524,8 +532,15 @@ impl Agent {
                 let limits: Limits = serde_json::from_value(input["limits"].clone())
                     .map_err(|error| JobError::new("invalid_input", error.to_string()))?;
                 let ttl = input["ttl_s"].as_u64().unwrap_or(0);
+                let network = input["network"].as_str().unwrap_or("none");
                 self.sandbox
-                    .create(text("workspace_id")?, text("profile")?, ttl, &limits)
+                    .create(
+                        text("workspace_id")?,
+                        text("profile")?,
+                        ttl,
+                        &limits,
+                        network,
+                    )
                     .await
             }
             tool::DESTROY => {
@@ -556,20 +571,20 @@ impl Agent {
                     .collect();
                 Ok(json!({"removed":removed,"present":present}))
             }
-            tool::READ | tool::WRITE => {
+            tool::READ
+            | tool::WRITE
+            | tool::DELETE
+            | tool::LIST
+            | tool::SEARCH
+            | tool::MANIFEST
+            | tool::HASH
+            | tool::READ_MANY
+            | tool::UNPACK => {
                 let id = text("worktree_id")?;
+                let request = helper_request(&assignment.tool, input)?;
                 let gate = self.gate(id);
                 let _files = gate.files.read().await;
-                let request = if assignment.tool == tool::READ {
-                    json!({"op":"read"})
-                } else {
-                    let content = text("content")?;
-                    if content.len() > MAX_FILE_BYTES {
-                        return Err(JobError::new("file_too_large", "The content is too large"));
-                    }
-                    json!({"op":"write","content":content,"expected_sha256":input.get("expected_sha256")})
-                };
-                self.sandbox.file(id, text("path")?, request).await
+                self.sandbox.helper(id, &request).await
             }
             tool::EXEC => {
                 let id = text("worktree_id")?;
@@ -578,11 +593,17 @@ impl Agent {
                     .exec
                     .try_lock()
                     .map_err(|_| JobError::new("workspace_busy", "An execution is running"))?;
-                let seconds = input["timeout_s"].as_u64().unwrap_or(0);
-                let result = self
-                    .sandbox
-                    .exec(id, text("command")?, seconds, cancel, log)
-                    .await;
+                let request = ExecRequest {
+                    command: text("command")?,
+                    timeout_s: input["timeout_s"].as_u64().unwrap_or(0),
+                    cwd: input["cwd"].as_str().unwrap_or_default(),
+                    env: input["env"].as_object().cloned().unwrap_or_default(),
+                    network: input["network"] == "registries",
+                    log_bytes: input["log_bytes"]
+                        .as_u64()
+                        .map_or(usize::MAX, |bytes| bytes as usize),
+                };
+                let result = self.sandbox.exec(id, request, cancel, log).await;
                 // Also after success: nothing may keep running unobserved.
                 let _files = gate.files.write().await;
                 let killed = self.sandbox.kill_all(id).await;
@@ -593,4 +614,60 @@ impl Agent {
             other => Err(JobError::new("unsupported_tool", other)),
         }
     }
+}
+
+/// The helper request of a file tool: only the fields that tool uses, with the runner's limits.
+fn helper_request(tool: &str, input: &Value) -> Result<Value, JobError> {
+    let pick = |op: &str, keys: &[&str]| {
+        let mut request = json!({"op":op});
+        for key in keys {
+            if let Some(value) = input.get(*key).filter(|value| !value.is_null()) {
+                request[*key] = value.clone();
+            }
+        }
+        request
+    };
+    let mut request = match tool {
+        tool::READ => pick("read", &["path"]),
+        tool::WRITE => {
+            let content = input["content"].as_str().unwrap_or_default();
+            if content.len() > MAX_FILE_BYTES {
+                return Err(JobError::new("file_too_large", "The content is too large"));
+            }
+            pick("write", &["path", "content", "expected_sha256"])
+        }
+        tool::DELETE => pick("delete", &["path", "expected_sha256"]),
+        tool::LIST => pick("list", &["path", "depth", "max_entries"]),
+        tool::SEARCH => pick(
+            "search",
+            &[
+                "query",
+                "regex",
+                "ignore_case",
+                "path",
+                "glob",
+                "max_results",
+            ],
+        ),
+        tool::MANIFEST => json!({"op":"manifest","max_bytes":MANIFEST_BYTES}),
+        tool::HASH => pick("hash", &["paths"]),
+        tool::READ_MANY => {
+            let mut request = pick("read_many", &["paths"]);
+            request["limit"] = json!(BATCH_BYTES);
+            request["max_bytes"] = json!(BATCH_BYTES);
+            request
+        }
+        tool::UNPACK => {
+            let files = input["files"].as_array().map_or(0, Vec::len);
+            if files == 0 || files > 10_000 {
+                return Err(JobError::new("invalid_input", "files: 1 to 10000 entries"));
+            }
+            pick("unpack", &["files"])
+        }
+        other => return Err(JobError::new("unsupported_tool", other)),
+    };
+    if tool == tool::READ {
+        request["limit"] = json!(MAX_FILE_BYTES);
+    }
+    Ok(request)
 }

@@ -1,7 +1,7 @@
 //! Tools that change code: thin adapters over the REST authoring, branch and pull request handlers,
 //! which check permissions, task branch, path rules, repository rules and the expected parent.
 use super::{dispatch, read, segment, write, Shape, Tool};
-use crate::{auth::User, mcp::Failure, repositories::Access};
+use crate::{auth::User, authoring::unique, mcp::Failure, repositories::Access};
 use axum::{
     http::{Method, StatusCode},
     Router,
@@ -173,17 +173,6 @@ pub(super) async fn changes(
         .collect())
 }
 
-/// Where `needle` starts if it occurs exactly once, overlapping occurrences included ("abab" is twice
-/// in "ababab"); otherwise how often it occurs, counting stops at 2.
-fn unique(haystack: &str, needle: &str) -> Result<usize, usize> {
-    let first = haystack.find(needle).ok_or(0usize)?;
-    let next = first + needle.chars().next().map_or(1, char::len_utf8);
-    match haystack[next..].contains(needle) {
-        false => Ok(first),
-        true => Err(2),
-    }
-}
-
 async fn current(
     router: &Router,
     user: &User,
@@ -207,7 +196,7 @@ async fn current(
 
 #[cfg(test)]
 mod tests {
-    use super::unique;
+    use crate::authoring::unique;
 
     #[test]
     fn edits_need_one_occurrence_overlaps_included() {

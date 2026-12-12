@@ -52,9 +52,30 @@ struct Change {
     content: Option<String>,
 }
 
-enum Op {
+pub(crate) enum Op {
     Upsert(Vec<u8>),
     Delete,
+}
+
+/// One atomic commit. Workspaces commit through this too, so every check below applies to them.
+pub(crate) struct Commit {
+    pub branch: String,
+    /// `None`: the branch must still be empty.
+    pub expected_parent: Option<String>,
+    pub message: String,
+    pub author: Option<String>,
+    pub changes: Vec<(String, Op)>,
+}
+
+/// Where `needle` starts if it occurs exactly once, overlapping occurrences included ("abab" is twice
+/// in "ababab"); otherwise how often it occurs, counting stops at 2.
+pub(crate) fn unique(haystack: &str, needle: &str) -> std::result::Result<usize, usize> {
+    let first = haystack.find(needle).ok_or(0usize)?;
+    let next = first + needle.chars().next().map_or(1, char::len_utf8);
+    match haystack[next..].contains(needle) {
+        false => Ok(first),
+        true => Err(2),
+    }
 }
 
 fn decode(content: &str) -> Result<Vec<u8>> {
@@ -67,7 +88,7 @@ fn decode(content: &str) -> Result<Vec<u8>> {
     .map_err(|error| ApiError::validation("changes.content", &error.to_string()))
 }
 
-fn parse(changes: Vec<Change>) -> Result<Vec<(String, Op)>> {
+fn check_changes(changes: &[(String, Op)]) -> Result<()> {
     if changes.is_empty() {
         return Err(ApiError::validation(
             "changes",
@@ -81,16 +102,22 @@ fn parse(changes: Vec<Change>) -> Result<Vec<(String, Op)>> {
         ));
     }
     let mut seen = BTreeSet::new();
+    for (path, _) in changes {
+        path_name(path)?;
+        if !seen.insert(path.as_str()) {
+            return Err(ApiError::bad(format!("Duplicate path in changes: {path}")));
+        }
+    }
+    Ok(())
+}
+
+fn parse(changes: Vec<Change>) -> Result<Vec<(String, Op)>> {
     let mut result = Vec::with_capacity(changes.len());
     for change in changes {
         let path = change
             .path
             .filter(|path| !path.is_empty())
             .ok_or_else(|| ApiError::validation("changes.path", "Path is required"))?;
-        path_name(&path)?;
-        if !seen.insert(path.clone()) {
-            return Err(ApiError::bad(format!("Duplicate path in changes: {path}")));
-        }
         let op = match change.action.as_deref() {
             Some("upsert") => Op::Upsert(decode(change.content.as_deref().ok_or_else(|| {
                 ApiError::validation("changes.content", "Content is required for upsert")
@@ -124,14 +151,53 @@ async fn create(
         .message
         .filter(|message| !message.trim().is_empty())
         .ok_or_else(|| ApiError::validation("message", "Message is required"))?;
+    let expected_parent = input
+        .expected_parent_commit
+        .filter(|id| !id.trim().is_empty());
+    let changes = parse(
+        input
+            .changes
+            .ok_or_else(|| ApiError::validation("changes", "Changes are required"))?,
+    )?;
+    let commit = Commit {
+        branch,
+        expected_parent,
+        message,
+        author: input.author,
+        changes,
+    };
+    Ok((
+        StatusCode::CREATED,
+        Json(apply(&state, &user, &key, commit).await?),
+    ))
+}
+
+/// Checks and stores one commit in one transaction: permission, task branch, protected branch,
+/// expected parent, path rules, repository rules and secret scan, then webhooks and audit.
+pub(crate) async fn apply(
+    state: &AppState,
+    user: &User,
+    key: &str,
+    input: Commit,
+) -> Result<Value> {
+    let Commit {
+        branch,
+        expected_parent: expected,
+        message,
+        author,
+        changes,
+    } = input;
+    branch_name(&branch)?;
+    if message.trim().is_empty() {
+        return Err(ApiError::validation("message", "Message is required"));
+    }
     if message.encode_utf16().count() > 10_000 {
         return Err(ApiError::validation(
             "message",
             "Message must not exceed 10000 characters",
         ));
     }
-    if input
-        .author
+    if author
         .as_ref()
         .is_some_and(|author| author.encode_utf16().count() > 255)
     {
@@ -140,15 +206,8 @@ async fn create(
             "Author must not exceed 255 characters",
         ));
     }
-    let expected = input
-        .expected_parent_commit
-        .filter(|id| !id.trim().is_empty());
-    let changes = parse(
-        input
-            .changes
-            .ok_or_else(|| ApiError::validation("changes", "Changes are required"))?,
-    )?;
-    let repo = authorized(&state.pool, &user, &key, Access::Push).await?;
+    check_changes(&changes)?;
+    let repo = authorized(&state.pool, user, key, Access::Push).await?;
     user.require_task_branch(&branch)?;
     let mut tx = state.pool.begin().await?;
     lock(&mut tx, repo.id).await?;
@@ -216,7 +275,7 @@ async fn create(
     if changed.is_empty() {
         return Err(ApiError::bad("Commit would not change any file"));
     }
-    PathPolicy::load(&mut tx, &repo, &user)
+    PathPolicy::load(&mut tx, &repo, user)
         .await?
         .check(changed.iter().map(String::as_str))?;
     let commit_id = uuid::Uuid::new_v4().simple().to_string();
@@ -228,16 +287,16 @@ async fn create(
         commits: vec![(commit_id.clone(), message.clone())],
         scans,
     };
-    rules::enforce(&state, &mut tx, &repo, &user, &context).await?;
+    rules::enforce(state, &mut tx, &repo, user, &context).await?;
     for (id, content) in blobs {
-        save_blob(&state, &mut tx, &repo, &id, content).await?;
+        save_blob(state, &mut tx, &repo, &id, content).await?;
     }
     let commit = Snapshot {
         id: commit_id,
         parent: current,
         message: Some(message),
         timestamp: Some(fullrepo_core::commit::now_timestamp()),
-        author_uid: Some(input.author.unwrap_or_else(|| user.user_uid.clone())),
+        author_uid: Some(author.unwrap_or_else(|| user.user_uid.clone())),
         branch: Some(branch.clone()),
         files,
         ..Snapshot::default()
@@ -245,10 +304,10 @@ async fn create(
     commits::save(&mut tx, repo.id, &branch, std::slice::from_ref(&commit)).await?;
     commits::set_head(&mut tx, repo.id, &branch, Some(&commit.id)).await?;
     crate::webhooks::push(
-        &state,
+        state,
         &mut tx,
         &repo,
-        &user,
+        user,
         &branch,
         commit.parent.as_deref(),
         &commit.id,
@@ -256,10 +315,10 @@ async fn create(
     )
     .await?;
     tx.commit().await?;
-    crate::automations::pushed(&state, &repo, &branch, commit.parent.as_deref(), &commit.id);
+    crate::automations::pushed(state, &repo, &branch, commit.parent.as_deref(), &commit.id);
     audit::allowed(
         &state.pool,
-        &user,
+        user,
         Some(repo.id),
         "commit.create",
         &branch,
@@ -267,20 +326,17 @@ async fn create(
     )
     .await;
     crate::findings::recheck(
-        &state,
+        state,
         repo.id,
         &branch,
         commit.parent.as_deref(),
         &commit.id,
     )
     .await;
-    crate::docs::recheck(&state, &repo, &branch, commit.parent.as_deref(), &commit.id).await;
-    Ok((
-        StatusCode::CREATED,
-        Json(
-            json!({"id":commit.id,"parent":commit.parent,"branch":branch,"message":commit.message,
-            "authorUid":commit.author_uid,"timestamp":commit.timestamp,"headCommitId":commit.id,
-            "fileCount":commit.files.len(),"changes":report}),
-        ),
-    ))
+    crate::docs::recheck(state, &repo, &branch, commit.parent.as_deref(), &commit.id).await;
+    Ok(
+        json!({"id":commit.id,"parent":commit.parent,"branch":branch,"message":commit.message,
+        "authorUid":commit.author_uid,"timestamp":commit.timestamp,"headCommitId":commit.id,
+        "fileCount":commit.files.len(),"changes":report}),
+    )
 }
