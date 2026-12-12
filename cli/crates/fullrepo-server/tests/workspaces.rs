@@ -3884,16 +3884,8 @@ async fn execution_options_are_checked_and_environment_values_are_not_stored() {
             "network_policy_unsupported",
         ),
         (
-            json!({"runnerId":fake.id,"network":"internet"}),
-            "network_policy_unsupported",
-        ),
-        (
             json!({"runnerId":fake.id,"ref":"no-such-branch"}),
             "ref_not_found",
-        ),
-        (
-            json!({"runnerId":fake.id,"limits":{"memoryMb":1}}),
-            "invalid_request",
         ),
     ] {
         assert_eq!(
@@ -3927,7 +3919,6 @@ async fn execution_options_are_checked_and_environment_values_are_not_stored() {
             "invalid_working_directory",
         ),
         (json!({"network":"registries"}), "network_not_allowed"),
-        (json!({"maxOutputBytes":10}), "invalid_request"),
     ] {
         assert_eq!(
             client
@@ -3937,6 +3928,78 @@ async fn execution_options_are_checked_and_environment_values_are_not_stored() {
             "{extra}"
         );
     }
+    // Outside the declared schema: refused by MCP before any handler runs, and by the REST
+    // handler itself when called directly.
+    for (tool, arguments) in [
+        (
+            "create_workspace",
+            json!({"runnerId":fake.id,"network":"internet"}),
+        ),
+        (
+            "create_workspace",
+            json!({"runnerId":fake.id,"limits":{"memoryMb":1}}),
+        ),
+        (
+            "create_workspace",
+            json!({"runnerId":fake.id,"limits":{"swapMb":64}}),
+        ),
+        ("start_execution", start(json!({"maxOutputBytes":10}))),
+        ("start_execution", start(json!({"env":{"A":1}}))),
+    ] {
+        let answer = blocking({
+            let client = client.clone();
+            let arguments = arguments.clone();
+            move || client.result(tool, arguments)
+        })
+        .await;
+        assert_eq!(
+            answer["error"]["code"], -32602,
+            "{tool} {arguments}: {answer}"
+        );
+    }
+    let rest = blocking({
+        let client = client.clone();
+        let (runner, workspace) = (fake.id.clone(), id.clone());
+        move || {
+            let post = |path: String, body: Value| {
+                client
+                    .http
+                    .req("POST", &path)
+                    .bearer(&client.token)
+                    .json(&body)
+                    .send()
+                    .status
+            };
+            let base = format!("/api/repositories/{}/workspaces", client.repo);
+            [
+                post(
+                    base.clone(),
+                    json!({"runnerId":runner,"network":"internet"}),
+                ),
+                post(
+                    base.clone(),
+                    json!({"runnerId":runner,"limits":{"memoryMb":1}}),
+                ),
+                post(
+                    format!("{base}/{workspace}/executions"),
+                    json!({"command":"true","maxOutputBytes":10}),
+                ),
+            ]
+        }
+    })
+    .await;
+    assert_eq!(rest, [400, 400, 400]);
+    // Valid objects pass MCP: limits on creation, env on execution (below).
+    let limited = client
+        .call(
+            "create_workspace",
+            json!({"runnerId":fake.id,"limits":{"memoryMb":128,"cpus":0.5}}),
+        )
+        .await;
+    assert_eq!(limited["status"], "ready", "{limited}");
+    client
+        .call("destroy_workspace", json!({"workspaceId":limited["id"]}))
+        .await;
     let secret = "value-only-the-command-sees-7f3a";
     let started = client
         .call(
