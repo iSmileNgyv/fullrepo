@@ -756,6 +756,17 @@ impl Responder {
     }
 }
 
+/// The next message other than the reconciliation job the server sends a sandbox runner after
+/// `ready`. That job comes from a task of its own, so it may arrive before or after any reply.
+async fn reply(socket: &mut Socket) -> Result<Message, u16> {
+    loop {
+        match next(socket).await {
+            Ok(Message::JobAssign(job)) if job.tool == protocol::tool::RECONCILE => continue,
+            other => return other,
+        }
+    }
+}
+
 async fn connected(fake: &Fake) -> (Socket, Option<protocol::HubKey>) {
     let mut socket = fake.authenticate(&fake.id, &protocol::tool::ALL).await;
     match next(&mut socket).await {
@@ -786,7 +797,7 @@ async fn a_runner_replaces_its_key_and_the_old_key_stops_working() {
     };
     put(&mut socket, &forged).await;
     assert_eq!(
-        next(&mut socket).await.unwrap_err(),
+        reply(&mut socket).await.unwrap_err(),
         protocol::CLOSE_PROTOCOL
     );
 
@@ -799,7 +810,7 @@ async fn a_runner_replaces_its_key_and_the_old_key_stops_working() {
     };
     put(&mut socket, &reuse).await;
     assert_eq!(
-        next(&mut socket).await.unwrap_err(),
+        reply(&mut socket).await.unwrap_err(),
         protocol::CLOSE_PROTOCOL
     );
 
@@ -812,7 +823,7 @@ async fn a_runner_replaces_its_key_and_the_old_key_stops_working() {
         },
     )
     .await;
-    match next(&mut socket).await.unwrap() {
+    match reply(&mut socket).await.unwrap() {
         Message::KeyRotated { public_key } => assert_eq!(public_key, public),
         other => panic!("{other:?}"),
     }

@@ -41,9 +41,9 @@ fi
   echo "interfaces: $(ip -o link | awk -F': ' '{print $2}' | tr '\n' ' ')"
   # A port of another service on the host's loopback (here it would be our own, empty loopback).
   echo "host loopback port in use outside: $HOST_LO"
-  for target in 1.1.1.1/443 8.8.8.8/53 "$HOST_IP/22" "${HOST_LO/:/\/}"; do
-    [[ "$target" == /* || "$target" == */ ]] && continue
-    if timeout 3 bash -c "echo > /dev/tcp/${target%/*}/${target#*/}" 2>/dev/null; then
+  for target in 1.1.1.1:443 8.8.8.8:53 "$HOST_IP:22" "$HOST_LO"; do
+    [[ "$target" == :* || "$target" == *: || "$target" != *:* ]] && continue
+    if timeout 3 bash -c "echo > /dev/tcp/${target%:*}/${target##*:}" 2>/dev/null; then
       echo "REACHABLE $target"
     else
       echo "unreachable $target"

@@ -31,7 +31,8 @@ towards the memory limit, `noexec` by the engine's default, so compiled binaries
 host namespaces or engine socket.
 
 After creating it, the runner reads the container back from the engine (`docker inspect`) and compares every one of these
-restrictions with what the engine actually applied. A difference (a daemon default, a plugin, another runtime) removes
+restrictions with what the engine actually applied, and also that the OOM killer is on, no kernel parameter (`sysctl`)
+is set, and the `/tmp`, shared memory and `ulimit` values are the ones requested. A difference (a daemon default, a plugin, another runtime) removes
 the container before any work reaches it and answers `isolation_failed`.
 
 Files go in and out through a helper inside the container that opens every path component with `O_NOFOLLOW`; nothing of
@@ -97,7 +98,9 @@ Use a machine or VM that belongs to the runner's owner only.
    enforce limits, the engine is rootful (unless allowed) or holds another runner's sandboxes.
 
 HTTPS is required; plain HTTP is accepted only for a loopback address (tests). The runner trusts public CAs and the
-system store, so a server with a private CA works when that CA is in the system store or in `SSL_CERT_FILE`.
+system store, so a server with a private CA works when that CA is in the system store or in `SSL_CERT_FILE`. Certificates
+are always validated, for enrollment and for the connection: an unknown CA or a certificate for another name is refused
+(tested, [S2 report](AI-CODING-S2-REPORT.md#https)); there is no option to turn this off.
 
 ## Operate
 
@@ -150,10 +153,10 @@ migration, so that switching back to an older server image keeps working.
 | --- | --- |
 | Assign | Signed by the hub key over job ID, attempt, tool, deadline (25 s) and the SHA-256 of the canonical input, which names the runner and its owner |
 | Accept | The runner checks signature, runner, owner, deadline and that it has not seen the job ID; it records the ID on disk **before** running it, so a replay after a restart is refused. Not accepted within 30 s: the execution `failed`, it did not run |
-| Run | One execution per workspace; a lease of 60 s extended by every ping (15 s) and log message |
+| Run | One execution per workspace, started only while the workspace is ready (checked under a row lock, so a destroy, withdrawal or expiry cannot cross it); a lease of 60 s extended by every ping (15 s) and log message |
 | Log | Sequence numbers with acknowledgements; a repeated chunk is stored once; at most 1 MiB per execution; known credential shapes are replaced by `[REDACTED]` before storage, also in the stored command |
 | Result | Accepted only from the runner the job was assigned to, only once, only while `running`; anything else gets `job.revoked` |
 | Cancel | `cancel_execution` or destroy; the runner kills every process of the workspace |
 | Lost | Lease expired or the runner revoked: `lost`, never repeated (commands have side effects) |
 | Withdrawn | Owner disabled, push permission or task token gone, runner no longer allowed for the repository: the execution `cancelled`, the workspace removed, an audit event `workspace.withdrawn` |
-| Expire | Workspace TTL 1 to 240 minutes; the runner also removes expired sandboxes by its own clock |
+| Expire | Workspace TTL 1 to 240 minutes; a running execution is cancelled with it; the runner also removes expired sandboxes by its own clock |
