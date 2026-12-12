@@ -4,9 +4,9 @@ Date: 2026-12-13. Scope: make FullRepo releasable, installable, updatable and de
 standalone (no GitHub, GitHub Actions, registry or other service). Usage and operations:
 [RELEASES.md](RELEASES.md).
 
-**S3.2 is implemented and accepted locally on macOS (arm64, and x86_64 under Rosetta) and in Linux arm64/x86_64
-containers.** It is committed on `feat/s3.2-release` and pushed; **not merged, not deployed** (production still runs
-S3.1, `6d087bf`). Windows: the CLI is cross-built but was not run. `brew install` could not be completed on the test Mac
+**S3.2 is implemented, accepted, merged into `main` (`5ec1283`) and deployed to production on 2026-12-13** (4.1 s
+downtime). Release 0.2.0 is published at https://fullrepo.iso.com.az/api/downloads and the owner's Mac was updated
+through `install.sh` ([deployment record](#deployment-record-2026-12-13)). Windows: the CLI is cross-built but was not run. `brew install` could not be completed on the test Mac
 (outdated Command Line Tools); the formula, download and checksum were verified.
 
 ## Status
@@ -17,7 +17,7 @@ S3.1, `6d087bf`). Windows: the CLI is cross-built but was not run. `brew install
 | Focused tests | Focused S3.2 tests pass ([evidence](../deploy/s3.2-acceptance/evidence/03-tests.txt)). The one full server + runner run was **not clean: 411 passed, 1 failed** (`workspaces::the_feature_is_off_by_default`, an unchanged S3 test, under full parallel load); it passed in 3 later runs and the cause was not found ([details](#test-results)) |
 | Release builds | `dist/0.2.0` (5 platforms + VSIX) and `dist/0.2.0-beta.1` (3 platforms), verified ([evidence](../deploy/s3.2-acceptance/evidence/02-artifacts.txt)). `dist/` is not committed |
 | End-to-end acceptance | `deploy/s3.2-acceptance/run.sh` with Homebrew and Linux: 17 PASS, 1 BLOCKED, exit 0 ([evidence](../deploy/s3.2-acceptance/evidence/01-acceptance-macos-brew-linux.txt)) |
-| Production | **Not deployed** (out of scope). Plan: [Deployment](#deployment-and-rollback) |
+| Production | **Deployed** `5ec1283` (image `e7e22a5ad150`), 0.2.0 published, Mac updated: [record](#deployment-record-2026-12-13) |
 | S3.1 ChatGPT Plus acceptance | Already documented in [AI-CODING-S3.1-REPORT.md](AI-CODING-S3.1-REPORT.md#production-acceptance-with-chatgpt-plus) (`1073296`); `native-agent-test`, its files and PR #4 untouched |
 
 ## Recovered from the interrupted session
@@ -153,8 +153,9 @@ and restores the trust store.
 
 ## Deployment and rollback
 
-Not performed. When the owner decides to deploy (per [`release/components.toml`](../release/components.toml) target
-`production`, S1 convention, shared host: only FullRepo's own images and containers):
+Performed on 2026-12-13 as planned here ([record](#deployment-record-2026-12-13)); the steps stay as the procedure for
+the next release (per [`release/components.toml`](../release/components.toml) target `production`, S1 convention,
+shared host: only FullRepo's own images and containers):
 
 1. `fullrepo-release status release/components.toml --target production` (records what runs: S3.1 answers 404).
 2. Build `fullrepo:<commit>` on the host from `git archive`, with `FULLREPO_BUILD_VERSION=0.2.0` and
@@ -174,6 +175,24 @@ Rollback: `docker tag fullrepo:prev fullrepo:latest` and recreate `server` (no d
 migration; added columns and table are ignored by the S3.1 image). Withdraw a bad CLI release with
 `DELETE …/releases/<v>/publish`; devices use `fr self-update --rollback`.
 
+## Deployment record (2026-12-13)
+
+| Item | Result |
+| --- | --- |
+| Merge | `feat/s3.2-release` into `main` with a merge commit `5ec1283` (`6a37f7d..5ec1283`, no force). Only S3.1/S3.2 commits; `feat/modern-ui` and `feat/workbench-design` not included |
+| Artifacts | `dist/0.2.0` rebuilt from `5ec128388a10` after the review (the `79b4456` build is superseded and was never published); 16/16 focused acceptance PASS on them, macOS and Linux containers ([evidence](../deploy/s3.2-acceptance/evidence/05-acceptance-final-0.2.0.txt)) |
+| Before | Host: 59 % disk (162 GB free), load ≈ 15 from other projects; FullRepo healthy, 0 restarts, image `f77448cb0176` (`6d087bf`); 64 containers snapshotted |
+| Image | Built on the host from `git archive 5ec1283` with `FULLREPO_BUILD_VERSION=0.2.0`, `FULLREPO_BUILD_COMMIT=5ec128388a10`: `fullrepo:5ec1283` = `e7e22a5ad150` |
+| Backup | Online, database first: `backups/fullrepo-20261212T235038Z-pre-5ec1283` (database 84.7 MB, 51 table-data sections in `pg_restore --list`; blobs 433 MB, 20,989 files), `sha256sum -c` OK |
+| Configuration | `compose.yaml`: `FULLREPO_RELEASES_DOWNLOADS_REPOSITORY` (default empty), `…_MINIMUM_CLIENT` (default `0.1.0`), `…_MAX_ASSET_BYTES`; `.env` (0600): `FULLREPO_RELEASES_DOWNLOADS_REPOSITORY=downloads`. Copies `compose.yaml.pre-5ec1283`, `.env.pre-5ec1283` |
+| Switch | `fullrepo:prev` = `f77448cb0176` (S3.1), `latest` = `5ec1283`, `docker compose up -d --no-deps --no-build --force-recreate server`: **downtime 4.1 s** (polled `/healthz` every 0.2 s) |
+| After | healthy, 0 restarts, 0 error lines; `/api/version` 0.2.0 `5ec128388a10`; `/healthz`, `/login` 200; anonymous `/api/auth/self`, `/api/runners`, `/mcp`, repository API 401; runner WebSocket 101 (over HTTP/1.1; curl's default HTTP/2 gives 400, as WebSocket upgrades are HTTP/1.1); schema: 4 release columns and `fullrepo_release_assets`, numbered migrations unchanged (15). Only `fullrepo-server` changed among the 64 containers |
+| Existing functions | MCP `tools/list`: 62 tools (as in S3.1); `list_runners`: the Mac device with its project; `native-agent-test` PR #4 still OPEN at `9e6a8d1f…`; acceptance files untouched |
+| Downloads | Repository `downloads` (private), one commit, release mode on. `fullrepo-release publish`: 6 artifacts + `SHA256SUMS`, published. Anonymous download of every file byte-identical to `dist/0.2.0` with matching `X-Checksum-Sha256`, `shasum -c` OK, resolve for 5 platforms, Homebrew formula `ruby -c` OK, repository API still 401 ([evidence](../deploy/s3.2-acceptance/evidence/07-production-downloads.txt)) |
+| Mac | `curl -fsSL https://fullrepo.iso.com.az/install.sh \| sh`: SHA-256 verified, `fr 0.1.0` → `0.2.0`, old binary `fr.previous`, `fullrepo` → `fr` (old `fullrepo` kept as `fullrepo.previous`); credentials file, agent identity and config byte-identical; `fr self-update --check`: up to date, fits |
+| Agent | `fr agent start` (0.2.0): same device `rnr_0JWRN790J6TEEXB8MWMEW2W7A6`, online, server records version 0.2.0, project `native-agent-test` with write/commands/terminals as before; a native session read `README.md` through MCP, then was ended (files kept). The agent was stopped before the deployment and was stopped again afterwards |
+| Rollback readiness | Server: `docker tag fullrepo:prev fullrepo:latest` (`f77448cb0176`) and recreate `server` (no database restore: no numbered migration). Optional: restore `compose.yaml.pre-5ec1283`/`.env.pre-5ec1283`. Data: the verified backup above. Downloads: `DELETE …/releases/0.2.0/publish`. Mac: `fr self-update --rollback` (back to 0.1.0 from `fr.previous`) |
+
 ## Commits
 
 | Commit | Content |
@@ -183,6 +202,10 @@ migration; added columns and table are ignored by the S3.1 image). Withdraw a ba
 | `76cd328` | README, `deploy/README.md`, roadmap |
 | `af6241d` | `build.sh` resolves `--notes` before changing directory (`dist/0.2.0-beta.1` built from this commit) |
 | `c4ac739` | Publish fixes, `status` message, acceptance script, evidence, RELEASES.md and this report |
+| `9ba8477` | Report: commit id |
+| `9d0f3d3` | Review: release-mode protection, frozen published releases, publish needs manage, interruption-safe rollback, `install.sh` `set -f`, trust model |
+| `5ec1283` | Merge into `main` (deployed) |
+| next commit on `main` | Deployment record and evidence |
 
 ## Resuming (for another session)
 

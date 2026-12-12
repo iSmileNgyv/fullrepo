@@ -382,7 +382,7 @@ Handoff mechanics (`planned`):
 - Depends on: S2, S3.
 
 ### S3.2: Release, distribution and deployment metadata
-- Status 2026-12-13: `implemented (S3.2)` on `feat/s3.2-release`, accepted locally, **not merged or deployed**
+- Status 2026-12-13: `implemented (S3.2)`, merged (`5ec1283`) and **deployed** (4.1 s downtime), 0.2.0 published
   ([S3.2 report](AI-CODING-S3.2-REPORT.md), [usage](RELEASES.md)). Semantic versions with stable/beta channels and
   declared compatibility; immutable SHA-256-checked release assets on the user's own server; public downloads of one
   configured repository (`/api/downloads`, `/install.sh`, Homebrew formula); `fr self-update` with rollback that keeps

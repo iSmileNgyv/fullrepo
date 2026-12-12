@@ -1,0 +1,9 @@
+Created release 0.2.0 (stable) in downloads
+  uploaded  fr-0.2.0-linux-arm64.tar.gz  e3b541733a7ec9855646f5cdf804a662931ef27298ed842dc98adc69c53a6d09
+  uploaded  fr-0.2.0-linux-x86_64.tar.gz  7e12fbec4b61ab260ed693efdae0994ff8c50e034084277775f37cf93829d515
+  uploaded  fr-0.2.0-macos-arm64.tar.gz  6cdd5b93297adcf01640dac3d386853637f414f220b914ddc3013bad2d4e18ee
+  uploaded  fr-0.2.0-macos-x86_64.tar.gz  dbb7339c00c30848a6ee61c3f00c0942af9ec59e1589cae188d4342c31d3d86b
+  uploaded  fr-0.2.0-windows-x86_64.tar.gz  10050aa84c2c5063883a20e1057f34d8e3d1eca774a4e731e0b77d7aae049a93
+  uploaded  fullrepo-vscode-0.5.0.vsix  eff91a7da9c4785170c3f4bff29e88b5ba72ed3c075088d6c8fd24d12c8dbaad
+  uploaded  SHA256SUMS  89e9a3afea347b701a72944e4f23177f12d7670ab46e3d1d6cfbccabb16bdb05
+Published 0.2.0: https://fullrepo.iso.com.az/api/downloads/manifest?version=0.2.0

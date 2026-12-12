@@ -1,0 +1,25 @@
+# Production downloads check, 2026-12-12T23:56:35Z, anonymous
+{"product":"fullrepo","version":"0.2.0","commit":"5ec128388a10","runnerProtocol":1,"minimumClient":"0.1.0","downloads":true}
+{"latest":{"stable":"0.2.0","beta":"0.2.0"},"releases":[{"version":"0.2.0","channel":"stable","commit":"5ec128388a10","publishedAt":"2026-12-12T23:56:06.275Z","artifacts":7}]}
+fr-0.2.0-linux-arm64.tar.gz: byte-identical to dist, X-Checksum-Sha256 matches (e3b541733a7ec9855646f5cdf804a662931ef27298ed842dc98adc69c53a6d09)
+fr-0.2.0-linux-x86_64.tar.gz: byte-identical to dist, X-Checksum-Sha256 matches (7e12fbec4b61ab260ed693efdae0994ff8c50e034084277775f37cf93829d515)
+fr-0.2.0-macos-arm64.tar.gz: byte-identical to dist, X-Checksum-Sha256 matches (6cdd5b93297adcf01640dac3d386853637f414f220b914ddc3013bad2d4e18ee)
+fr-0.2.0-macos-x86_64.tar.gz: byte-identical to dist, X-Checksum-Sha256 matches (dbb7339c00c30848a6ee61c3f00c0942af9ec59e1589cae188d4342c31d3d86b)
+fr-0.2.0-windows-x86_64.tar.gz: byte-identical to dist, X-Checksum-Sha256 matches (10050aa84c2c5063883a20e1057f34d8e3d1eca774a4e731e0b77d7aae049a93)
+fullrepo-vscode-0.5.0.vsix: byte-identical to dist, X-Checksum-Sha256 matches (eff91a7da9c4785170c3f4bff29e88b5ba72ed3c075088d6c8fd24d12c8dbaad)
+SHA256SUMS: byte-identical to dist, X-Checksum-Sha256 matches (89e9a3afea347b701a72944e4f23177f12d7670ab46e3d1d6cfbccabb16bdb05)
+fr-0.2.0-linux-arm64.tar.gz: OK
+fr-0.2.0-linux-x86_64.tar.gz: OK
+fr-0.2.0-macos-arm64.tar.gz: OK
+fr-0.2.0-macos-x86_64.tar.gz: OK
+fr-0.2.0-windows-x86_64.tar.gz: OK
+fullrepo-vscode-0.5.0.vsix: OK
+resolve macos arm64: 0.2.0 fr-0.2.0-macos-arm64.tar.gz 4682569 6cdd5b93297adcf01640dac3d386853637f414f220b914ddc3013bad2d4e18ee
+resolve macos x86_64: 0.2.0 fr-0.2.0-macos-x86_64.tar.gz 5070289 dbb7339c00c30848a6ee61c3f00c0942af9ec59e1589cae188d4342c31d3d86b
+resolve linux arm64: 0.2.0 fr-0.2.0-linux-arm64.tar.gz 4733138 e3b541733a7ec9855646f5cdf804a662931ef27298ed842dc98adc69c53a6d09
+resolve linux x86_64: 0.2.0 fr-0.2.0-linux-x86_64.tar.gz 5175473 7e12fbec4b61ab260ed693efdae0994ff8c50e034084277775f37cf93829d515
+resolve windows x86_64: 0.2.0 fr-0.2.0-windows-x86_64.tar.gz 3604983 10050aa84c2c5063883a20e1057f34d8e3d1eca774a4e731e0b77d7aae049a93
+resolve windows arm64: HTTP 404
+homebrew formula: 4 platform blocks, ruby -c: Syntax OK
+install.sh: HTTP 200, DEFAULT_SERVER='https://fullrepo.iso.com.az'
+repository release API anonymous: HTTP 401
