@@ -353,12 +353,18 @@ async fn the_feature_is_off_by_default() {
             ("POST", "/runner/v1/enroll".into()),
             ("GET", format!("/api/repositories/{}/runners", repo.key)),
         ] {
-            let response = http
+            // A 404 leaves the body unread, so the server closes the connection afterwards; a
+            // reused pooled connection would then fail, and a POST is not retried.
+            let request = http
                 .req(method, &path)
                 .auth(&repo.owner.jwt())
-                .json(&json!({}))
-                .send();
-            assert_eq!(response.status, 404, "{path}");
+                .header("Connection", "close");
+            let request = if method == "POST" {
+                request.json(&json!({}))
+            } else {
+                request
+            };
+            assert_eq!(request.send().status, 404, "{path}");
         }
     })
     .await;

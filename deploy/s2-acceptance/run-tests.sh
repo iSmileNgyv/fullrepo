@@ -9,6 +9,7 @@
 #     cli [BINARY]            all non-ignored tests (or one test binary), 4 threads
 #     repeat N BINARY [ARGS]  one test binary N times, one log per run (ARGS go to the binary)
 #     containers              container tests on the rootless engine(s), except the OS-user tests
+#                             (containers, acceptance, https: TIMES=n repeats them, one log each)
 #     acceptance              runner processes of two OS users
 #     https                   runner over HTTPS: certificate validation and rejection
 #     contract                REST contract suite against the release server
@@ -32,7 +33,7 @@ if [[ "${FR_IN_NETNS:-}" != 1 ]]; then
   HOST_LO=$(ss -ltnH 'src 127.0.0.1' | awk '{print $4}' | head -1)
   exec systemd-run --quiet --scope --collect --unit="$RID-tests-$n" \
     -p MemoryMax=10G -p CPUQuota=600% -p TasksMax=8192 \
-    nsenter --net="/proc/$pid/ns/net" -- env FR_IN_NETNS=1 OUT="$OUT" RID="$RID" HOST_IP="$HOST_IP" HOST_LO="$HOST_LO" bash "$0" "$@"
+    nsenter --net="/proc/$pid/ns/net" -- env FR_IN_NETNS=1 OUT="$OUT" RID="$RID" TIMES="${TIMES:-1}" HOST_IP="$HOST_IP" HOST_LO="$HOST_LO" bash "$0" "$@"
 fi
 
 # ---- inside the namespace
@@ -99,13 +100,19 @@ case "$mode" in
   cli)        run_list "$SRC/tests-cli.txt" "${2:-}" "" --test-threads=4 ;;
   repeat)     count="${2:?count}"; binary="${3:?binary}"; shift 3
               for i in $(seq 1 "$count"); do run_list "$SRC/tests-cli.txt" "$binary" "-$i" "$@"; done ;;
-  containers) DOCKER_HOST="$EA" FULLREPO_TEST_ENGINE="$EA" FULLREPO_TEST_ENGINE_B="$EB" \
-                run_list "$SRC/tests-cli.txt" workspaces "" --ignored --test-threads=1 --nocapture \
-                --skip linux_acceptance --skip runner_over_https ;;
+  containers) for i in $(seq 1 "${TIMES:-1}"); do
+                DOCKER_HOST="$EA" FULLREPO_TEST_ENGINE="$EA" FULLREPO_TEST_ENGINE_B="$EB" \
+                  run_list "$SRC/tests-cli.txt" workspaces "-containers-$i" --ignored --test-threads=1 --nocapture \
+                  --skip linux_acceptance --skip runner_over_https
+              done ;;
   acceptance) os_users
-              run_list "$SRC/tests-cli.txt" workspaces "" --ignored --exact linux_acceptance_with_runner_processes_of_two_os_users --nocapture ;;
+              for i in $(seq 1 "${TIMES:-1}"); do
+                run_list "$SRC/tests-cli.txt" workspaces "-acceptance-$i" --ignored --exact linux_acceptance_with_runner_processes_of_two_os_users --nocapture
+              done ;;
   https)      os_users
-              run_list "$SRC/tests-cli.txt" workspaces "" --ignored --exact runner_over_https_checks_certificates --nocapture ;;
+              for i in $(seq 1 "${TIMES:-1}"); do
+                run_list "$SRC/tests-cli.txt" workspaces "-https-$i" --ignored --exact runner_over_https_checks_certificates --nocapture
+              done ;;
   contract)   TMP="$OUT/tmp"; mkdir -p "$TMP/blobs"
               fresh_db fullrepo_contract
               IDP_PID=$(idp 18182)
