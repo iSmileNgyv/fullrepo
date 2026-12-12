@@ -3,9 +3,10 @@
 Date: 2026-12-12. Scope: connect the user's own computer or development server to FullRepo, so authorized AI clients
 work there through MCP with a lightweight Rust agent, next to the S3 sandbox.
 
-**S3.1 is implemented and accepted on macOS and Linux. Windows is not implemented. S3.1 is not deployed.** It is on branch `feat/s3.1-native-agent`, pushed to GitHub, not merged. Native sessions are
-off unless `FULLREPO_RUNNERS_NATIVE_ENABLED=true`, and runners are off unless `FULLREPO_RUNNERS_ENABLED=true`.
-Production is unchanged. S3.2 has not started.
+**S3.1 is implemented, accepted on macOS and Linux, deployed to production and accepted there with a real AI client
+(ChatGPT Plus).** Windows is not implemented. `feat/s3.1-native-agent` was merged into `main` (`6d087bf`) and deployed on
+2026-12-12 with runners and native sessions on ([deployment record](AI-CODING-S3.1-DEPLOYMENT-PLAN.md#deployment-record-2026-12-12)).
+The [production acceptance](#production-acceptance-with-chatgpt-plus) passed 10 of 10 stages.
 
 ## Status
 
@@ -17,7 +18,8 @@ Production is unchanged. S3.2 has not started.
 | Linux native acceptance | Passed on the S2/S3 host (`lifehub`, Ubuntu 24.04, x86_64), isolated: [native suite](#linux) 7/7 as an unprivileged user with only a loopback interface, `fr agent` end to end 9/9. Test resources removed, host unchanged by the run |
 | Windows | **Not implemented**, so not verified. `fr` still builds for Windows (`cargo check --target x86_64-pc-windows-gnu`), but without `fr agent` |
 | Regressions (S1 authoring, S2/S3 runner and workspace tests) | `cargo test --workspace` passed: 65 test binaries, 604 tests, 0 failures ([evidence](../deploy/s3.1-acceptance/evidence/03-regressions-macos.txt)). Container tests are ignored here, as in S2/S3; S3 images and container suites were not rerun ([why](#what-was-not-rerun)) |
-| Production | Unchanged: not deployed, runners off |
+| Production | Deployed `6d087bf` on 2026-12-12, runners and native sessions on, 55.6 s downtime ([record](AI-CODING-S3.1-DEPLOYMENT-PLAN.md#deployment-record-2026-12-12)) |
+| Real AI client acceptance | Passed in production: ChatGPT Plus through the MCP connector and the native agent on the owner's Mac, 62/62 tools, 10/10 stages ([below](#production-acceptance-with-chatgpt-plus)) |
 
 ## Architecture
 
@@ -179,6 +181,41 @@ covered by the non-container suites:
 
 The container suites should run with the next Linux acceptance.
 
+## Production acceptance with ChatGPT Plus
+
+Run by the owner on 2026-12-12 (about 21:42 to 21:55 +04:00) against production `https://fullrepo.iso.com.az` (`6d087bf`),
+from ChatGPT Plus through the FullRepo MCP connector, with the native agent (`fr` 0.1.0 built from `6d087bf`) on the
+owner's MacBook. The only shared project was `~/FullRepoNativeTest/native-agent-test` (repository `native-agent-test`,
+files, commands and terminals on). Prompt and checks: [AI-CODING-S3.1-CHATGPT-ACCEPTANCE.md](AI-CODING-S3.1-CHATGPT-ACCEPTANCE.md).
+
+| # | Stage | Result |
+| --- | --- | --- |
+| 1 | Connector refresh and discovery | Passed: **62 of 62** MCP tools listed; the Mac found as a native runner with its project |
+| 2 | Native session | Passed: session on the shared directory |
+| 3 | Files: create, read, search, targeted edit | Passed: real files on disk (`calculator.py`, `test_calculator.py`) |
+| 4 | Tests | Passed: the Python unit tests were made to fail on purpose, then passed after one targeted fix |
+| 5 | Large local data | Passed: a **50 MB local HTTP response** (`http_probe.py`, a local `http.server` on 127.0.0.1) downloaded on the Mac and verified by SHA-256; only the result reached ChatGPT |
+| 6 | Asynchronous execution and output | Passed: commands started asynchronously, followed, output read |
+| 7 | Terminal | Passed: PTY input and Ctrl-C (`interrupt`) |
+| 8 | Workspace diff | Passed: `get_workspace_changes` showed the native changes |
+| 9 | Commit | Passed: atomic `commit_workspace` to a task branch |
+| 10 | Pull request | Passed: **PR #4** opened in `native-agent-test` and deliberately left **unmerged** |
+
+ChatGPT chose its own file names and probe (a calculator module instead of the prepared `app/stats.py`, a byte stream
+instead of JSON); the stages are the ones the prompt asked for.
+
+Independent check on the Mac afterwards, read only ([evidence](../deploy/s3.1-acceptance/evidence/07-chatgpt-plus-production.txt)):
+the project holds `calculator.py`, `test_calculator.py`, `http_probe.py` and `acceptance-response.bin`
+(50,000,000 bytes). Its SHA-256 `07d7c2d2…a88ead060` equals the SHA-256 of what `http_probe.py` serves, recomputed
+separately. The agent is still running and connected with one session open; six command spools are on the device.
+
+**Preserved on purpose:** every test file, the open session, the spools, the `native-agent-test` repository and its
+branch, and the open PR #4. Nothing was cleaned up.
+
+Found during the check: `fr status` run in a directory that is not a FullRepo checkout but lies under the home directory
+reports `corrupted repository: .fullrepo/HEAD is missing`, because the repository search reaches `~/.fullrepo`, which
+holds only `credentials.json`. Cosmetic, present since `fr login` (S1); fixed in S3.2.
+
 ## Security limitations
 
 - **Native execution is not a sandbox.** Commands have every permission of the agent's OS account: files outside the
@@ -218,3 +255,5 @@ The container suites should run with the next Linux acceptance.
 | `1696bcc`, `428c5d7` | macOS evidence and this report |
 | `b0ef9cd` | e2e script: `SKIP_BUILD`, configurable test PostgreSQL container (the Linux binaries were built from here) |
 | `ce2b73f` | Linux run script; portable permission check in the e2e script |
+| `6d087bf` | Merge into `main`, deployed to production |
+| `6a37f7d` | Deployment record, ChatGPT Plus refresh instructions and acceptance prompt |

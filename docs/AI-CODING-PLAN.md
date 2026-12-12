@@ -372,7 +372,7 @@ Handoff mechanics (`planned`):
 - Depends on: S1, S2.
 
 ### S3.1: Universal Native Agent
-- Status 2026-12-12: `implemented (S3.1)` on branch `feat/s3.1-native-agent`, **not deployed**
+- Status 2026-12-12: `implemented (S3.1)`, merged (`6d087bf`), **deployed** and accepted in production with ChatGPT Plus
   ([S3.1 report](AI-CODING-S3.1-REPORT.md), [usage](NATIVE-AGENT.md)). The user's own computer or development server
   as a second execution backend of the same runner protocol: `fr agent` (setup, share, start, stop, status,
   end-sessions, autostart) in the Rust CLI; a native workspace is a session on a shared directory; the S2/S3
