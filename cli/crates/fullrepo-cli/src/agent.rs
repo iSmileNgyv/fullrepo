@@ -36,6 +36,8 @@ pub enum AgentCmd {
     Run,
     /// Stop the agent; commands it runs are interrupted (never repeated)
     Stop,
+    /// Restart the agent (for example with a new fr binary); running commands continue, terminals end
+    Restart,
     /// Show registration, shared projects, sessions and running commands
     Status {
         #[arg(long)]
@@ -117,6 +119,7 @@ pub fn run(out: &mut impl Write, cmd: AgentCmd) -> anyhow::Result<i32> {
         AgentCmd::Start => start(out, &dir),
         AgentCmd::Run => run_foreground(&dir),
         AgentCmd::Stop => stop(out, &dir),
+        AgentCmd::Restart => restart(out, &dir),
         AgentCmd::Status { json } => status(out, &dir, json),
         AgentCmd::EndSessions => {
             load(&dir)?;
@@ -491,6 +494,8 @@ fn run_foreground(dir: &Path) -> anyhow::Result<i32> {
         bail!("The agent is already running (process {pid})");
     }
     std::fs::write(dir.join("agent.pid"), std::process::id().to_string())?;
+    // The version this process runs, for `fr agent status` after the binary was replaced (S3.2).
+    std::fs::write(dir.join("agent.version"), fullrepo_remote::release::VERSION)?;
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
@@ -500,24 +505,28 @@ fn run_foreground(dir: &Path) -> anyhow::Result<i32> {
     let runtime = tokio::runtime::Runtime::new()?;
     let exit = runtime.block_on(async move {
         let stop = tokio_util::sync::CancellationToken::new();
+        let detach_token = tokio_util::sync::CancellationToken::new();
         tokio::spawn({
             let stop = stop.clone();
+            let detach = detach_token.clone();
             async move {
                 use tokio::signal::unix::{signal, SignalKind};
                 let mut terminate = signal(SignalKind::terminate())?;
+                let mut hangup = signal(SignalKind::hangup())?;
                 tokio::select! {
-                    _ = terminate.recv() => {},
-                    _ = tokio::signal::ctrl_c() => {},
+                    _ = terminate.recv() => stop.cancel(),
+                    _ = tokio::signal::ctrl_c() => stop.cancel(),
+                    // `fr agent restart`: leave commands running for the next process.
+                    _ = hangup.recv() => detach.cancel(),
                 }
-                stop.cancel();
                 anyhow::Ok(())
             }
         });
-        fullrepo_runner::agent::run(config, key, stop).await
+        fullrepo_runner::agent::run_with(config, key, stop, detach_token).await
     });
     let _ = std::fs::remove_file(dir.join("agent.pid"));
     match exit? {
-        fullrepo_runner::agent::Exit::Stopped => Ok(0),
+        fullrepo_runner::agent::Exit::Stopped | fullrepo_runner::agent::Exit::Detached => Ok(0),
         fullrepo_runner::agent::Exit::Revoked => {
             bail!("This device was revoked on the server; its sessions ended (files are untouched)")
         }
@@ -543,6 +552,32 @@ fn stop(out: &mut impl Write, dir: &Path) -> anyhow::Result<i32> {
         std::thread::sleep(Duration::from_millis(100));
     }
     bail!("The agent (process {pid}) did not stop within 10 seconds")
+}
+
+/// Whether the agent of this account runs (for `fr self-update`).
+pub fn is_running() -> anyhow::Result<bool> {
+    Ok(running_pid(&state_dir()?).is_some())
+}
+
+/// Ends the running agent without stopping its commands (SIGHUP), then starts this binary.
+fn restart(out: &mut impl Write, dir: &Path) -> anyhow::Result<i32> {
+    load(dir)?;
+    if let Some(pid) = running_pid(dir) {
+        unsafe {
+            libc::kill(pid, libc::SIGHUP);
+        }
+        let mut stopped = false;
+        for _ in 0..100 {
+            if running_pid(dir).is_none() {
+                stopped = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        ensure!(stopped, "The agent (process {pid}) did not leave within 10 seconds");
+        writeln!(out, "The agent (process {pid}) left; its running commands continue.")?;
+    }
+    start(out, dir)
 }
 
 fn status(out: &mut impl Write, dir: &Path, as_json: bool) -> anyhow::Result<i32> {
@@ -577,8 +612,14 @@ fn status(out: &mut impl Write, dir: &Path, as_json: bool) -> anyhow::Result<i32
                 "write":project.write,"exec":project.exec,"pty":project.exec && project.pty})
         })
         .collect();
+    let installed = fullrepo_remote::release::VERSION;
+    let agent_version = pid.and_then(|_| {
+        std::fs::read_to_string(dir.join("agent.version"))
+            .ok()
+            .map(|v| v.trim().to_owned())
+    });
     let value = json!({"setUp":true,"deviceId":config.runner_id,"server":config.hub_url.as_str(),
-        "running":pid.is_some(),"pid":pid,"projects":projects,
+        "running":pid.is_some(),"pid":pid,"version":agent_version,"installedVersion":installed,"projects":projects,
         "sessions":sessions.as_object().map_or(0, |map| map.len()),"runningCommands":running,
         "autostart":autostart::status(),"stateDir":dir});
     if as_json {
@@ -587,7 +628,14 @@ fn status(out: &mut impl Write, dir: &Path, as_json: bool) -> anyhow::Result<i32
     }
     writeln!(out, "Device   : {} on {}", config.runner_id, config.hub_url)?;
     match pid {
-        Some(pid) => writeln!(out, "Agent    : running (process {pid})")?,
+        Some(pid) => match agent_version.as_deref() {
+            Some(version) if version != installed => writeln!(
+                out,
+                "Agent    : running (process {pid}) fr {version}; fr {installed} is installed: fr agent restart"
+            )?,
+            Some(version) => writeln!(out, "Agent    : running (process {pid}) fr {version}")?,
+            None => writeln!(out, "Agent    : running (process {pid})")?,
+        },
         None => writeln!(out, "Agent    : stopped (fr agent start)")?,
     }
     writeln!(

@@ -9,6 +9,13 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub const PROTOCOL: u32 = 1;
+
+/// The version this runner or agent reports to the server (and the server shows per device): the
+/// release build version (`FULLREPO_BUILD_VERSION`, S3.2), else the Cargo package version.
+pub const VERSION: &str = match option_env!("FULLREPO_BUILD_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => env!("CARGO_PKG_VERSION"),
+};
 pub const HEARTBEAT_SECONDS: u64 = 15;
 /// Without any message for this long the connection is dead.
 pub const DEAD_SECONDS: u64 = 45;

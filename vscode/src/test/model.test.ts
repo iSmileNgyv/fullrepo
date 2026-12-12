@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
-import { isFullrepoCliVersion, letter, parseBranches, parseCommit, parseLog, parseStatus, remoteShortName } from '../model';
+import { cliVersion, compareVersions, isFullrepoCliVersion, letter, parseBranches, parseCommit, parseLog, parseStatus, remoteShortName } from '../model';
 
 const STATUS = {
     root: '/work/proj', branch: 'main', head: 'a'.repeat(64),
@@ -68,4 +68,16 @@ test('isFullrepoCliVersion', () => {
     assert.ok(!isFullrepoCliVersion(''));
     assert.ok(!isFullrepoCliVersion('other-tool 1.2'));
     assert.ok(!isFullrepoCliVersion('fullrepo: command not found'));
+});
+
+test('cliVersion and compareVersions', () => {
+    assert.equal(cliVersion('fr 0.2.0\n'), '0.2.0');
+    assert.equal(cliVersion('fullrepo 0.3.0-beta.2'), '0.3.0-beta.2');
+    assert.equal(cliVersion('other 1.0.0'), undefined);
+    assert.equal(compareVersions('0.1.0', '0.2.0'), -1);
+    assert.equal(compareVersions('0.10.0', '0.9.0'), 1);
+    assert.equal(compareVersions('0.2.0-beta.1', '0.2.0'), -1);
+    assert.equal(compareVersions('0.2.0-beta.10', '0.2.0-beta.2'), 1);
+    assert.equal(compareVersions('0.2.0', '0.2.0'), 0);
+    assert.equal(compareVersions('x', '0.2.0'), undefined);
 });

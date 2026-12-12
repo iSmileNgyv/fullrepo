@@ -20,6 +20,16 @@ anyhow = "1"
 serde = "1"
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+# fr self-update (S3.2)
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+tempfile = "3"
+ureq = { version = "2.12", default-features = false, features = ["tls", "native-certs", "json"] }
+url = "2"
+
+[features]
+# Release builds for Linux: libdbus compiled in (OS keychain through the Secret Service).
+vendored = ["fullrepo-remote/vendored"]
 
 # fr agent (S3.1): the native runner, Linux and macOS.
 [target.'cfg(unix)'.dependencies]
@@ -28,8 +38,6 @@ libc = "0.2"
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-ureq = { version = "2.12", default-features = false, features = ["tls", "native-certs", "json"] }
-url = "2"
 
 [dev-dependencies]
 assert_cmd = "2"

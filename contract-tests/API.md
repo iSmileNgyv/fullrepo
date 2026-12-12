@@ -502,11 +502,25 @@ and writes nothing. `POST /commits` is atomic under the repository lock; a moved
 | `GET /latest` | - | 200 Release |
 | `GET /{version}` | - | 200 Release |
 | `GET /recommend?jiraIssues=A-1,B-2` | - | 200 Recommend |
-| `POST /` | `{version?, versionType?: MAJOR\|MINOR\|PATCH, message?, jiraIssueKeys?:[…]}` | 201 Release |
+| `POST /` | `{version?, versionType?: MAJOR\|MINOR\|PATCH, message?, jiraIssueKeys?:[…], channel?: stable\|beta, compatibility?: {minimumServer?, runnerProtocol?, minimumCli?}, sourceCommit?}` | 201 Release |
+| `GET /latest?channel=stable\|beta` | - | 200 Release: newest by semantic version among the releases the channel receives (beta also receives stable) |
+| `POST /{version}/publish` | - | 200 Release: offered at `/api/downloads` (push; 409 `release_incomplete` without assets) |
+| `DELETE /{version}/publish` | - | 200 Release: withdrawn from the downloads (manage) |
+| `GET /{version}/assets` | - | 200 [Asset] |
+| `PUT /{version}/assets/{name}?component=&os=&arch=[&target=][&agent=]` | raw bytes, header `X-Checksum-Sha256` | 201 Asset, 200 if the same content is there; 400 `checksum_required`/`checksum_mismatch`, 409 `asset_exists`, 413 `asset_too_large` (push) |
+| `GET /{version}/assets/{name}` | - | 200 bytes with `X-Checksum-Sha256`, `ETag`, `Content-Length` |
+| `DELETE /{version}/assets/{name}` | - | 204 (manage) |
 
 Creating a release needs release mode and a commit on the default branch (else 400). The version is the given one or the
 latest bumped by `versionType` (default `MINOR`, starting from `0.0.0`); `snapshotCommitId` = default-branch head. While
 release mode is on, the default branch only changes through merges (direct pushes -> 403).
+
+`channel` defaults to `beta` for a semantic pre-release (`1.2.0-beta.1`) and to `stable` otherwise; a pre-release on
+`stable` is 400. Assets are immutable once uploaded and are stored by SHA-256 under `<blob path>/.releases/` (S3.2,
+[docs/RELEASES.md](../docs/RELEASES.md)). Public, unauthenticated endpoints: `GET /api/version` always;
+`GET /api/downloads`, `/api/downloads/manifest`, `/api/downloads/resolve`, `/api/downloads/homebrew/fullrepo.rb`,
+`/api/downloads/{version}/{name}` and `/install.sh` only for the published releases of `releases.downloads-repository`
+(else 404 `downloads_disabled`).
 
 ### 4.8 Task integrations - `/api/task-integrations`
 
@@ -882,7 +896,8 @@ Blame               {filePath, repoKey, commitId, branch, totalLines, lines:[{li
 PullRequest         {id, title, description|null, status, sourceBranch, targetBranch, sourceHeadCommitId|null, targetHeadCommitId|null,
                      mergeCommitId|null, createdBy, mergedBy|null, createdAt, updatedAt, closedAt|null, mergedAt|null}
 PullRequestList     {pullRequests:[PullRequest], totalCount}
-Release             {id, version, versionType|null, message|null, snapshotCommitId, createdBy|null, createdAt, tasks:[{jiraIssueKey, jiraIssueType, versionType}]}
+Release             {id, version, versionType|null, message|null, snapshotCommitId, createdBy|null, createdAt, channel, compatibility|null, sourceCommit|null, publishedAt|null, tasks:[{jiraIssueKey, jiraIssueType, versionType}], assets:[Asset]}
+Asset               {name, component, os, arch, target|null, agent|null, size, sha256, contentType, createdAt}
 Recommend           {currentVersion, recommendedVersion, versionType, reason, breakdown:{MAJOR, MINOR, PATCH}}
 ```
 

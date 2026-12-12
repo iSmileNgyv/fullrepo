@@ -25,3 +25,6 @@ vscode/out/
 # Claude Code (agent worktrees, local settings)
 .claude/worktrees/
 .claude/settings.local.json
+
+# Release builds (release/build.sh)
+/dist/
