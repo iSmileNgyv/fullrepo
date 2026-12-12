@@ -301,6 +301,32 @@ async fn workspace(client: &Mcp, runner: &str) -> String {
     created["id"].as_str().unwrap().to_owned()
 }
 
+/// Waits until `check` holds, at most 20 s: on a loaded host, messages and background work take
+/// longer than any fixed pause.
+async fn eventually<F, Fut>(what: &str, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    for _ in 0..200 {
+        if check().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{what} did not happen within 20 s");
+}
+
+async fn execution_column(pool: &sqlx::PgPool, column: &str, id: &str) -> Option<String> {
+    sqlx::query_scalar(&format!(
+        "SELECT {column}::text FROM fullrepo_executions WHERE id=$1"
+    ))
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 fn evidence(name: &str, value: impl std::fmt::Display) {
     eprintln!("[evidence] {name}: {value}");
 }
@@ -1026,11 +1052,11 @@ async fn unaccepted_executions_fail_and_withdrawn_access_ends_running_work() {
         state["error"].as_str().unwrap().contains("did not accept"),
         "{state}"
     );
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(
-        silent.revoked.lock().unwrap().contains(&id),
-        "the runner is told to drop it"
-    );
+    eventually("job.revoked for the unaccepted execution", || {
+        let found = silent.revoked.lock().unwrap().contains(&id);
+        async move { found }
+    })
+    .await;
     evidence(
         "unaccepted execution",
         "failed after 30 s, runner sent job.revoked",
@@ -1051,7 +1077,12 @@ async fn unaccepted_executions_fail_and_withdrawn_access_ends_running_work() {
         !started["command"].as_str().unwrap().contains("hunter2"),
         "{started}"
     );
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Accepted and its log stored before the clock moves past the acceptance window.
+    eventually("acceptance and log of the execution", || async {
+        execution_column(pool, "accepted_at", &id).await.is_some()
+            && execution_column(pool, "log_bytes", &id).await.as_deref() != Some("0")
+    })
+    .await;
     sqlx::query(
         "UPDATE fullrepo_executions SET created_at=created_at-interval '31 seconds' WHERE id=$1",
     )
@@ -1084,7 +1115,12 @@ async fn unaccepted_executions_fail_and_withdrawn_access_ends_running_work() {
         )
         .await;
     let running = running["id"].as_str().unwrap().to_owned();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    eventually("acceptance of the member's execution", || async {
+        execution_column(pool, "accepted_at", &running)
+            .await
+            .is_some()
+    })
+    .await;
     fullrepo_server::runners::tick(&server.state).await.unwrap();
     assert_eq!(
         member_client
@@ -1108,15 +1144,26 @@ async fn unaccepted_executions_fail_and_withdrawn_access_ends_running_work() {
             .unwrap();
     assert_eq!(status_now, "cancelled");
     assert!(error.unwrap().contains("withdrawn"));
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(member_runner.revoked.lock().unwrap().contains(&running));
-    let (ws_status, ws_error): (String, Option<String>) =
-        sqlx::query_as("SELECT status,error FROM fullrepo_workspaces WHERE id=$1")
+    eventually("job.revoked for the withdrawn execution", || {
+        let found = member_runner.revoked.lock().unwrap().contains(&running);
+        async move { found }
+    })
+    .await;
+    eventually("the withdrawn workspace removed by its runner", || async {
+        sqlx::query_scalar::<_, String>("SELECT status FROM fullrepo_workspaces WHERE id=$1")
+            .bind(&member_workspace)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+            == "destroyed"
+    })
+    .await;
+    let ws_error: Option<String> =
+        sqlx::query_scalar("SELECT error FROM fullrepo_workspaces WHERE id=$1")
             .bind(&member_workspace)
             .fetch_one(pool)
             .await
             .unwrap();
-    assert_eq!(ws_status, "destroyed", "the runner was told to remove it");
     assert!(ws_error.unwrap().contains("permission_withdrawn"));
     evidence(
         "permission withdrawn",
@@ -1236,6 +1283,113 @@ async fn executions_are_rate_limited_and_old_records_are_removed() {
         "execution rate and retention",
         "2nd execution in a minute 429; 31-day-old execution and logs deleted",
     );
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn concurrent_starts_respect_the_rate_and_never_outlive_a_destroyed_workspace() {
+    let (server, http) = start_with(|config| {
+        config.fullrepo.runners.max_executions_per_minute = 3;
+        config.fullrepo.runners.max_workspaces_per_user = 100;
+    })
+    .await;
+    let (client, fake) = blocking(move || {
+        let repo = http.new_repo();
+        let fake = Fake::enroll(
+            &http,
+            &enrollment(&http, &repo.owner, &repo.key),
+            1,
+            &protocol::tool::ALL,
+        )
+        .2;
+        (owner(&http, &repo), fake)
+    })
+    .await;
+    let _runner = Responder::start(connected(&fake).await.0, true);
+    status(&client, &fake.id, "online").await;
+    let pool = &server.state.pool;
+
+    // Six starts at once on six workspaces: exactly three get through.
+    let mut ids = Vec::new();
+    for _ in 0..6 {
+        ids.push(workspace(&client, &fake.id).await);
+    }
+    let answers = futures_util::future::join_all(ids.iter().map(|id| {
+        let client = client.clone();
+        let arguments = json!({"workspaceId":id,"command":"sleep 1"});
+        blocking(move || client.result("start_execution", arguments))
+    }))
+    .await;
+    let started = answers
+        .iter()
+        .filter(|answer| answer["result"]["isError"] == false)
+        .count();
+    let limited = answers
+        .iter()
+        .filter(|answer| answer["result"]["structuredContent"]["error"] == "execution_rate_limited")
+        .count();
+    assert_eq!((started, limited), (3, 3), "{answers:?}");
+
+    // A start racing a destroy: whichever wins, no execution keeps running in an ended workspace.
+    sqlx::query("UPDATE fullrepo_executions SET created_at=created_at-interval '2 minutes'")
+        .execute(pool)
+        .await
+        .unwrap();
+    for round in 0..12 {
+        let id = workspace(&client, &fake.id).await;
+        let start = {
+            let client = client.clone();
+            let arguments = json!({"workspaceId":id,"command":"sleep 1"});
+            blocking(move || client.result("start_execution", arguments))
+        };
+        let destroy = {
+            let client = client.clone();
+            let arguments = json!({"workspaceId":id});
+            blocking(move || client.result("destroy_workspace", arguments))
+        };
+        let (_, destroyed) = tokio::join!(start, destroy);
+        assert_eq!(destroyed["result"]["isError"], false, "{destroyed}");
+        let left: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM fullrepo_executions e JOIN fullrepo_workspaces w ON w.id=e.workspace_id
+             WHERE w.id=$1 AND e.status='running'",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            left, 0,
+            "round {round}: an execution outlived its workspace"
+        );
+        sqlx::query("UPDATE fullrepo_executions SET created_at=created_at-interval '2 minutes'")
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    evidence(
+        "concurrent starts",
+        "6 at once with a rate of 3: 3 started, 3 refused; 12 start/destroy races, no execution left running",
+    );
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_schema_is_applied_once_when_servers_start_together() {
+    let (server, _http) = start().await;
+    let pool = server.state.pool.clone();
+    let results =
+        futures_util::future::join_all((0..8).map(|_| fullrepo_server::runners::prepare(&pool)))
+            .await;
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    let tables: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM information_schema.tables WHERE table_schema=current_schema()
+           AND table_name IN ('fullrepo_runners','fullrepo_runner_enrollments','fullrepo_runner_repositories',
+                              'fullrepo_workspaces','fullrepo_executions','fullrepo_execution_logs')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(tables, 6);
     server.close().await;
 }
 
@@ -2755,4 +2909,213 @@ async fn linux_acceptance_with_runner_processes_of_two_os_users() {
         "enroll 404 for the API and for the runner binary",
     );
     off.close().await;
+}
+
+// ------------------------------------------------------------------ HTTPS
+
+/// TLS in front of the test server, as a reverse proxy would be: what it decrypts goes to `target`
+/// unchanged. Returns its `https://` URL.
+async fn tls_front(
+    target: std::net::SocketAddr,
+    cert: &std::path::Path,
+    key: &std::path::Path,
+) -> String {
+    use tokio_rustls::rustls;
+    let open = |path: &std::path::Path| std::io::BufReader::new(std::fs::File::open(path).unwrap());
+    let certs = rustls_pemfile::certs(&mut open(cert))
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let key = rustls_pemfile::private_key(&mut open(key))
+        .unwrap()
+        .unwrap();
+    let config = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                // A client that refuses the certificate ends the handshake here.
+                let Ok(mut tls) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let Ok(mut upstream) = tokio::net::TcpStream::connect(target).await else {
+                    return;
+                };
+                let _ = tokio::io::copy_bidirectional(&mut tls, &mut upstream).await;
+            });
+        }
+    });
+    format!("https://{address}")
+}
+
+/// A private test CA with a certificate for 127.0.0.1, the same CA's certificate for another name,
+/// and an unknown CA's certificate for 127.0.0.1.
+const CERTIFICATES: &str = r#"set -e
+printf 'basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1,DNS:localhost\n' > right.ext
+printf 'basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:other.example\n' > other.ext
+for ca in trusted unknown; do
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout $ca-ca.key -out $ca-ca.pem -days 2 \
+    -subj "/CN=FullRepo S2 $ca test CA" -addext basicConstraints=critical,CA:TRUE \
+    -addext keyUsage=critical,keyCertSign,cRLSign 2>/dev/null
+done
+leaf() {
+  openssl req -newkey rsa:2048 -nodes -keyout $1.key -out $1.csr -subj "/CN=$1" 2>/dev/null
+  openssl x509 -req -in $1.csr -CA $2-ca.pem -CAkey $2-ca.key -CAcreateserial -out $1.pem -days 2 -extfile $3 2>/dev/null
+}
+leaf good trusted right.ext
+leaf wrong-name trusted other.ext
+leaf rogue unknown right.ext
+openssl verify -CAfile trusted-ca.pem good.pem wrong-name.pem
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the S2 acceptance host (OS user A with its rootless engine), openssl and the release runner"]
+async fn runner_over_https_checks_certificates() {
+    let tag = format!("https-{}", std::process::id());
+    let a_os = OsRunner::from_env("A", &tag);
+    let (server, http) = start().await;
+    let target: std::net::SocketAddr = http.base().trim_start_matches("http://").parse().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let made = shell(&format!("cd {} && {CERTIFICATES}", dir.path().display()));
+    assert!(
+        made.contains("good.pem: OK") && made.contains("wrong-name.pem: OK"),
+        "{made}"
+    );
+    let file = |name: &str| dir.path().join(name);
+    let good = tls_front(target, &file("good.pem"), &file("good.key")).await;
+    let wrong_name = tls_front(target, &file("wrong-name.pem"), &file("wrong-name.key")).await;
+    let rogue = tls_front(target, &file("rogue.pem"), &file("rogue.key")).await;
+    // The runner's account reads the CA like any system file.
+    let ca = format!("{}/{tag}-ca.pem", a_os.home);
+    std::fs::copy(file("trusted-ca.pem"), &ca).unwrap();
+    shell(&format!("chmod 0644 {ca}"));
+    let (client, token) = blocking({
+        let http = http.clone();
+        move || {
+            let repo = http.new_repo();
+            (
+                owner(&http, &repo),
+                enrollment(&http, &repo.owner, &repo.key),
+            )
+        }
+    })
+    .await;
+    let pool = &server.state.pool;
+    let enroll = |hub: &str, trust: bool| {
+        let mut extra = vec![("FULLREPO_RUNNER_TOKEN", token.as_str())];
+        if trust {
+            extra.push(("SSL_CERT_FILE", ca.as_str()));
+        }
+        a_os.command(&["enroll", "--hub", hub], &extra)
+            .output()
+            .unwrap()
+    };
+    let refused = |output: &std::process::Output, what: &str| {
+        let text = String::from_utf8_lossy(&output.stderr).to_lowercase();
+        assert!(
+            !output.status.success() && text.contains("certificate"),
+            "{what}: {output:?}"
+        );
+        evidence(
+            &format!("enrollment refused, {what}"),
+            text.lines().last().unwrap_or_default().trim(),
+        );
+    };
+
+    // HTTPS enrollment: only the trusted CA, only the right name.
+    refused(&enroll(&rogue, true), "unknown CA");
+    refused(&enroll(&wrong_name, true), "certificate for another name");
+    refused(
+        &enroll(&good, false),
+        "private CA not trusted (system store only)",
+    );
+    let used: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM fullrepo_runner_enrollments WHERE used_at IS NOT NULL",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(used, 0, "no refused attempt reached the server");
+    let enrolled = enroll(&good, true);
+    assert!(enrolled.status.success(), "{enrolled:?}");
+    let id = a_os.runner_id();
+
+    // WSS: the runner works through the trusted front.
+    let trusted = [("SSL_CERT_FILE", ca.as_str())];
+    let spawn = || {
+        a_os.command(&["run"], &trusted)
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut process = spawn();
+    status(&client, &id, "online").await;
+    let ws = workspace(&client, &id).await;
+    let ran = client.run(&ws, "echo over https").await;
+    assert!(
+        ran["logTail"].as_str().unwrap().contains("over https"),
+        "{ran}"
+    );
+    client
+        .call("destroy_workspace", json!({"workspaceId":ws}))
+        .await;
+    shell(&format!("kill -TERM {}", OsRunner::pid(&process)));
+    assert!(exits_within(&mut process, 30).await.success());
+    evidence(
+        "runner over HTTPS",
+        format!("enrolled and ran a job through {good} with the private CA in SSL_CERT_FILE"),
+    );
+
+    // WSS to a front with a certificate it must not trust: it never connects.
+    let config_path = format!("{}/config.json", a_os.state);
+    let original = std::fs::read_to_string(&config_path).unwrap();
+    for (front, what) in [
+        (&rogue, "unknown CA"),
+        (&wrong_name, "certificate for another name"),
+    ] {
+        let mut config: Value = serde_json::from_str(&original).unwrap();
+        config["hub_url"] = json!(front);
+        // Written in place: owner and mode stay the runner account's.
+        std::fs::write(&config_path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+        let connects = |pool: &sqlx::PgPool| {
+            let (pool, id) = (pool.clone(), id.clone());
+            async move {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT count(*) FROM fullrepo_audit_events WHERE action='runner.connect' AND target=$1",
+                )
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let before = connects(pool).await;
+        let mut process = spawn();
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        assert_eq!(connects(pool).await, before, "{what}: it connected");
+        shell(&format!("kill -TERM {}", OsRunner::pid(&process)));
+        let _ = exits_within(&mut process, 30).await;
+        let mut log = String::new();
+        std::io::Read::read_to_string(&mut process.stderr.take().unwrap(), &mut log).unwrap();
+        let log = log.to_lowercase();
+        assert!(log.contains("certificate"), "{what}: {log}");
+        evidence(
+            &format!("runner connection refused, {what}"),
+            log.lines()
+                .find(|line| line.contains("certificate"))
+                .unwrap_or_default()
+                .trim(),
+        );
+    }
+    std::fs::write(&config_path, original).unwrap();
+
+    let cleaned = a_os.command(&["cleanup"], &[]).output().unwrap();
+    assert!(cleaned.status.success(), "{cleaned:?}");
+    shell(&format!("rm -rf {} {ca}", a_os.state));
+    server.close().await;
 }

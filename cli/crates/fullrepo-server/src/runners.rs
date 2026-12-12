@@ -876,15 +876,23 @@ async fn session(state: AppState, mut socket: WebSocket) {
             .sender
             .try_send(Outgoing::Close(protocol::CLOSE_REPLACED));
     }
-    let code = serve(
-        &state,
-        &runner,
-        supported,
-        &connection,
-        &mut socket,
-        &mut outgoing,
-    )
-    .await;
+    // A revocation between authentication and registration found no connection to close: look
+    // again now that this one can be found.
+    let code = match still_allowed(&state, &runner).await {
+        Ok(true) => {
+            serve(
+                &state,
+                &runner,
+                supported,
+                &connection,
+                &mut socket,
+                &mut outgoing,
+            )
+            .await
+        }
+        Ok(false) => protocol::CLOSE_REVOKED,
+        Err(_) => close_code::ERROR,
+    };
     {
         let mut connections = lock(&state.runners.connections);
         if connections
@@ -896,6 +904,17 @@ async fn session(state: AppState, mut socket: WebSocket) {
     }
     close(&mut socket, code).await;
     tracing::info!(runner, code, "runner disconnected");
+}
+
+/// The runner is not revoked and its owner is active.
+async fn still_allowed(state: &AppState, runner: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM fullrepo_runners r JOIN fullrepo_users u ON u.id=r.user_id
+                        WHERE r.id=$1 AND r.revoked_at IS NULL AND u.is_active)",
+    )
+    .bind(runner)
+    .fetch_one(&state.pool)
+    .await
 }
 
 async fn serve(
@@ -1329,6 +1348,20 @@ pub async fn tick(state: &AppState) -> sqlx::Result<()> {
     .fetch_all(&state.pool)
     .await?;
     for (id, runner) in expired {
+        // Its command ends with it: cancelled, not left to be reported as lost.
+        let cancelled: Option<String> = sqlx::query_scalar(
+            "UPDATE fullrepo_executions SET status='cancelled',error='The workspace expired',finished_at=$2
+             WHERE workspace_id=$1 AND status='running' RETURNING id",
+        )
+        .bind(&id)
+        .bind(now())
+        .fetch_optional(&state.pool)
+        .await?;
+        if let Some(job_id) = cancelled {
+            let _ = state
+                .runners
+                .send(&runner, Message::JobRevoked(JobRef { job_id, attempt: 1 }));
+        }
         workspaces::remove(state, &runner, &id);
     }
     // Assigned but never accepted: the runner did not take it, so it did not run.
@@ -1402,23 +1435,8 @@ async fn withdraw(state: &AppState) -> sqlx::Result<()> {
             None
         };
         let Some(reason) = reason else { continue };
-        let cancelled: Option<String> = sqlx::query_scalar(
-            "UPDATE fullrepo_executions SET status='cancelled',error='Access to the workspace was withdrawn',finished_at=$2
-             WHERE workspace_id=$1 AND status='running' RETURNING id",
-        )
-        .bind(&workspace.id)
-        .bind(now())
-        .fetch_optional(&state.pool)
-        .await?;
-        if let Some(job_id) = &cancelled {
-            let _ = state.runners.send(
-                &workspace.runner_id,
-                Message::JobRevoked(JobRef {
-                    job_id: job_id.clone(),
-                    attempt: 1,
-                }),
-            );
-        }
+        // The workspace first: from then on no execution starts in it (start_execution checks
+        // its status under a row lock), so the one cancelled below is the last.
         let ended = sqlx::query(
             "UPDATE fullrepo_workspaces SET status='destroying',error=$2 WHERE id=$1 AND status IN ('creating','ready')",
         )
@@ -1427,6 +1445,23 @@ async fn withdraw(state: &AppState) -> sqlx::Result<()> {
         .execute(&state.pool)
         .await?;
         if ended.rows_affected() == 1 {
+            let cancelled: Option<String> = sqlx::query_scalar(
+                "UPDATE fullrepo_executions SET status='cancelled',error='Access to the workspace was withdrawn',finished_at=$2
+                 WHERE workspace_id=$1 AND status='running' RETURNING id",
+            )
+            .bind(&workspace.id)
+            .bind(now())
+            .fetch_optional(&state.pool)
+            .await?;
+            if let Some(job_id) = &cancelled {
+                let _ = state.runners.send(
+                    &workspace.runner_id,
+                    Message::JobRevoked(JobRef {
+                        job_id: job_id.clone(),
+                        attempt: 1,
+                    }),
+                );
+            }
             workspaces::remove(state, &workspace.runner_id, &workspace.id);
             system_audit(
                 &state.pool,

@@ -56,11 +56,13 @@ for side in a b; do
   docker save python:3.12-slim | runuser -u "$user" -- env DOCKER_HOST="unix:///run/user/$uid/docker.sock" docker load -q
 done
 
-# PostgreSQL for the tests: loopback only, in memory, bounded.
+# PostgreSQL for the tests, in memory and bounded, in a network namespace of its own with only a
+# loopback interface (--network none). run-tests.sh runs every test inside that namespace: a test
+# can reach PostgreSQL and the processes of its own run, nothing on the host or beyond.
 docker run -d --name "$RID-pg" --label "fullrepo.s2-acceptance=$RID" \
-  --memory=1g --cpus=2 --pids-limit=512 -p 127.0.0.1:55432:5432 \
+  --memory=1g --cpus=2 --pids-limit=512 --network=none \
   --tmpfs /var/lib/postgresql/data:rw,size=2g \
   -e POSTGRES_USER=fullrepo_user -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=fullrepo_rs_test \
-  postgres:17-alpine -c max_connections=300 >/dev/null
-for _ in $(seq 1 60); do docker exec "$RID-pg" pg_isready -U fullrepo_user -q && break; sleep 1; done
+  postgres:17-alpine -c max_connections=300 -c port=55432 -c listen_addresses=localhost >/dev/null
+for _ in $(seq 1 60); do docker exec "$RID-pg" pg_isready -U fullrepo_user -p 55432 -q && break; sleep 1; done
 echo "ready: $ROOT"

@@ -47,3 +47,6 @@ ureq = { version = "2", features = ["json"] }
 [dev-dependencies]
 fullrepo-runner = { path = "../fullrepo-runner" }
 tokio-tungstenite = "0.28"
+# TLS in front of the test server for the HTTPS acceptance (ring only, like the rest).
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+rustls-pemfile = "2"

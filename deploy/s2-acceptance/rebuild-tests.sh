@@ -8,7 +8,7 @@ docker run --rm --name "$RID-build" --label "fullrepo.s2-acceptance=$RID" --cpus
   -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 -e CARGO_INCREMENTAL=0 \
   -w "$ROOT/src/cli" rust:1-bookworm bash -euo pipefail -c '
     apt-get update -qq && apt-get install -y -qq --no-install-recommends libdbus-1-dev pkg-config >/dev/null
-    cargo build --locked --release -p fullrepo-runner
+    cargo build --locked --release -p fullrepo-runner -p fullrepo-server
     cargo test --locked -p fullrepo-server --test workspaces --no-run 2>&1 | tail -2'
 # The new binary replaces the old one in the list run-tests.sh reads.
 new=$(ls -t "$ROOT"/src/cli/target/debug/build/fullrepo-server/*/out/workspaces-* | head -1)

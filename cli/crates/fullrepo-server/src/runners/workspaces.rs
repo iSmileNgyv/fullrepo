@@ -581,13 +581,32 @@ async fn start(
         ));
     }
     let (repo, workspace) = usable(&state, &user, &key, &id, Access::Push).await?;
+    let mut tx = state.pool.begin().await?;
+    // One start of this user at a time, so that the rate below is exact under concurrent calls.
+    crate::auth::lock_token_owner(&mut tx, user.user_id).await?;
+    // Destroying, withdrawing or expiring the workspace waits for this row lock, and this waits
+    // for them: an execution is only ever added to a workspace that is still ready.
+    let open: Option<bool> = sqlx::query_scalar(
+        "SELECT status='ready' AND expires_at>$2 FROM fullrepo_workspaces WHERE id=$1 FOR SHARE",
+    )
+    .bind(&id)
+    .bind(now())
+    .fetch_optional(&mut *tx)
+    .await?;
+    if open != Some(true) {
+        return Err(ApiError::new(
+            409,
+            "workspace_not_ready",
+            "The workspace is no longer ready",
+        ));
+    }
     let started: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM fullrepo_executions e JOIN fullrepo_workspaces w ON w.id=e.workspace_id
          WHERE w.user_id=$1 AND e.created_at > $2 - interval '1 minute'",
     )
     .bind(user.user_id)
     .bind(now())
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *tx)
     .await?;
     let rate = state.config.fullrepo.runners.max_executions_per_minute;
     // A repeated request is answered below with the execution it started; it starts nothing.
@@ -596,7 +615,7 @@ async fn start(
     )
     .bind(&id)
     .bind(&input.idempotency_key)
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *tx)
     .await?;
     if started >= rate && !repeat {
         return Err(ApiError::new(
@@ -621,8 +640,9 @@ async fn start(
     .bind(&input.idempotency_key)
     .bind(now() + Duration::seconds(LEASE_SECONDS))
     .bind(now())
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     if inserted.rows_affected() == 0 {
         // The same request again, or another execution still running.
         let known: Option<Execution> = sqlx::query_as(

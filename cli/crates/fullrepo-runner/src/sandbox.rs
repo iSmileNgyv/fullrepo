@@ -292,6 +292,38 @@ fn verify_container(inspect: &Value, limits: &Limits) -> std::result::Result<(),
             .is_some_and(|options| options.contains(&format!("size={}m", limits.disk_mb))),
         "workspace size",
     );
+    expect(
+        host["Tmpfs"]["/tmp"]
+            .as_str()
+            .is_some_and(|options| options.contains("size=16m")),
+        "/tmp size",
+    );
+    expect(
+        host["ShmSize"].as_u64() == Some(8 * 1024 * 1024),
+        "shared memory size",
+    );
+    expect(
+        host["OomKillDisable"] != true,
+        "the memory limit does not kill",
+    );
+    expect(
+        host["Sysctls"]
+            .as_object()
+            .is_none_or(serde_json::Map::is_empty),
+        "kernel parameters set",
+    );
+    let ulimit = |name: &str| {
+        host["Ulimits"].as_array().and_then(|list| {
+            list.iter()
+                .find(|item| item["Name"] == name)
+                .map(|item| (item["Soft"].as_u64(), item["Hard"].as_u64()))
+        })
+    };
+    expect(ulimit("core") == Some((Some(0), Some(0))), "core dumps");
+    expect(
+        ulimit("nofile") == Some((Some(1024), Some(1024))),
+        "open file limit",
+    );
     if problems.is_empty() {
         Ok(())
     } else {
@@ -749,13 +781,16 @@ mod tests {
                 "CapAdd":null,"SecurityOpt":["no-new-privileges"],"Binds":null,"Devices":[],
                 "PidMode":"","IpcMode":"private","UTSMode":"","UsernsMode":"","CgroupnsMode":"private",
                 "Memory":536870912u64,"MemorySwap":536870912u64,"PidsLimit":128,"NanoCpus":1000000000u64,
-                "Tmpfs":{"/workspace":"rw,nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0700","/tmp":"rw"}},
+                "Tmpfs":{"/workspace":"rw,nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0700",
+                    "/tmp":"rw,nosuid,nodev,size=16m,mode=1777"},
+                "ShmSize":8388608u64,"OomKillDisable":null,"Sysctls":null,
+                "Ulimits":[{"Name":"core","Hard":0,"Soft":0},{"Name":"nofile","Hard":1024,"Soft":1024}]},
             "Config": {"User":"10001:10001"},
             "Mounts": []
         });
         assert_eq!(verify_container(&good, &limits), Ok(()));
         type Edit = fn(&mut Value);
-        let edits: [(Edit, &str); 10] = [
+        let edits: [(Edit, &str); 15] = [
             (
                 |v| v["HostConfig"]["Privileged"] = json!(true),
                 "privileged",
@@ -787,6 +822,20 @@ mod tests {
             (|v| v["HostConfig"]["Memory"] = json!(0), "memory"),
             (|v| v["HostConfig"]["MemorySwap"] = json!(-1), "swap"),
             (|v| v["Config"]["User"] = json!("0"), "user"),
+            (
+                |v| v["HostConfig"]["Tmpfs"]["/tmp"] = json!("rw,size=4g"),
+                "/tmp size",
+            ),
+            (
+                |v| v["HostConfig"]["OomKillDisable"] = json!(true),
+                "oom kill",
+            ),
+            (|v| v["HostConfig"]["Ulimits"] = json!([]), "ulimits"),
+            (
+                |v| v["HostConfig"]["Sysctls"] = json!({"net.ipv4.ip_forward":"1"}),
+                "sysctls",
+            ),
+            (|v| v["HostConfig"]["ShmSize"] = json!(1u64 << 30), "shm"),
         ];
         for (edit, what) in edits {
             let mut changed = good.clone();
