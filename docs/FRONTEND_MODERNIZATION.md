@@ -29,3 +29,4 @@ See the [frontend guide](../web/README.md) for local preview, library licenses, 
 - The Node 22 frontend container built successfully.
 - All 11 Chromium tests passed against the standalone Next build, including four screenshot runs. The evidence contains 56 PNGs covering seven pages, before and after, in light and dark at 1440 px and 390 px.
 - The browser fixture deliberately rejects an incorrectly encoded source path. The regression test covers both a space in a filename and a literal percent escape.
+- A separate browser run used the built frontend container behind a local same-origin edge, the existing Rust binary, an isolated PostgreSQL instance, and a local OAuth issuer. It verified OAuth redirect, PKCE, nonce validation and the HttpOnly session, repository creation, branch switching, file navigation and refresh, PR diff and close, rule persistence and Rust's rejection of an unmarked cookie mutation, and MCP token creation, revocation and resource metadata.
