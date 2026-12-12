@@ -727,6 +727,8 @@ export function loginUrl(returnTo: string = currentPath()): string {
 
 /** Full-page navigation to the BFF login endpoint. */
 export function startLogin(returnTo: string = '/'): void {
+  // This is a Rust OAuth endpoint that must perform a full browser navigation.
+  // eslint-disable-next-line @next/next/no-location-assign-relative-destination
   window.location.assign(`/auth/login?return=${encodeURIComponent(returnTo)}`)
 }
 

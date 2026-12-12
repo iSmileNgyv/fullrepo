@@ -1,3 +1,7 @@
 node_modules
 dist
 *.tsbuildinfo
+.next
+next-env.d.ts
+playwright-report
+test-results

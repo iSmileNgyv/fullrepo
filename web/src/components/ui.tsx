@@ -1,17 +1,31 @@
+'use client'
+
+'use client'
+
 import { useState } from 'react'
 import type { ReactNode } from 'react'
-import { Link } from 'react-router-dom'
+import Link from 'next/link'
+import { toast } from 'sonner'
 import { AlertCircle, Check, Copy, Loader2 } from 'lucide-react'
 import { ApiError, ruleViolations } from '../lib/api'
 import { shortId } from '../lib/format'
 import { RuleDetailList, ruleLabels } from './ruleParts'
 
 export const btn =
-  'inline-flex items-center gap-1.5 rounded-md border border-line bg-subtle px-3 py-1 text-sm font-medium text-fg hover:bg-inset disabled:opacity-50 whitespace-nowrap'
+  'inline-flex items-center gap-1.5 rounded-md border border-line bg-canvas px-3 py-1.5 text-sm font-medium text-fg hover:bg-inset disabled:opacity-50 whitespace-nowrap'
 export const btnPrimary =
-  'inline-flex items-center gap-1.5 rounded-md border border-transparent bg-good px-3 py-1 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50 whitespace-nowrap'
+  'inline-flex items-center gap-1.5 rounded-md border border-transparent bg-[var(--accent-solid)] px-3 py-1.5 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50 whitespace-nowrap'
 export const input =
-  'w-full rounded-md border border-line bg-canvas px-3 py-1.5 text-sm text-fg placeholder:text-muted focus:border-accent focus:outline-none'
+  'w-full rounded-md border border-line bg-canvas px-3 py-1.5 text-sm text-fg placeholder:text-muted focus:border-accent focus:ring-2 focus:ring-accent-soft'
+
+export function Skeleton({ label = 'Loading' }: { label?: string }) {
+  return (
+    <div className="rounded-lg border border-line p-4" role="status" aria-label={label}>
+      <div className="mb-4 h-5 w-36 rounded bg-inset motion-safe:animate-pulse" />
+      {[0, 1, 2, 3].map((row) => <div key={row} className="mb-2 h-8 rounded bg-subtle motion-safe:animate-pulse" />)}
+    </div>
+  )
+}
 
 export function Spinner({ label = 'Loading' }: { label?: string }) {
   return (
@@ -28,7 +42,7 @@ export function ErrorBox({ error, repo }: { error: unknown; repo?: string }) {
   const violations = ruleViolations(error)
   return (
     <div
-      className="m-4 flex items-start gap-2 rounded-md border border-bad bg-bad-soft p-3 text-sm text-fg"
+      className="my-3 flex items-start gap-2 rounded-md border border-bad bg-bad-soft p-3 text-sm text-fg"
       role="alert"
     >
       <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-bad" aria-hidden />
@@ -73,11 +87,11 @@ export function Box({
   className?: string
 }) {
   return (
-    <section className={`overflow-hidden rounded-md border border-line bg-canvas ${className}`}>
+    <section className={`overflow-hidden rounded-lg border border-line bg-canvas ${className}`}>
       {(title || right) && (
-        <header className="flex items-center justify-between gap-2 border-b border-line bg-subtle px-3 py-2 text-sm">
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-subtle px-3 py-2 text-sm">
           <div className="min-w-0 font-semibold">{title}</div>
-          <div className="flex shrink-0 items-center gap-2">{right}</div>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">{right}</div>
         </header>
       )}
       {children}
@@ -100,7 +114,7 @@ export function Badge({
     warn: 'border-warn text-warn',
   }
   return (
-    <span className={`inline-flex items-center rounded-full border px-2 text-xs ${tones[tone]}`}>
+    <span className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] ${tones[tone]}`}>
       {children}
     </span>
   )
@@ -114,11 +128,15 @@ export function CopyButton({ text, label = 'Copy' }: { text: string; label?: str
       className="rounded p-1 text-muted hover:bg-inset hover:text-fg"
       title={label}
       aria-label={label}
-      onClick={() => {
-        void navigator.clipboard?.writeText(text).then(() => {
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(text)
           setDone(true)
+          toast.success('Copied to clipboard')
           setTimeout(() => setDone(false), 1500)
-        })
+        } catch {
+          toast.error('Clipboard access is unavailable')
+        }
       }}
     >
       {done ? <Check className="h-3.5 w-3.5 text-good" /> : <Copy className="h-3.5 w-3.5" />}
@@ -129,7 +147,7 @@ export function CopyButton({ text, label = 'Copy' }: { text: string; label?: str
 export function CommitLink({ repo, id }: { repo: string; id: string }) {
   return (
     <Link
-      to={`/${encodeURIComponent(repo)}/commit/${encodeURIComponent(id)}`}
+      href={`/${encodeURIComponent(repo)}/commit/${encodeURIComponent(id)}`}
       className="font-mono text-xs"
     >
       {shortId(id)}

@@ -1,4 +1,9 @@
-import { Link, Outlet, useLocation, useOutletContext, useParams } from 'react-router-dom'
+'use client'
+
+import { createContext, useContext } from 'react'
+import type { ReactNode } from 'react'
+import Link from 'next/link'
+import { usePathname, useParams } from 'next/navigation'
 import {
   Activity,
   CalendarClock,
@@ -19,8 +24,8 @@ import {
 import type { EffectivePermission, Refs, RepositoryInfo } from '../lib/api'
 import { usePermissions, useRefs, useRepo } from '../lib/queries'
 import { commitsUrl, findingsUrl, repoPath, searchUrl, tasksUrl } from '../lib/refs'
-import { QuickSearch } from './QuickSearch'
-import { Badge, ErrorBox, Spinner } from './ui'
+import { WorkspaceFrame } from './AppShell'
+import { Badge, ErrorBox, Skeleton } from './ui'
 
 export interface RepoCtx {
   key: string
@@ -30,17 +35,23 @@ export interface RepoCtx {
   perms: EffectivePermission | undefined
 }
 
-export const useRepoCtx = () => useOutletContext<RepoCtx>()
+const RepoContext = createContext<RepoCtx | null>(null)
 
-export function RepoLayout() {
-  const { repo = '' } = useParams()
-  const { pathname } = useLocation()
+export function useRepoCtx() {
+  const context = useContext(RepoContext)
+  if (!context) throw new Error('Repository context is unavailable')
+  return context
+}
+
+export function RepoLayout({ children }: { children: ReactNode }) {
+  const { repo } = useParams<{ repo: string }>()
+  const pathname = usePathname()
   const info = useRepo(repo)
   const refs = useRefs(repo)
   const perms = usePermissions(repo)
 
-  if (info.isPending) return <Spinner />
-  if (info.isError) return <ErrorBox error={info.error} />
+  if (info.isPending) return <WorkspaceFrame><Skeleton /></WorkspaceFrame>
+  if (info.isError) return <WorkspaceFrame><ErrorBox error={info.error} /></WorkspaceFrame>
 
   const base = repoPath(repo)
   const rest = pathname.slice(base.length)
@@ -89,49 +100,30 @@ export function RepoLayout() {
     perms: perms.data,
   }
 
+  const groups = [
+    { label: 'Repository', items: tabs.filter((tab) => ['Code', 'Pull requests', 'Commits', 'Branches', 'Releases'].includes(tab.label)) },
+    { label: 'Project', items: tabs.filter((tab) => ['Search', 'Map', 'Docs', 'Tasks', 'Findings', 'Automations'].includes(tab.label)) },
+    { label: 'Administration', items: tabs.filter((tab) => ['AI activity', 'Settings'].includes(tab.label)) },
+  ].filter((group) => group.items.length)
+  const visibility = info.data.privateRepo ? 'Private' : 'Public'
+  const Visibility = info.data.privateRepo ? Lock : Globe
+
   return (
-    <div>
-      <div className="border-b border-line bg-subtle">
-        <div className="mx-auto max-w-[1280px] px-4 pt-4">
-          <div className="mb-3 flex flex-wrap items-center gap-2">
-            <Link
-              to={base}
-              className="text-xl font-semibold text-fg hover:no-underline"
-              title={info.data.ownerUid}
-            >
-              {info.data.name}
-            </Link>
-            <Badge>
-              {info.data.privateRepo ? (
-                <Lock className="mr-1 h-3 w-3" aria-hidden />
-              ) : (
-                <Globe className="mr-1 h-3 w-3" aria-hidden />
-              )}
-              {info.data.privateRepo ? 'Private' : 'Public'}
-            </Badge>
-            {perms.data?.permissions.canRead && <QuickSearch repo={repo} defaultBranch={info.data.defaultBranch} />}
+    <RepoContext.Provider value={ctx}>
+      <WorkspaceFrame groups={groups} repository={{
+        key: repo, name: info.data.name, branch: info.data.defaultBranch,
+        searchable: perms.data?.permissions.canRead === true,
+      }}>
+        <div className="repo-heading">
+          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+            <div className="repo-mark"><Code2 size={19} aria-hidden /></div>
+            <Link href={base} className="repo-name" title={info.data.ownerUid}>{info.data.name}</Link>
+            <Badge><Visibility size={12} aria-hidden />{visibility}</Badge>
           </div>
-          {info.data.description && <p className="mb-3 text-muted">{info.data.description}</p>}
-          <nav className="-mb-px flex gap-1 overflow-x-auto" aria-label="Repository">
-            {tabs.map(({ to, label, icon: Icon, on }) => (
-              <Link
-                key={label}
-                to={to}
-                aria-current={on ? 'page' : undefined}
-                className={`flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-sm hover:bg-inset hover:no-underline ${
-                  on ? 'border-accent font-semibold text-fg' : 'border-transparent text-muted'
-                }`}
-              >
-                <Icon className="h-4 w-4" aria-hidden />
-                {label}
-              </Link>
-            ))}
-          </nav>
+          {info.data.description && <p className="mt-2 max-w-3xl text-muted">{info.data.description}</p>}
         </div>
-      </div>
-      <main className="mx-auto max-w-[1280px] px-4 py-4">
-        <Outlet context={ctx} />
-      </main>
-    </div>
+        {children}
+      </WorkspaceFrame>
+    </RepoContext.Provider>
   )
 }

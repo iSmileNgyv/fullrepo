@@ -24,7 +24,7 @@ The root `docker-compose.yml` is a working example (server + PostgreSQL). The se
 | `FULLREPO_SECURITY_MASTER_KEY` | Base64 of 32 bytes (`openssl rand -base64 32`). Encrypts the Keycloak refresh tokens kept in web sessions (and integration secrets). If empty a random key is used per process: sessions and integration secrets do not survive a restart. |
 | `FULLREPO_PORT` | Listen port, 8081 by default. |
 
-`FULLREPO_WEB_DIR` (set to `/app/web` in the image) is the directory with the built web UI; unset it to serve the API only.
+The image serves the Rust API. Build and run the [Next.js web component](../web/README.md#build-and-deploy-the-web-component) separately. Route both components through the same public origin, using the edge routing example in the web guide. The Rust server's optional `FULLREPO_WEB_DIR` supports older static bundles if supplied separately.
 
 ## Identity (Keycloak SSO)
 

@@ -1,5 +1,7 @@
+'use client'
+
 import { lazy, Suspense } from 'react'
-import { Link } from 'react-router-dom'
+import Link from 'next/link'
 import type { AutomationRun } from '../lib/api'
 import { fullDate, timeAgo } from '../lib/format'
 import { docsUrl, findingsUrl } from '../lib/refs'
@@ -15,9 +17,9 @@ export function RunOutputs({ repo, outputs }: { repo: string; outputs: Automatio
   if (findings.length + docs.length + reports.length === 0) return null
   return (
     <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
-      {findings.map((id) => <li key={`f${id}`}><Link to={findingsUrl(repo, id)}>Finding #{id}</Link></li>)}
-      {docs.map((id) => <li key={`d${id}`}><Link to={docsUrl(repo, id)}>Doc #{id}</Link></li>)}
-      {reports.map((id) => <li key={`r${id}`}><Link to={docsUrl(repo, id)}>Report #{id}</Link></li>)}
+      {findings.map((id) => <li key={`f${id}`}><Link href={findingsUrl(repo, id)}>Finding #{id}</Link></li>)}
+      {docs.map((id) => <li key={`d${id}`}><Link href={docsUrl(repo, id)}>Doc #{id}</Link></li>)}
+      {reports.map((id) => <li key={`r${id}`}><Link href={docsUrl(repo, id)}>Report #{id}</Link></li>)}
     </ul>
   )
 }
@@ -65,7 +67,7 @@ export function RunCard({ repo, run, name, canCancel, onCancel, cancelling }: {
         </div>
         <div><dt className="inline">Duration: </dt><dd className="inline text-fg">{duration(run.claimedAt, run.finishedAt) || '—'}</dd></div>
         {run.context?.pull && (
-          <div><dt className="inline">Pull request: </dt><dd className="inline"><Link to={`/${encodeURIComponent(repo)}/pulls/${run.context.pull.id}`}>#{run.context.pull.id}</Link></dd></div>
+          <div><dt className="inline">Pull request: </dt><dd className="inline"><Link href={`/${encodeURIComponent(repo)}/pulls/${run.context.pull.id}`}>#{run.context.pull.id}</Link></dd></div>
         )}
       </dl>
       {run.status === 'pending' && (
