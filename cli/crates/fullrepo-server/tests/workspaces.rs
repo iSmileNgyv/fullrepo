@@ -4521,7 +4521,12 @@ async fn dependencies_come_only_from_allowed_registries() {
         "files.pythonhosted.org",
         "registry.npmjs.org",
         "index.crates.io",
-        "static.crates.io"
+        "static.crates.io",
+        // For the probes below: a host whose redirect goes to a host that is not listed, and two
+        // public DNS services that answer with any address (rebinding, private and own addresses).
+        "api.github.com",
+        "*.nip.io",
+        "*.rbndr.us"
     ]);
     for (key, value) in [
         ("memory_mb", 2048),
@@ -4533,15 +4538,17 @@ async fn dependencies_come_only_from_allowed_registries() {
     }
     config["policy"]["cpus"] = json!(2.0);
     std::fs::write(&config_path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
-    let command = a_os.command(&["run"], &[]);
-    let program = command.get_program().to_owned();
-    let args: Vec<_> = command.get_args().map(|arg| arg.to_owned()).collect();
-    let mut host = std::process::Command::new("nsenter");
-    host.arg("--net=/proc/1/ns/net")
-        .arg("--")
-        .arg(program)
-        .args(args);
-    let mut process = Process(host.stderr(std::process::Stdio::piped()).spawn().unwrap());
+    let spawn = || {
+        let command = a_os.command(&["run"], &[]);
+        let mut host = std::process::Command::new("nsenter");
+        host.arg("--net=/proc/1/ns/net")
+            .arg("--")
+            .arg(command.get_program())
+            .args(command.get_args());
+        Process(host.stderr(std::process::Stdio::null()).spawn().unwrap())
+    };
+    let host_ip = std::env::var("HOST_IP").expect("HOST_IP: the host's address (run-tests.sh)");
+    let mut process = spawn();
     let runner = a_os.runner_id();
     status(&client, &runner, "online").await;
     let listed = client.call("list_runners", json!({})).await;
@@ -4590,35 +4597,122 @@ async fn dependencies_come_only_from_allowed_registries() {
         "installed package without network",
         "import works; pypi.org unreachable",
     );
-    let probe = r#"
-import socket, urllib.request
-def attempt(name, action):
-    try:
-        action()
-        print(name, "REACHED")
-    except Exception as error:
-        print(name, "refused:", str(error)[:160])
-attempt("example.com", lambda: urllib.request.urlopen("https://example.com", timeout=10))
-attempt("pypi.org:80", lambda: urllib.request.urlopen("http://pypi.org", timeout=10))
-attempt("metadata", lambda: urllib.request.urlopen("https://169.254.169.254/", timeout=10))
-attempt("direct 1.1.1.1", lambda: socket.create_connection(("1.1.1.1", 443), 5))
-attempt("direct DNS", lambda: socket.getaddrinfo("pypi.org", 443))
-"#;
     let escape = client
         .execute(
             &py,
-            json!({"command":format!("python3 - <<'PY'\n{probe}\nPY"),"network":"registries"}),
+            json!({"command":format!("python3 - <<'PY'\n{EGRESS_PROBES}\nPY"),"network":"registries",
+                "env":{"RUNNER_HOST_IP":host_ip}}),
         )
         .await;
-    let text = client.output(&escape, "stdout").await;
+    let printed = client.output(&escape, "stdout").await;
     let notes = client.output(&escape, "stderr").await;
-    evidence("network probes", format!("\n{text}{notes}"));
-    assert!(!text.contains("REACHED"), "{text}");
+    evidence("egress probes", format!("\n{printed}\n{notes}"));
+    let results: Value = serde_json::from_str(printed.trim().lines().last().unwrap())
+        .unwrap_or_else(|_| panic!("{printed} {notes}"));
+    // Refused before any connection: literals, ports, unlisted hosts, names that resolve to
+    // loopback, private, link-local (metadata), the Docker bridge or the runner host itself.
+    for (target, answer) in results["before"].as_object().unwrap() {
+        assert!(
+            answer.as_str().unwrap().contains(" 403 "),
+            "{target}: {answer}"
+        );
+    }
+    for (target, reason) in [
+        ("[::ffff:127.0.0.1]:443", "only host names"),
+        ("169.254.169.254:443", "only host names"),
+        ("pypi.org:22", "only port 443"),
+        ("example.com:443", "not an allowed host"),
+        ("127.0.0.1.nip.io:443", "non-public address (127.0.0.1)"),
+        (
+            "169.254.169.254.nip.io:443",
+            "non-public address (169.254.169.254)",
+        ),
+        ("10.0.0.1.nip.io:443", "non-public address (10.0.0.1)"),
+        ("172.17.0.1.nip.io:443", "non-public address (172.17.0.1)"),
+        (
+            &format!("{host_ip}.nip.io:443"),
+            "address of this runner host",
+        ),
+        (&format!("{host_ip}:443"), "only host names"),
+    ] {
+        assert!(
+            notes.contains(&format!("refused {target}: ")) && notes.contains(reason),
+            "{target} {reason}: {notes}"
+        );
+    }
+    // TLS: the server name must be the CONNECT host, the protocol must be TLS, and the program
+    // still validates the certificate end to end.
+    for (key, expected) in [
+        ("sni mismatch", "TLS failed"),
+        ("no sni", "TLS failed"),
+        ("plaintext", "closed"),
+        ("valid", "TLS ok pypi.org"),
+        ("certificate for another name", "certificate verify failed"),
+    ] {
+        assert!(
+            results[key].as_str().unwrap().contains(expected),
+            "{key}: {results}"
+        );
+    }
+    for note in [
+        "refused pypi.org:443: the TLS server name example.com is not pypi.org",
+        "refused pypi.org:443: the TLS handshake names no server",
+        "refused pypi.org:443: not a TLS handshake",
+        "connected to 8.8.8.8.nip.io:443 (8.8.8.8)",
+    ] {
+        assert!(notes.contains(note), "{note}: {notes}");
+    }
+    // A redirect is a new CONNECT: to a host that is not listed, it is refused.
     assert!(
-        notes.contains("[fullrepo network] refused example.com:443"),
-        "{notes}"
+        notes.contains(
+            "refused codeload.github.com:443: codeload.github.com is not an allowed host"
+        ),
+        "{results} {notes}"
     );
-    assert_eq!(escape["networkUsage"]["connections"], 0, "{escape}");
+    // Rebinding: whatever the name answered, only public addresses were ever connected.
+    let rebinding = "08080808.7f000001.rbndr.us:443";
+    let connected: Vec<&str> = notes
+        .lines()
+        .filter(|line| line.contains(&format!("connected to {rebinding}")))
+        .collect();
+    assert!(
+        connected.iter().all(|line| line.ends_with("(8.8.8.8)")),
+        "{connected:?}"
+    );
+    evidence(
+        "rebinding",
+        format!(
+            "{} tries: connected to 8.8.8.8 in {:?}, refused (non-public) {} times, never 127.0.0.1",
+            results["rebinding"].as_array().unwrap().len(),
+            connected,
+            notes.matches(&format!("refused {rebinding}: ")).count()
+        ),
+    );
+    // Direct access and forged frames: nothing reaches past the bridge or around it.
+    for (key, answer) in results["direct"].as_object().unwrap() {
+        assert!(
+            answer.as_str().unwrap().starts_with("error"),
+            "{key}: {answer}"
+        );
+    }
+    if results["forged"] == "written" {
+        for target in ["127.0.0.1:22", "example.com:443"] {
+            assert!(
+                notes.contains(&format!("refused {target}: ")),
+                "{target}: {notes}"
+            );
+        }
+    }
+    // Every connection that was made went to a listed host and a public address.
+    for line in notes
+        .lines()
+        .filter(|line| line.contains("] connected to "))
+    {
+        let address = line.rsplit('(').next().unwrap().trim_end_matches(')');
+        let ip: std::net::IpAddr = address.parse().unwrap();
+        assert!(fullrepo_runner::egress::public(ip), "{line}");
+        assert_ne!(address, host_ip, "{line}");
+    }
     let changes = client
         .call("get_workspace_changes", json!({"workspaceId":py}))
         .await;
@@ -4687,6 +4781,42 @@ attempt("direct DNS", lambda: socket.getaddrinfo("pypi.org", 443))
         .call("destroy_workspace", json!({"workspaceId":rust}))
         .await;
 
+    // The byte budget: the runner again with 2 MB, a download of about 16 MB.
+    let pid = OsRunner::pid(&process.0);
+    shell(&format!("kill -TERM {pid}"));
+    exits_within(&mut process.0, 30).await;
+    let budget = 2_000_000u64;
+    config["policy"]["egress_bytes"] = json!(budget);
+    std::fs::write(&config_path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+    process = spawn();
+    status(&client, &runner, "online").await;
+    let small = from_main(&client, &runner, "python", "registries").await;
+    let download = client
+        .execute(
+            &small,
+            json!({"command":"python3 -m pip download --no-deps --no-cache-dir --only-binary=:all: --retries 0 -d /tmp/wheels numpy==2.1.3",
+                "network":"registries"}),
+        )
+        .await;
+    let notes = client.output(&download, "stderr").await;
+    assert_ne!(download["exitCode"], 0, "{download}");
+    let used = download["networkUsage"]["bytes"].as_u64().unwrap();
+    assert!(used <= budget, "{used} > {budget}");
+    assert!(
+        notes.contains(&format!("stopped: the execution used its {budget} bytes")),
+        "{notes}"
+    );
+    evidence(
+        "byte budget",
+        format!(
+            "{budget} allowed, {used} transferred, download failed: {}",
+            download["networkUsage"]
+        ),
+    );
+    client
+        .call("destroy_workspace", json!({"workspaceId":small}))
+        .await;
+
     // A workspace without the policy gets no network, even when a command asks.
     let plain = from_main(&client, &runner, "python", "none").await;
     assert_eq!(
@@ -4713,3 +4843,107 @@ attempt("direct DNS", lambda: socket.getaddrinfo("pypi.org", 443))
     let _ = std::fs::remove_file(&socket);
     server.close().await;
 }
+
+/// Run inside a `registries` workspace during a network command (Python standard library only).
+/// The last line it prints is a JSON object of outcomes; the runner's decisions are in stderr.
+const EGRESS_PROBES: &str = r#"
+import json, os, socket, ssl, struct, urllib.request
+port = int(os.environ["HTTPS_PROXY"].rsplit(":", 1)[1])
+host_ip = os.environ["RUNNER_HOST_IP"]
+out = {}
+
+def tunnel(target):
+    s = socket.create_connection(("127.0.0.1", port), 20)
+    s.sendall(("CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n" % (target, target)).encode())
+    head = b""
+    while b"\r\n\r\n" not in head:
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        head += chunk
+    return s, head.split(b"\r\n")[0].decode(errors="replace")
+
+def status(target):
+    try:
+        s, line = tunnel(target)
+        s.close()
+        return line + " "
+    except Exception as error:
+        return "error: %s" % str(error)[:120]
+
+def tls(target, name, verify=True):
+    try:
+        s, line = tunnel(target)
+        if " 200 " not in line + " ":
+            return line
+        context = ssl.create_default_context()
+        if not verify:
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+        wrapped = context.wrap_socket(s, server_hostname=name)
+        cert = wrapped.getpeercert() or {}
+        wrapped.close()
+        subject = dict(item[0] for item in cert.get("subject", ()))
+        return "TLS ok %s" % subject.get("commonName", "")
+    except Exception as error:
+        return "TLS failed: %s" % str(error)[:160]
+
+out["before"] = {target: status(target) for target in [
+    "[::ffff:127.0.0.1]:443", "[::1]:443", "127.0.0.1:443", "169.254.169.254:443", "10.0.0.1:443",
+    host_ip + ":443", host_ip + ":22", "pypi.org:22", "pypi.org:80", "pypi.org:8443",
+    "example.com:443", "localtest.me:443", "127.0.0.1.nip.io:443", "10.0.0.1.nip.io:443",
+    "169.254.169.254.nip.io:443", "172.17.0.1.nip.io:443", host_ip + ".nip.io:443"]}
+out["sni mismatch"] = tls("pypi.org:443", "example.com")
+out["no sni"] = tls("pypi.org:443", None, verify=False)
+try:
+    s, line = tunnel("pypi.org:443")
+    s.sendall(b"GET / HTTP/1.1\r\nHost: pypi.org\r\n\r\n")
+    s.settimeout(20)
+    out["plaintext"] = "closed" if s.recv(4096) == b"" else "ANSWERED"
+except Exception as error:
+    out["plaintext"] = "closed (%s)" % str(error)[:80]
+out["valid"] = tls("pypi.org:443", "pypi.org")
+out["certificate for another name"] = tls("8.8.8.8.nip.io:443", "8.8.8.8.nip.io")
+try:
+    urllib.request.urlopen("https://api.github.com/repos/octocat/Hello-World/zipball", timeout=30)
+    out["redirect"] = "FOLLOWED"
+except Exception as error:
+    out["redirect"] = "stopped: %s" % str(error)[:160]
+name = "08080808.7f000001.rbndr.us"
+out["rebinding"] = [tls(name + ":443", name, verify=False) for _ in range(12)]
+direct = {}
+for label, action in [
+    ("1.1.1.1:443", lambda: socket.create_connection(("1.1.1.1", 443), 5)),
+    ("runner host :22", lambda: socket.create_connection((host_ip, 22), 5)),
+    ("runner host :443", lambda: socket.create_connection((host_ip, 443), 5)),
+    ("docker bridge 172.17.0.1:443", lambda: socket.create_connection(("172.17.0.1", 443), 5)),
+    ("metadata 169.254.169.254:80", lambda: socket.create_connection(("169.254.169.254", 80), 5)),
+    ("DNS pypi.org", lambda: socket.getaddrinfo("pypi.org", 443)),
+    ("raw socket", lambda: socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)),
+    ("UDP 8.8.8.8:53", lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x", ("8.8.8.8", 53))),
+]:
+    try:
+        action()
+        direct[label] = "REACHED"
+    except Exception as error:
+        direct[label] = "error: %s" % str(error)[:100]
+out["direct"] = direct
+# Frames written straight into the bridge's pipe to the runner, bypassing the proxy's parser.
+proxy = None
+for pid in filter(str.isdigit, os.listdir("/proc")):
+    try:
+        if b"fullrepo-helper\x00proxy" in open("/proc/%s/cmdline" % pid, "rb").read():
+            proxy = pid
+    except OSError:
+        pass
+try:
+    with open("/proc/%s/fd/1" % proxy, "wb", buffering=0) as pipe:
+        for number, target in [(900001, b"127.0.0.1:22"), (900002, b"example.com:443")]:
+            pipe.write(struct.pack(">BII", 2, number, len(target)) + target)
+    out["forged"] = "written"
+except Exception as error:
+    out["forged"] = "not possible: %s" % str(error)[:100]
+import time
+time.sleep(3)
+print(json.dumps(out))
+"#;

@@ -6,7 +6,7 @@ edition.workspace = true
 # The library is the wire protocol, used by the server without default features.
 [features]
 default = ["agent"]
-agent = ["dep:fullrepo-sandbox-helper", "dep:clap", "dep:futures-util", "dep:getrandom", "dep:tempfile", "dep:tokio", "dep:tokio-tungstenite",
+agent = ["dep:fullrepo-sandbox-helper", "dep:libc", "dep:clap", "dep:futures-util", "dep:getrandom", "dep:tempfile", "dep:tokio", "dep:tokio-tungstenite",
     "dep:tokio-util", "dep:tracing", "dep:tracing-subscriber", "dep:ureq", "dep:url"]
 
 [[bin]]
@@ -25,6 +25,7 @@ serde_json_canonicalizer = "0.3"
 sha2 = "0.10"
 
 fullrepo-sandbox-helper = { path = "../fullrepo-sandbox-helper", default-features = false, optional = true }
+libc = { version = "0.2", optional = true }
 clap = { version = "4", features = ["derive", "env"], optional = true }
 futures-util = { version = "0.3", optional = true }
 getrandom = { version = "0.2", optional = true }
@@ -37,3 +38,6 @@ tracing = { version = "0.1", optional = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
 ureq = { version = "2.12", default-features = false, features = ["tls", "native-certs", "json"], optional = true }
 url = { version = "2", features = ["serde"], optional = true }
+
+[dev-dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
