@@ -86,13 +86,47 @@ const data = {
   '/branches': { defaultBranch: 'main', totalCount: 2, branches: Object.entries(refs.branches).map(([branchName, headCommitId]) => ({
     branchName, headCommitId, default: branchName === 'main', updatedAt: date, commitsAhead: 1, commitsBehind: 0,
   })) },
-  '/path-rules/effective': { rules: [] },
-  '/outline': { path: 'src/dispatch.ts', ref, commit: head, indexed: true, status: 'text',
-    symbols: [{ name: 'DispatchEvent', kind: 'interface', line: 1 }, { name: 'dispatchEvent', kind: 'function', line: 7 }, { name: 'DeliveryPolicy', kind: 'interface', line: 11 }, { name: 'retryAfter', kind: 'function', line: 21 }] },
+  '/docs': { pages: [] },
+  '/context': { sections: [] },
+  '/audit': { events: [], nextBefore: null },
+  '/audit/summary': { since: date, total: 0, ai: 0, blocked: 0, agents: [] },
   '/findings': { findings: [], nextBefore: null },
+  '/findings/stats': { agents: [] },
+  '/tasks': { tasks: [], nextBefore: null },
+  '/releases': [],
+  '/path-rules/effective': { default: 'write', rules: [] },
+  '/path-rules': { rules: [] },
+  '/tokens': { tokens: [] },
+  '/task-tokens': { tokens: [] },
+  '/webhooks': { webhooks: [] },
+  '/settings': { releaseEnabled: false, taskRequired: false, autoIncrement: false, enforceSemanticVersioning: false },
   '/automation-runs': { runs: [] },
   '/automations': { automations: [] },
+  '/automations/templates': { templates: [] },
   '/compare': diff,
+}
+
+const files = new Set(Object.values(entries).flatMap((directory) =>
+  directory.filter((entry) => entry.type === 'FILE').map((entry) => entry.path),
+))
+const symbols = [
+  { path: 'src/dispatch.ts', name: 'DispatchEvent', kind: 'interface', line: 1, endLine: 5 },
+  { path: 'src/dispatch.ts', name: 'dispatchEvent', kind: 'function', line: 7, endLine: 9 },
+  { path: 'src/dispatch.ts', name: 'DeliveryPolicy', kind: 'interface', line: 11, endLine: 14 },
+  { path: 'src/dispatch.ts', name: 'retryAfter', kind: 'function', line: 21, endLine: 29 },
+]
+
+function fileText(file) {
+  switch (file) {
+    case 'Dockerfile': return 'FROM node:22-slim\nWORKDIR /app\nCOPY . .\nRUN npm ci\nCMD ["npm", "start"]\n'
+    case 'package.json': return '{"name":"orbit-api","scripts":{"test":"node --test"}}\n'
+    case 'tsconfig.json': return '{"compilerOptions":{"strict":true,"target":"ES2022"}}\n'
+    case '.editorconfig': return 'root = true\n[*]\nindent_style = space\nindent_size = 2\n'
+    case 'docs/delivery.md': return '# Event delivery\n\nDelivery retries keep the original event ID.\n'
+    case 'README.md': return '# Orbit API\n\nOrbit API receives, validates, and dispatches platform events.\n\n## Development\n\nRun `npm test` to check the delivery contract.'
+    case 'src/transport.ts': return Array.from({ length: 1600 }, (_, index) => `// Transport record ${index + 1}`).join('\n')
+    default: return source
+  }
 }
 
 async function handle(req, res) {
@@ -125,6 +159,7 @@ async function handle(req, res) {
   }
   const store = state(cookie)
   if (pathname === '/api/auth/self') return send(self)
+  if (pathname === '/api/task-integrations' && req.method === 'GET') return send([])
   if (pathname === '/api/repositories') {
     if (req.method === 'POST') {
       const input = await body()
@@ -162,20 +197,56 @@ async function handle(req, res) {
     return send({ repoKey: repo.key, commitId: head, ref: searchParams.get('ref'), path, entries: entries[path] ?? [] })
   }
   if (key.startsWith('/history/')) return send({ commits: [{ ...commit, commitId: head }] })
-  if (key.startsWith('/content/')) {
-    const file = decodeURIComponent(key.slice('/content/'.length))
-    if (!Object.values(entries).some((directory) => directory.some((entry) => entry.path === file && entry.type === 'FILE'))) {
-      return send({ message: 'File not found: ' + file }, 404)
+  if (req.method === 'GET' && (key.startsWith('/content/') || key.startsWith('/blame/'))) {
+    const file = decodeURIComponent(key.slice(key.indexOf('/', 1) + 1))
+    if (!files.has(file)) return send({ message: 'File not found: ' + file }, 404)
+    const text = fileText(file)
+    if (key.startsWith('/blame/')) {
+      const lines = text.split('\n').map((content, index) => ({
+        lineNumber: index + 1, commitId: head, commitMessage: commit.message,
+        timestamp: date, authorName: self.displayName, authorUid: self.userUid, content,
+      }))
+      return send({
+        filePath: file, repoKey: repo.key, commitId: head, branch: searchParams.get('ref'),
+        lines, totalLines: lines.length, uniqueCommits: 1, uniqueAuthors: 1, binary: false,
+      })
     }
     res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'X-Fullrepo-Commit': head })
-    if (file === 'Dockerfile') return res.end('FROM node:22-slim\nWORKDIR /app\nCOPY . .\nRUN npm ci\nCMD ["npm", "start"]\n')
-    if (file === 'package.json') return res.end('{"name":"orbit-api","scripts":{"test":"node --test"}}\n')
-    if (file === 'tsconfig.json') return res.end('{"compilerOptions":{"strict":true,"target":"ES2022"}}\n')
-    if (file === '.editorconfig') return res.end('root = true\n[*]\nindent_style = space\nindent_size = 2\n')
-    if (file === 'docs/delivery.md') return res.end('# Event delivery\n\nDelivery retries keep the original event ID.\n')
-    return res.end(file === 'README.md'
-      ? '# Orbit API\n\nOrbit API receives, validates, and dispatches platform events.\n\n## Development\n\nRun `npm test` to check the delivery contract.'
-      : file === 'src/transport.ts' ? Array.from({ length: 1600 }, (_, index) => `// Transport record ${index + 1}`).join('\n') : source)
+    return res.end(text)
+  }
+  if (key === '/outline' && req.method === 'GET') {
+    const path = searchParams.get('path')
+    return send({ path, ref: searchParams.get('ref') ?? ref, commit: head, indexed: true, status: 'text', symbols: symbols.filter((symbol) => symbol.path === path) })
+  }
+  if (req.method === 'GET' && ['/graph/map', '/graph/file', '/graph/symbol'].includes(key)) {
+    const path = searchParams.get('path') ?? ''
+    const currentRef = searchParams.get('ref') ?? ref
+    const coverage = { files: files.size, analyzed: 1, pending: 0, unsupported: files.size - 1, truncated: 0, languages: ['typescript'], graph: 'ready' }
+    const graph = { commit: refs.branches[currentRef] ?? head, ref: currentRef, status: 'ready', coverage, truncated: {} }
+    const fileSymbols = symbols.filter((symbol) => symbol.path === path)
+    if (key === '/graph/map') {
+      const dirs = Object.entries(entries)
+        .filter(([dir]) => !path || dir === path || dir.startsWith(path + '/'))
+        .map(([dir, directory]) => {
+          const count = directory.filter((entry) => entry.type === 'FILE').length
+          const hasSource = dir === 'src'
+          return { path: dir, files: count, unanalyzed: count - Number(hasSource), languages: hasSource ? { typescript: 1 } : {},
+            symbols: hasSource ? symbols.length : 0, exported: hasSource ? symbols.map((symbol) => symbol.name) : [],
+            entryPoints: hasSource ? ['src/dispatch.ts'] : [] }
+        })
+      return send({ ...graph, dirs, dirDeps: [] })
+    }
+    if (key === '/graph/symbol') {
+      const definition = fileSymbols.find(({ name }) => name === searchParams.get('name'))
+      if (!definition) return send({ message: 'Symbol not found' }, 404)
+      return send({ ...graph, definition, references: [], ambiguous: { count: 0 } })
+    }
+    return send({ ...graph, path, lang: path.endsWith('.ts') ? 'typescript' : null,
+      analyzed: fileSymbols.length > 0, symbols: fileSymbols, imports: [], uses: [], usedBy: [], ambiguous: [], dynamic: [] })
+  }
+  if (key === '/permissions' && req.method === 'GET') {
+    return send([{ repoKey: repo.key, userUid: self.userUid, userEmail: self.email, owner: true,
+      ...Object.fromEntries(names.map((name) => [`can${name}`, true])) }])
   }
   if (key === '/rules') return send({ rules: [store.rule] })
   if (key === '/rules/branch_review' && req.method === 'PUT') {
@@ -197,8 +268,12 @@ async function handle(req, res) {
   }
   if (key === '/graph/impact') return send({ status: 'building', message: 'Indexing' }, 202)
   if (key === '/search') return send({ ref, index: { pending: 0, skipped: {} }, path: { items: [{ path: 'src/dispatch.ts' }] } })
-  if (key === '/commits/' + head) return send(commit)
-  if (key in data) return send(data[key])
+  if (req.method === 'GET') {
+    if (key === '/commits/' + head) return send(commit)
+    if (key === '/commits/' + base) return send({ ...commit, id: base, parent: null, branch: 'main', message: diff.baseCommitMessage })
+    if (key === `/commits/${head}/diff` || key === `/commits/${base}/diff`) return send(diff)
+    if (Object.hasOwn(data, key)) return send(data[key])
+  }
   return send({ message: 'Fixture route has no response' }, 404)
 }
 

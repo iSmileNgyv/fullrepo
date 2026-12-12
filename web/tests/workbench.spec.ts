@@ -32,3 +32,24 @@ test('mobile source explorer opens and keeps horizontal scrolling inside the cod
   await expect(page.getByRole('navigation', { name: 'File explorer' })).toBeHidden()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
 })
+
+test('demo workbench links resolve against supported fixture contracts', async ({ page }) => {
+  const missing: string[] = []
+  page.on('response', (response) => {
+    const path = new URL(response.url()).pathname
+    if (response.status() === 404 && path.startsWith('/api/')) missing.push(path)
+  })
+  await page.goto('/auth/callback?fixture=workbench-linked-pages&return=%2Forbit-api')
+  await page.getByRole('link', { name: /Project context Architecture/ }).click()
+  await expect(page.getByRole('heading', { name: 'Project context', exact: true })).toBeVisible()
+  await page.getByRole('link', { name: 'AI activity', exact: true }).click()
+  await expect(page.getByText('No events match these filters.')).toBeVisible()
+  await page.getByRole('link', { name: 'Map', exact: true }).click()
+  await expect(page.getByText('Dependency graph', { exact: true })).toBeVisible()
+  await page.goto('/orbit-api/blob/main/src/dispatch.ts')
+  await page.getByRole('tab', { name: 'Dependencies' }).click()
+  await expect(page.getByText('Imports (0)', { exact: true })).toBeVisible()
+  await page.getByRole('link', { name: 'Blame', exact: true }).click()
+  await expect(page.locator('table.code tr[id="L1"]')).toBeVisible()
+  expect(missing).toEqual([])
+})
