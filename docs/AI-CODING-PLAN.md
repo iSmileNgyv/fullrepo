@@ -331,6 +331,11 @@ Handoff mechanics (`planned`):
   production. Python tests were not executed and runtime execution stays disabled.
 
 ### S2: Production hardening and operations
+- Status 2026-12-12: `implemented (S2)` on branch `feat/s2-runners`, accepted on a separate Linux environment with
+  rootless engines of two OS users, **not deployed**, runners stay off ([S2 report](AI-CODING-S2-REPORT.md)). Done: key
+  rotation (runner and hub), owner binding, persisted replay guard, container verification, one engine per runner,
+  access withdrawal, retention, execution rate limit, redaction. Not done: numbered migration (rejected, breaks rollback),
+  multi-instance gateway, audit UI page, Podman, MCP `2026-07-28`.
 - Scope (`planned`): convert [src/runners/schema.sql](../cli/crates/fullrepo-server/src/runners/schema.sql) to numbered migration
   `0016`; hub signing key and runner key rotation; audit UI page; per-user/repo quotas and rate limits; stop running executions when access is withdrawn;
   log/command retention job; multi-instance gateway routing and immediate cross-node revoke; test and
