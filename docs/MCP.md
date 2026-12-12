@@ -26,7 +26,7 @@ məcburi ardıcıllıq yoxdur: AI tapşırığa uyğun aləti özü seçir. Alə
 fərqini ("bütöv simvol üçün `read_files`", "patch üçün `compare`") və məhdudiyyətləri deyir. Səhifələmə kursorları, filtr
 dəyərləri və default-lar parametr təsvirlərindədir. Ayrıca discovery aləti yoxdur: `tools/list` + `instructions` kifayətdir.
 
-**Eksperimental (default söndürülüb).** `FULLREPO_RUNNERS_ENABLED=true` olduqda əlavə 17 alət gəlir (runner, workspace, fayl,
+**Eksperimental (default söndürülüb).** `FULLREPO_RUNNERS_ENABLED=true` olduqda əlavə 20 alət gəlir (runner, workspace, fayl,
 execution, dəyişiklik və commit, image probe): [aşağıda](#workspace-və-icra-s3-eksperimental); tam müqavilə
 [AI-CODING-S3-REPORT.md](AI-CODING-S3-REPORT.md#mcp-tool-contracts). Söndürülmüş halda bu alətlər, route-lar və cədvəllər yoxdur.
 
@@ -87,6 +87,26 @@ Tipik axın: `list_runners` → `create_branch` → `create_workspace {ref}` →
 `start_execution` (testlər) → `get_execution {waitSeconds}` / `get_execution_logs {stream: "stderr"}` →
 `edit_workspace_file` → testlər yenidən → `get_workspace_changes {diff: true}` → `commit_workspace {branch}` →
 `create_pull` → `destroy_workspace`.
+
+### Öz kompüterinizdə işləmək (S3.1, native, eksperimental)
+
+`fr agent` ilə qoşulmuş cihaz (`FULLREPO_RUNNERS_NATIVE_ENABLED=true` olmalıdır): `list_runners` onu `kind: "native"` və
+paylaşdığı `projects` (hər birində `write`, `exec`, `pty`) ilə göstərir. `create_workspace {runnerId, project}` həmin
+qovluğun özündə **sessiya** açır (heç nə köçürülmür; default 480, maksimum 10080 dəqiqə); yuxarıdakı fayl alətləri real
+fayllarla işləyir, `start_execution` əmri cihazda, cihaz istifadəçisinin hüquqları ilə işlədir (**sandbox deyil**; yalnız
+sahibi `--allow-exec` verdiyi layihədə). `destroy_workspace` sessiyanı bitirir, fayllar qalır. Tam təsvir və təhlükəsizlik:
+[NATIVE-AGENT.md](NATIVE-AGENT.md).
+
+| Alət | Arqumentlər | Nə edir |
+|---|---|---|
+| `start_execution` (native) | yuxarıdakılar + `pty?`, `timeoutSeconds?` (1-86400) | `pty: true`: input qəbul edən terminal. `network` native-də yoxdur (cihazın öz şəbəkəsi). |
+| `send_execution_input` | `repo`, `executionId`, `data?`, `signal?` (`interrupt`, `eof`, `terminate`, `kill`) | Terminala mətn yazır (Enter üçün `\n`) və/və ya siqnal göndərir; mətnin özü audit-ə yazılmır, yalnız ölçüsü. |
+| `read_execution_output` | `repo`, `executionId`, `stream?`, `offset?`, `length?` (≤128 KiB) | Cihazda saxlanan tam çıxışdan bayt aralığı (axın başına 256 MiB-a qədər, 24 saat); `eof`, `complete`, `size`. |
+| `read_workspace_file_range` | `repo`, `workspaceId`, `path`, `offset?`, `length?` (≤128 KiB), `wholeHash?` | İstənilən ölçülü faylın hissəsi (məs. curl-un yazdığı 50 MB cavab); `wholeHash` bütöv faylın hash-i. |
+
+Böyük datanı cihazda emal edin (`curl ... | jq`, skript) və yalnız nəticəni oxuyun. Statuslar: `interrupted` (agent
+cihazda dayandırıldı və ya terminal agent-in yenidən başlamasından sağ çıxmadı), `lost` (cihaz söndü), `recovered: true`
+(agent yenidən başladıqdan sonra davam edən əmrin nəticəsi). Kəsilmiş əmr heç vaxt avtomatik təkrarlanmır.
 
 ### Findings
 

@@ -404,6 +404,9 @@ pub struct Runners {
     pub max_executions_per_minute: i64,
     /// Finished executions, their logs and ended workspaces are deleted after this many days.
     pub retention_days: i64,
+    /// Native runners (S3.1, `fr agent`): sessions on devices' own directories, commands with the
+    /// device account's permissions. Off: such sessions are refused.
+    pub native_enabled: bool,
 }
 
 impl Default for Runners {
@@ -415,6 +418,7 @@ impl Default for Runners {
             max_workspaces_per_user: 3,
             max_executions_per_minute: 30,
             retention_days: 30,
+            native_enabled: false,
         }
     }
 }
@@ -526,6 +530,7 @@ impl Config {
             "FULLREPO_RUNNERS_PREVIOUS_SIGNING_KEY" => config.fullrepo.runners.previous_signing_key,
             "FULLREPO_RUNNERS_MAX_EXECUTIONS_PER_MINUTE" => config.fullrepo.runners.max_executions_per_minute,
             "FULLREPO_RUNNERS_RETENTION_DAYS" => config.fullrepo.runners.retention_days,
+            "FULLREPO_RUNNERS_NATIVE_ENABLED" => config.fullrepo.runners.native_enabled,
             "FULLREPO_RATE_LIMITS_LOGIN" => config.fullrepo.rate_limits.login,
             "FULLREPO_RATE_LIMITS_CONCURRENT_UPLOADS" => config.fullrepo.rate_limits.concurrent_uploads,
             "FULLREPO_MCP_AUDIENCE" => config.fullrepo.mcp.audience,

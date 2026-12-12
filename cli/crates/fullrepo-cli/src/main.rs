@@ -1,6 +1,8 @@
 // `fullrepo` — command-line front end. Thin: parse args, call `fullrepo-core`, print, map
 // errors to exit codes (0 ok, 1 failed, 2 usage, 128 not a repository / corrupted).
 
+#[cfg(unix)]
+mod agent;
 mod doctor;
 mod remote;
 mod smart;
@@ -230,6 +232,10 @@ enum Cmd {
     /// Work on a task: task token + ai/<taskRef> branch (start, status, finish)
     #[command(subcommand)]
     Task(task::TaskCmd),
+    /// Connect this machine to FullRepo for your AI clients (setup, share, start, stop, status)
+    #[cfg(unix)]
+    #[command(subcommand)]
+    Agent(agent::AgentCmd),
 }
 
 #[derive(Subcommand)]
@@ -252,6 +258,8 @@ fn print_json(out: &mut impl Write, v: &impl serde::Serialize) -> anyhow::Result
 }
 
 fn main() {
+    #[cfg(unix)]
+    agent::supervise_if_asked();
     let cli = Cli::parse();
     let code = match run(cli) {
         Ok(c) => c,
@@ -792,6 +800,8 @@ fn run_cmd(cmd: Cmd, out: &mut impl Write) -> anyhow::Result<i32> {
             }
         }
         Cmd::Login(a) => return remote::login_cmd(out, &a),
+        #[cfg(unix)]
+        Cmd::Agent(a) => return agent::run(out, a),
         Cmd::Logout(a) => return remote::logout_cmd(out, &a),
         Cmd::RemoteConfig(a) => return remote::remote_config_cmd(out, &a),
         Cmd::RemoteHandshake => return remote::handshake_cmd(out),

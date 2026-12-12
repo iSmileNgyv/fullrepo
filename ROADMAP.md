@@ -7,6 +7,19 @@ Prioritet: 🔴 vacib · 🟡 orta · 🟢 sonra
 
 ---
 
+## AI ilə inkişaf (S mərhələləri, ətraflı: `docs/AI-CODING-PLAN.md`)
+
+- [x] S1 — MCP authoring
+- [x] S2 — Runner-lərin istehsal səviyyəsi (enrollment, açar rotasiyası, audit)
+- [x] S3 — Repository workspace-ləri və nəzarətli icra (sandbox)
+- [x] S3.1 — Universal Native Agent (`fr agent`: istifadəçinin öz kompüteri, deploy edilməyib)
+- [ ] S3.2 — Release, paylama və deployment metadata
+- [ ] S4 — Brauzer və vizual test
+- [ ] S5 — İnkişafın davamlılığı və AI handoff
+- [ ] S6 — İdarəetmə UI
+- [ ] S7 — İstəyə bağlı AI Hub inteqrasiyası
+- [ ] S8 — Yekun qəbul
+
 ## Mərhələ 0 — Hazırkı işi tamamlamaq
 
 - [x] Git repo: github.com/iSmileNgyv/fullrepo

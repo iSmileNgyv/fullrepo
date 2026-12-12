@@ -62,6 +62,7 @@ async fn main() -> Result<()> {
                     hub,
                     token.trim(),
                     identity::Policy::default(),
+                    identity::SANDBOX,
                 )
             })
             .await??;

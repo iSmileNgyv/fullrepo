@@ -253,6 +253,32 @@ pub fn read(root: &Root, path: &str, limit: u64) -> R<Value> {
     Ok(json!({"content":STANDARD.encode(&bytes),"sha256":sha256_hex(&bytes),"size":bytes.len()}))
 }
 
+/// `length` bytes from `offset` of a file of any size: large local files are read in parts instead
+/// of whole. `size` is the whole file's; `sha256` is of the whole file when `whole_hash` is set (the
+/// freshness check for later parts), else of the part.
+pub fn read_range(root: &Root, path: &str, offset: u64, length: u64, whole_hash: bool) -> R<Value> {
+    use std::io::{Seek, SeekFrom};
+    let parts = parts(path)?;
+    let (dir, name) = root.parent(&parts, false)?;
+    let (mut file, size, _) =
+        open_file(&dir, name)?.ok_or_else(|| fail("file_not_found", "No such file"))?;
+    let file_hash = if whole_hash {
+        Some(hash_file(&mut file)?)
+    } else {
+        None
+    };
+    let start = offset.min(size);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::with_capacity(length.min(size - start) as usize);
+    file.take(length).read_to_end(&mut bytes)?;
+    let end = start + bytes.len() as u64;
+    Ok(
+        json!({"content":STANDARD.encode(&bytes),"offset":start,"length":bytes.len(),"size":size,
+        "eof":end >= size,"sha256":file_hash.unwrap_or_else(|| sha256_hex(&bytes)),
+        "hashOf":if whole_hash {"file"} else {"range"}}),
+    )
+}
+
 /// Whole files in order until `max_bytes` would be exceeded; `next` is the first one left out.
 pub fn read_many(root: &Root, paths: &[String], limit: u64, max_bytes: u64) -> R<Value> {
     let mut files = Vec::new();
@@ -790,6 +816,13 @@ pub fn answer(request: &Value) -> R<Value> {
                 .ok_or_else(|| fail("invalid_input", "files is required"))?,
         ),
         "hash" => hash(&root, &strings(request, "paths")?),
+        "read_range" => read_range(
+            &root,
+            text(request, "path")?,
+            request["offset"].as_u64().unwrap_or(0),
+            number(request, "length", 64 * 1024, 1 << 20),
+            request["whole_hash"] == true,
+        ),
         "manifest" => manifest(
             &root,
             number(request, "max_bytes", 3 << 20, 16 << 20) as usize,
@@ -852,6 +885,33 @@ mod tests {
 
     fn code(result: R<Value>) -> &'static str {
         result.unwrap_err().code
+    }
+
+    #[test]
+    fn a_large_file_is_read_in_ranges_without_following_links() {
+        let (dir, root) = setup();
+        let data: Vec<u8> = (0..3_000_000u32).map(|n| (n % 251) as u8).collect();
+        std::fs::write(dir.path().join("big.bin"), &data).unwrap();
+        let first = read_range(&root, "big.bin", 0, 1 << 20, true).unwrap();
+        assert_eq!(first["size"], 3_000_000);
+        assert_eq!(first["length"], 1 << 20);
+        assert_eq!(first["eof"], false);
+        assert_eq!(first["sha256"], sha256_hex(&data));
+        let last = read_range(&root, "big.bin", 2_999_990, 1 << 20, false).unwrap();
+        assert_eq!(last["length"], 10);
+        assert_eq!(last["eof"], true);
+        let bytes = STANDARD.decode(last["content"].as_str().unwrap()).unwrap();
+        assert_eq!(bytes, &data[2_999_990..]);
+        let beyond = read_range(&root, "big.bin", 9_000_000, 10, false).unwrap();
+        assert_eq!(
+            (beyond["offset"].clone(), beyond["length"].clone()),
+            (json!(3_000_000), json!(0))
+        );
+        symlink(dir.path().join("big.bin"), dir.path().join("link")).unwrap();
+        assert_eq!(
+            code(read_range(&root, "link", 0, 10, false)),
+            "symlink_refused"
+        );
     }
 
     #[test]

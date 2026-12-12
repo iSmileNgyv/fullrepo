@@ -7,6 +7,10 @@ A runner is a process on a machine of its owner. It connects **outbound** to Ful
 `/runner/v1`), receives signed jobs, and runs them in locked-down containers of a container engine on that machine.
 FullRepo never connects to a runner: no inbound port, no SSH.
 
+S3.1 adds a second backend on the same protocol: **native runners**, the user's own machine through `fr agent`, which
+work on shared directories without a sandbox. They are described in [NATIVE-AGENT.md](NATIVE-AGENT.md); this document is
+about sandbox runners.
+
 ## Supported trust model
 
 | Rule | Enforced by |

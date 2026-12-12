@@ -1,6 +1,8 @@
 //! The runner process: one outbound connection, verified assignments, results kept until the server
 //! acknowledges them.
 
+#[cfg(unix)]
+use crate::native::Native;
 use crate::{
     identity::{self, endpoint, Config},
     protocol::*,
@@ -62,6 +64,11 @@ struct Agent {
     /// Reported with the tools when connecting: engine mode, runtime, network policy.
     isolation: Vec<String>,
     sandbox: Sandbox,
+    /// A native runner (S3.1): sessions on directories of this machine instead of sandboxes.
+    #[cfg(unix)]
+    native: Option<Native>,
+    /// Reconnect, to report changed capabilities (shared projects).
+    refresh: Notify,
     jobs: Mutex<HashMap<JobRef, Job>>,
     /// Accepted assignments until their deadline, so that a repeated one does not run twice.
     seen: Mutex<HashMap<JobRef, DateTime<Utc>>>,
@@ -94,21 +101,34 @@ fn load_seen(config: &Config) -> HashMap<JobRef, DateTime<Utc>> {
 
 pub async fn run(config: Config, key: SigningKey, stop: CancellationToken) -> Result<Exit> {
     let sandbox = Sandbox::new(config.runner_id.clone(), config.policy.clone());
-    sandbox.check_engine().await?;
-    let isolation = sandbox.isolation().await?;
-    let mut isolation: Vec<String> = ["engine", "runtime", "network"]
-        .iter()
-        .filter_map(|name| Some(format!("{name}:{}", isolation[name].as_str()?)))
-        .collect();
-    // The execution profiles this runner has images for.
-    isolation.extend(
-        config
-            .policy
-            .images
-            .keys()
-            .map(|profile| format!("profile:{profile}")),
-    );
+    let native_kind = config.kind == identity::NATIVE;
+    #[cfg(not(unix))]
+    if native_kind {
+        bail!("Native runners are not supported on this platform yet");
+    }
+    let mut isolation = Vec::new();
+    if !native_kind {
+        sandbox.check_engine().await?;
+        let found = sandbox.isolation().await?;
+        isolation = ["engine", "runtime", "network"]
+            .iter()
+            .filter_map(|name| Some(format!("{name}:{}", found[name].as_str()?)))
+            .collect();
+        // The execution profiles this runner has images for.
+        isolation.extend(
+            config
+                .policy
+                .images
+                .keys()
+                .map(|profile| format!("profile:{profile}")),
+        );
+    }
+    #[cfg(unix)]
+    let native = native_kind.then(|| Native::new(&config)).transpose()?;
     let agent = Arc::new(Agent {
+        #[cfg(unix)]
+        native,
+        refresh: Notify::new(),
         hub: Mutex::new(public_key(&config.hub_signing_key)?),
         isolation,
         sandbox,
@@ -121,10 +141,16 @@ pub async fn run(config: Config, key: SigningKey, stop: CancellationToken) -> Re
         outgoing: Notify::new(),
         creating: tokio::sync::Mutex::default(),
     });
-    // Commands of an earlier process are out of control: stop them. The files stay.
-    for workspace in agent.sandbox.list().await? {
-        if workspace.running {
-            let _ = agent.sandbox.kill_all(&workspace.id).await;
+    if agent.is_native() {
+        // Commands of an earlier process: followed again, or reported as interrupted or lost.
+        #[cfg(unix)]
+        agent.clone().recover();
+    } else {
+        // Commands of an earlier process are out of control: stop them. The files stay.
+        for workspace in agent.sandbox.list().await? {
+            if workspace.running {
+                let _ = agent.sandbox.kill_all(&workspace.id).await;
+            }
         }
     }
     let reaper = tokio::spawn({
@@ -163,6 +189,17 @@ pub async fn run(config: Config, key: SigningKey, stop: CancellationToken) -> Re
         }
     };
     reaper.abort();
+    #[cfg(unix)]
+    if let Some(native) = &agent.native {
+        // Marked interrupted before anything else sees them end.
+        native.stop_all();
+        if exit == Exit::Revoked {
+            for id in native.session_ids() {
+                native.end_session(&id);
+            }
+        }
+        return Ok(exit);
+    }
     for job in lock(&agent.jobs).values() {
         job.cancel.cancel();
     }
@@ -177,6 +214,117 @@ pub async fn run(config: Config, key: SigningKey, stop: CancellationToken) -> Re
 }
 
 impl Agent {
+    fn is_native(&self) -> bool {
+        #[cfg(unix)]
+        return self.native.is_some();
+        #[cfg(not(unix))]
+        false
+    }
+
+    /// The tools and properties reported when connecting.
+    fn capabilities(&self) -> Vec<String> {
+        let mut capabilities = tool::ALL.map(String::from).to_vec();
+        capabilities.extend(self.isolation.iter().cloned());
+        #[cfg(unix)]
+        if let Some(native) = &self.native {
+            capabilities.extend(native.capabilities());
+        }
+        capabilities
+    }
+
+    /// Follows the commands an earlier agent process started, with sequence numbers above any
+    /// it may have used, so the server stores their output.
+    #[cfg(unix)]
+    fn recover(self: Arc<Self>) {
+        let Some(native) = &self.native else { return };
+        let base = (Utc::now().timestamp_millis().max(0) as u64) << 10;
+        for info in native.recoverable() {
+            let job = JobRef {
+                job_id: info.job_id.clone(),
+                attempt: 1,
+            };
+            let cancel = CancellationToken::new();
+            lock(&self.jobs).insert(
+                job.clone(),
+                Job {
+                    cancel: cancel.clone(),
+                    exec: true,
+                },
+            );
+            tracing::info!(
+                job = info.job_id,
+                "following a command of the previous agent process"
+            );
+            let agent = self.clone();
+            tokio::spawn(async move {
+                let seq = std::sync::atomic::AtomicU64::new(base);
+                let log = |stream: &'static str, text: String| {
+                    agent.log_event(&job, &seq, stream, text);
+                };
+                let result = match &agent.native {
+                    Some(native) => native.resume(&info, &cancel, log).await,
+                    None => Err(JobError::new("runner_error", "Not a native runner")),
+                };
+                agent.report(&job, &seq, result);
+            });
+        }
+    }
+
+    fn next_ref(job: &JobRef, seq: &std::sync::atomic::AtomicU64) -> SeqRef {
+        SeqRef {
+            job: job.clone(),
+            seq: 1 + seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+
+    fn log_event(
+        &self,
+        job: &JobRef,
+        seq: &std::sync::atomic::AtomicU64,
+        stream: &'static str,
+        text: String,
+    ) {
+        let reference = Self::next_ref(job, seq);
+        self.push(
+            reference.clone(),
+            Message::JobEvent {
+                reference,
+                at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+                kind: "log".into(),
+                stream: Some(stream.into()),
+                text: Some(text),
+            },
+        );
+    }
+
+    fn report(
+        &self,
+        job: &JobRef,
+        seq: &std::sync::atomic::AtomicU64,
+        result: Result<Value, JobError>,
+    ) {
+        let reference = Self::next_ref(job, seq);
+        let (status, output, error) = match result {
+            Ok(output) => (Status::Succeeded, Some(output), None),
+            Err(error) if error.code == "cancelled" => (Status::Cancelled, None, Some(error)),
+            Err(error) => (Status::Failed, None, Some(error)),
+        };
+        self.push(
+            reference.clone(),
+            Message::JobResult {
+                reference,
+                status,
+                output,
+                error,
+            },
+        );
+        lock(&self.jobs).remove(job);
+        #[cfg(unix)]
+        if let Some(native) = &self.native {
+            native.reported(&job.job_id);
+        }
+    }
+
     /// Writes the accepted assignments that may still arrive again.
     fn save_seen(&self) -> Result<()> {
         let Some(dir) = &self.config.state_dir else {
@@ -204,7 +352,14 @@ impl Agent {
             &offered.endorsement,
         )
         .context("The new hub key is not endorsed by the key this runner trusts")?;
+        // The file may have changed since (shared projects): only the hub key is replaced.
         let mut config = self.config.clone();
+        if let Some(dir) = &self.config.state_dir {
+            if let Ok(current) = std::fs::read(dir.join("config.json")) {
+                config = serde_json::from_slice(&current).context("Invalid config.json")?;
+                config.state_dir = Some(dir.clone());
+            }
+        }
         config.hub_signing_key = offered.key.clone();
         identity::save(&config)?;
         *lock(&self.hub) = new;
@@ -240,6 +395,14 @@ impl Agent {
         let now = Utc::now();
         lock(&self.seen).retain(|_, deadline| *deadline > now);
         let _ = self.save_seen();
+        #[cfg(unix)]
+        if let Some(native) = &self.native {
+            let ended = native.reap();
+            if native.reload() || ended {
+                self.refresh.notify_one();
+            }
+            return;
+        }
         for workspace in self.sandbox.list().await.unwrap_or_default() {
             if workspace.expires <= now.timestamp() {
                 match self.sandbox.destroy(&workspace.id).await {
@@ -301,8 +464,7 @@ impl Agent {
                             }
                             let id = &self.config.runner_id;
                             let signature = sign(&lock(&self.key), &auth_payload(&nonce, id));
-                            let mut capabilities = tool::ALL.map(String::from).to_vec();
-                            capabilities.extend(self.isolation.iter().cloned());
+                            let capabilities = self.capabilities();
                             send!(Message::Auth {
                                 runner_id: id.clone(),
                                 signature,
@@ -320,11 +482,17 @@ impl Agent {
                                 send!(message);
                                 offered = Some(next);
                             }
-                            // Executions the server gave up on must stop.
+                            // Executions the server gave up on must stop. A native runner's
+                            // command may outlive a disconnection: the server takes it back when
+                            // it can, and revokes it otherwise.
                             for (job, state) in lock(&self.jobs).iter() {
-                                if state.exec && !leases.contains(job) {
+                                if state.exec && !leases.contains(job) && !self.is_native() {
                                     state.cancel.cancel();
                                 }
+                            }
+                            if self.is_native() {
+                                let jobs = lock(&self.jobs).keys().cloned().collect();
+                                send!(Message::Ping { jobs: Some(jobs) });
                             }
                             for last in acked {
                                 self.acknowledge(&last, true);
@@ -370,6 +538,9 @@ impl Agent {
                         send!(message);
                         sent = index + 1;
                     }
+                }
+                () = self.refresh.notified() => {
+                    bail!("Reconnecting to report a changed configuration");
                 }
                 _ = heartbeat.tick(), if ready => {
                     if heard.elapsed() > Duration::from_secs(DEAD_SECONDS) {
@@ -436,7 +607,8 @@ impl Agent {
         if deadline <= Utc::now() {
             return Err(("expired", "The deadline has passed".into()));
         }
-        if !tool::ALL.contains(&assignment.tool.as_str()) {
+        let native_tool = self.is_native() && tool::NATIVE.contains(&assignment.tool.as_str());
+        if !tool::ALL.contains(&assignment.tool.as_str()) && !native_tool {
             return Err(("unsupported_tool", assignment.tool));
         }
         let job = assignment.job.clone();
@@ -469,40 +641,11 @@ impl Agent {
         }
         tokio::spawn(async move {
             let seq = std::sync::atomic::AtomicU64::new(0);
-            let reference = || SeqRef {
-                job: job.clone(),
-                seq: 1 + seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            };
             let log = |stream: &'static str, text: String| {
-                let reference = reference();
-                self.push(
-                    reference.clone(),
-                    Message::JobEvent {
-                        reference,
-                        at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-                        kind: "log".into(),
-                        stream: Some(stream.into()),
-                        text: Some(text),
-                    },
-                );
+                self.log_event(&job, &seq, stream, text);
             };
             let result = self.perform(&assignment, &cancel, log).await;
-            let reference = reference();
-            let (status, output, error) = match result {
-                Ok(output) => (Status::Succeeded, Some(output), None),
-                Err(error) if error.code == "cancelled" => (Status::Cancelled, None, Some(error)),
-                Err(error) => (Status::Failed, None, Some(error)),
-            };
-            self.push(
-                reference.clone(),
-                Message::JobResult {
-                    reference,
-                    status,
-                    output,
-                    error,
-                },
-            );
-            lock(&self.jobs).remove(&job);
+            self.report(&job, &seq, result);
         });
         Ok(())
     }
@@ -526,6 +669,10 @@ impl Agent {
                 .as_str()
                 .ok_or_else(|| JobError::new("invalid_input", format!("{key} is required")))
         };
+        #[cfg(unix)]
+        if let Some(native) = &self.native {
+            return self.perform_native(native, assignment, cancel, log).await;
+        }
         match assignment.tool.as_str() {
             tool::CREATE => {
                 let _slot = self.creating.lock().await;
@@ -612,6 +759,58 @@ impl Agent {
                 Ok(output)
             }
             other => Err(JobError::new("unsupported_tool", other)),
+        }
+    }
+}
+
+impl Agent {
+    #[cfg(unix)]
+    async fn perform_native(
+        &self,
+        native: &Native,
+        assignment: &Assignment,
+        cancel: &CancellationToken,
+        log: impl Fn(&'static str, String),
+    ) -> Result<Value, JobError> {
+        let input = &assignment.input;
+        let workspace = input["worktree_id"]
+            .as_str()
+            .or(input["workspace_id"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        match assignment.tool.as_str() {
+            tool::CREATE => native.create(input),
+            tool::DESTROY => {
+                native.end_session(&workspace);
+                lock(&self.gates).remove(&workspace);
+                Ok(json!({}))
+            }
+            tool::RECONCILE => {
+                let keep: Vec<String> = serde_json::from_value(input["keep"].clone())
+                    .map_err(|error| JobError::new("invalid_input", error.to_string()))?;
+                Ok(native.reconcile(&keep))
+            }
+            tool::INPUT => native.input(input),
+            tool::OUTPUT => native.output(input),
+            tool::EXEC => {
+                let gate = self.gate(&workspace);
+                let _exec = gate
+                    .exec
+                    .try_lock()
+                    .map_err(|_| JobError::new("workspace_busy", "An execution is running"))?;
+                native
+                    .exec(&assignment.job.job_id, input, cancel, log)
+                    .await
+            }
+            other => {
+                // Walking a large project takes time: not on a thread other tasks wait for.
+                match tokio::runtime::Handle::current().runtime_flavor() {
+                    tokio::runtime::RuntimeFlavor::MultiThread => {
+                        tokio::task::block_in_place(|| native.files(other, input))
+                    }
+                    _ => native.files(other, input),
+                }
+            }
         }
     }
 }
