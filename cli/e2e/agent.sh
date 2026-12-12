@@ -21,6 +21,7 @@ SERVER_PID=""; IDP_PID=""; FAILED=0; PASSED=(); AGENT="$WORK/home/.fullrepo-agen
 log() { printf '\n== %s\n' "$*" >&2; }
 ok() { PASSED+=("$1"); printf '  PASS %s\n' "$1" >&2; }
 die() { printf '  FAIL %s\n' "$*" >&2; FAILED=1; exit 1; }
+mode() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }   # GNU first: GNU stat -f is something else
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
 
 cleanup() {
@@ -97,8 +98,8 @@ log "setup, share, start"
 "$FR" agent setup --server "$URL" --repository app --name e2e-device --no-browser >"$WORK/out" 2>"$WORK/err" \
   || { cat "$WORK/out" "$WORK/err" >&2; die "setup"; }
 grep -q E2E-CODE "$WORK/err" || die "the sign-in code was not shown"
-[ "$(stat -f '%Lp' "$AGENT" 2>/dev/null || stat -c '%a' "$AGENT")" = 700 ] || die "state directory not 0700"
-[ "$(stat -f '%Lp' "$AGENT/identity.key" 2>/dev/null || stat -c '%a' "$AGENT/identity.key")" = 600 ] || die "key not 0600"
+[ "$(mode "$AGENT")" = 700 ] || die "state directory not 0700"
+[ "$(mode "$AGENT/identity.key")" = 600 ] || die "key not 0600"
 ok "setup through the device sign-in; key 0600 in a 0700 directory"
 "$FR" agent share "$PROJECT" --repository app >"$WORK/out" || die "share"
 grep -q "native commands: off" "$WORK/out" || die "commands should be off by default"
