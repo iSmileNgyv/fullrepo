@@ -1,0 +1,27 @@
+# S3.2 focused tests, 2026-12-13, macOS arm64 (this Mac), Docker test PostgreSQL (fullrepo-test-pg)
+# CARGO_INCREMENTAL=0. Results copied from the runs; commands in docs/AI-CODING-S3.2-REPORT.md.
+
+cargo check --workspace --all-targets                         ok, no warnings
+cargo test -p fullrepo-remote --lib release                   10 passed, 0 failed
+cargo test -p fullrepo-release                                 4 passed, 0 failed (rerun after the publish fixes: 4 passed)
+cargo test -p fullrepo-cli (lib/bin units incl. selfupdate 5, cli_basic 18, other binaries)  all ok, 0 failed
+cargo test -p fullrepo-core                                   ok, 0 failed
+cargo test -p fullrepo-server --test release_assets           4 passed, 0 failed
+cargo test -p fullrepo-server --test releases                 4 passed, 0 failed
+cargo test -p fullrepo-server --lib downloads                 1 passed (runner protocol and version constants agree)
+cargo test -p fullrepo-runner --lib                           21 passed, 0 failed
+cargo test -p fullrepo-server -p fullrepo-runner (full)       42 test binaries: 411 passed, 1 failed
+    the failure: workspaces::the_feature_is_off_by_default, once, under full parallel load;
+    rerun alone: 1 passed; the whole workspaces binary twice: 15 passed, 0 failed, 11 ignored (container tests) each.
+    Recorded as an intermittent failure under load, not reproduced.
+cargo clippy -p fullrepo-release -p fullrepo-cli -p fullrepo-remote -p fullrepo-server --all-targets
+    no new warnings (one pre-existing complex-type warning in fullrepo-server tests/native.rs)
+vscode: npm run compile && npm test                           13 passed, 0 failed
+release/build.sh 0.2.0-beta.1 --clean --cli --targets "macos-arm64 linux-arm64 linux-x86_64"
+                                                              ok, 6 min 53 s, manifest verified
+release/build.sh 0.2.0 --clean --notes release/notes/0.2.0.md
+                                                              5 platforms + VSIX built; manifest step failed on the
+                                                              relative --notes path (fixed in af6241d), completed with
+                                                              fullrepo-release manifest/verify: 6 artifacts verified
+deploy/s3.2-acceptance/run.sh (BREW=1 LINUX=1)                17 PASS, 1 BLOCKED (brew install: Command Line Tools
+                                                              too old for this macOS), exit 0 -> 01-acceptance-macos-brew-linux.txt

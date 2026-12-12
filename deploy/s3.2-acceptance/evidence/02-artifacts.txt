@@ -1,0 +1,78 @@
+# S3.2 release artifacts, 2026-12-12T23:07:04Z, built on macOS 27.0.1 arm64
+
+## dist/0.2.0
+{"version":"0.2.0","channel":"stable","commit":"79b445654d77","compatibility":{"minimumServer":"0.2.0","runnerProtocol":1,"minimumCli":"0.1.0"}}
+12ad5821e1bc1450339c062275624df55018507776f614e4dfdfab5318fb6fcc  fr-0.2.0-linux-arm64.tar.gz
+73042f2d9077abed59aa0a73e586d60c00cb5bf88e2c11ea9c4c370ef9861417  fr-0.2.0-linux-x86_64.tar.gz
+57dac156b477474207ee3dd3c56cde3534b1fbbe9ed96e5d1710ce9438c6b90b  fr-0.2.0-macos-arm64.tar.gz
+14ee2cd0547b2f9eac5b7352ee5a31d4e0bc07ac5faf9ba90bc478df63e54d8a  fr-0.2.0-macos-x86_64.tar.gz
+5b73682c1a038c7c3e5a19d5293ddaa9ff61b42bcb39c891a7de8e2bbed61f6e  fr-0.2.0-windows-x86_64.tar.gz
+114080b4e8c6f47eff524db5d8be0643eecb72504fdad3ecf56e110ae7fb99cd  fullrepo-vscode-0.5.0.vsix
+568 SHA256SUMS
+4730162 fr-0.2.0-linux-arm64.tar.gz
+5172484 fr-0.2.0-linux-x86_64.tar.gz
+4680652 fr-0.2.0-macos-arm64.tar.gz
+5068693 fr-0.2.0-macos-x86_64.tar.gz
+3602776 fr-0.2.0-windows-x86_64.tar.gz
+300512 fullrepo-vscode-0.5.0.vsix
+2875 manifest.json
+
+## dist/0.2.0-beta.1
+{"version":"0.2.0-beta.1","channel":"beta","commit":"af6241d6be45","compatibility":{"minimumServer":"0.2.0-0","runnerProtocol":1}}
+e07768297ddb6e35d06603ff4d6748b7d89c69faf2abe88341ef5cf1645d7dbf  fr-0.2.0-beta.1-linux-arm64.tar.gz
+86d3a6ea352a89721ab35802f2466b7fbd4f3c285473d5b13cfcfd800bebfd5c  fr-0.2.0-beta.1-linux-x86_64.tar.gz
+c706d612d209e330fe88d7a73195fd58b52eee62c77d75ce6f86b51154faa298  fr-0.2.0-beta.1-macos-arm64.tar.gz
+304 SHA256SUMS
+4730322 fr-0.2.0-beta.1-linux-arm64.tar.gz
+5172642 fr-0.2.0-beta.1-linux-x86_64.tar.gz
+4680928 fr-0.2.0-beta.1-macos-arm64.tar.gz
+1140 manifest.json
+
+## file types (0.2.0)
+macos-arm64: Mach-O 64-bit executable arm64
+macos-x86_64: Mach-O 64-bit executable x86_64
+linux-arm64: ELF 64-bit LSB pie executable, ARM aarch64, version 1 (SYSV), dynamically linked
+linux-x86_64: ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), dynamically linked, int
+windows-x86_64: PE32+ executable (console) x86-64 (stripped to external PDB), for MS Windows
+
+## highest glibc symbol version
+linux-arm64: GLIBC_2.17
+linux-x86_64: GLIBC_2.17
+
+## macOS code signature
+macos-arm64: Signature=adhoc 
+macos-x86_64: art/macos-x86_64/fr: code object is not signed at all 
+
+## build.sh 0.2.0-beta.1 tail
+== fr 0.2.0-beta.1 for macos-arm64 (aarch64-apple-darwin)
+   target/aarch64-apple-darwin/release/fr --version: fr 0.2.0-beta.1
+   fr-0.2.0-beta.1-macos-arm64.tar.gz: 4680928 bytes
+== fr 0.2.0-beta.1 for linux-arm64 (aarch64-unknown-linux-gnu)
+   fr-0.2.0-beta.1-linux-arm64.tar.gz: 4730322 bytes
+== fr 0.2.0-beta.1 for linux-x86_64 (x86_64-unknown-linux-gnu)
+   fr-0.2.0-beta.1-linux-x86_64.tar.gz: 5172642 bytes
+== manifest
+fullrepo 0.2.0-beta.1 (beta): 3 artifacts verified
+release/build.sh 0.2.0-beta.1 --clean --cli --targets   1609.06s user 101.40s system 414% cpu 6:52.78 total
+
+## build.sh 0.2.0 (manifest step completed by hand after the --notes path bug, fixed in af6241d)
+== VS Code extension
+✔ only an unrelated program present: error telling the user to install FullRepo (0.179125ms)
+ DONE  Packaged: /Users/ismile/IdeaProjects/FullRepo/dist/0.2.0/fullrepo-vscode-0.5.0.vsix (147 files, 293.47 KB)
+== fr 0.2.0 for macos-arm64 (aarch64-apple-darwin)
+   target/aarch64-apple-darwin/release/fr --version: fr 0.2.0
+   fr-0.2.0-macos-arm64.tar.gz: 4680652 bytes
+== fr 0.2.0 for macos-x86_64 (x86_64-apple-darwin)
+   target/x86_64-apple-darwin/release/fr --version: fr 0.2.0
+   fr-0.2.0-macos-x86_64.tar.gz: 5068693 bytes
+== fr 0.2.0 for linux-arm64 (aarch64-unknown-linux-gnu)
+   fr-0.2.0-linux-arm64.tar.gz: 4730162 bytes
+== fr 0.2.0 for linux-x86_64 (x86_64-unknown-linux-gnu)
+   fr-0.2.0-linux-x86_64.tar.gz: 5172484 bytes
+== fr 0.2.0 for windows-x86_64 (x86_64-pc-windows-gnu)
+   fr-0.2.0-windows-x86_64.tar.gz: 3602776 bytes
+== manifest
+error: cannot read release/notes/0.2.0.md: No such file or directory (os error 2)
+
+## fullrepo-release status (production, read-only)
+production  https://fullrepo.iso.com.az unknown: https://fullrepo.iso.com.az/api/version: HTTP 404 (a server before 0.2.0 has no version endpoint)

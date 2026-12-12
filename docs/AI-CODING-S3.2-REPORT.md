@@ -1,0 +1,185 @@
+# AI Coding: S3.2 report, release, distribution and deployment metadata
+
+Date: 2026-12-13. Scope: make FullRepo releasable, installable, updatable and deployable without users compiling Rust,
+standalone (no GitHub, GitHub Actions, registry or other service). Usage and operations:
+[RELEASES.md](RELEASES.md).
+
+**S3.2 is implemented and accepted locally on macOS (arm64, and x86_64 under Rosetta) and in Linux arm64/x86_64
+containers.** It is committed on `feat/s3.2-release` and pushed; **not merged, not deployed** (production still runs
+S3.1, `6d087bf`). Windows: the CLI is cross-built but was not run. `brew install` could not be completed on the test Mac
+(outdated Command Line Tools); the formula, download and checksum were verified.
+
+## Status
+
+| Item | State |
+| --- | --- |
+| Code | `feat/s3.2-release`, [commits](#commits). Builds on `1073296` (S3.1 production acceptance) |
+| Focused tests | Pass ([evidence](../deploy/s3.2-acceptance/evidence/03-tests.txt)); one intermittent failure of an unchanged S3 test under full load, [not reproduced](#test-results) |
+| Release builds | `dist/0.2.0` (5 platforms + VSIX) and `dist/0.2.0-beta.1` (3 platforms), verified ([evidence](../deploy/s3.2-acceptance/evidence/02-artifacts.txt)). `dist/` is not committed |
+| End-to-end acceptance | `deploy/s3.2-acceptance/run.sh` with Homebrew and Linux: 17 PASS, 1 BLOCKED, exit 0 ([evidence](../deploy/s3.2-acceptance/evidence/01-acceptance-macos-brew-linux.txt)) |
+| Production | **Not deployed** (out of scope). Plan: [Deployment](#deployment-and-rollback) |
+| S3.1 ChatGPT Plus acceptance | Already documented in [AI-CODING-S3.1-REPORT.md](AI-CODING-S3.1-REPORT.md#production-acceptance-with-chatgpt-plus) (`1073296`); `native-agent-test`, its files and PR #4 untouched |
+
+## Recovered from the interrupted session
+
+The previous session had written, uncommitted and untested: the shared release library
+(`fullrepo-remote/src/release.rs`), release channels/compatibility/assets and publish/withdraw on the server, the public
+downloads endpoints and `install.sh`, `fr self-update`, `fr agent restart`, the `~/.fullrepo`-is-not-a-repository fix,
+the `fullrepo-release` tool, `release/build.sh`, `release/components.toml`, VS Code 0.5.0 with the CLI version check,
+and the API.md contract. Its design was kept. `docs/RELEASES.md` was referenced but missing.
+
+## Completed in this session
+
+- Compiled and tested everything above (first test run of the S3.2 code).
+- Fixed defects found by the tests and the end-to-end run:
+  - `fullrepo-release publish` read the error code from `code` instead of the server's `error` field, so re-publishing
+    an existing release failed instead of resuming;
+  - re-publishing streamed each existing asset again and broke on the server's early "already present" answer
+    (broken pipe): it now lists the release's assets first, skips identical ones and refuses a different file under an
+    existing name before sending anything;
+  - `release/build.sh --notes` with a relative path failed after the script changed directory;
+  - agents reported `CARGO_PKG_VERSION` (`0.2.0`) instead of the build version (`0.2.0-beta.1`) to the server;
+  - the generated Homebrew formula's `homepage` pointed at GitHub; it is now the FullRepo server it came from.
+- Added: `fullrepo-release status` (deployed version per target from `/api/version`, newest downloads per channel);
+  `fr agent status` shows the running agent's version and says when it is older than the installed `fr`;
+  `build.sh --clean` (removes each platform's cargo output after packaging); a test that the release manifest's runner
+  protocol and version equal the runner's; release notes `release/notes/0.2.0.md`.
+- Documentation: [RELEASES.md](RELEASES.md), this report, README, `deploy/README.md` variables, roadmap, plan.
+- Acceptance script `deploy/s3.2-acceptance/run.sh` and evidence.
+
+## Architecture decisions
+
+| Decision | Why |
+| --- | --- |
+| Releases and their files live in FullRepo itself: release assets of a repository (`fullrepo_release_assets`, files by SHA-256 under `<blob path>/.releases/`) | Standalone; reuses the existing release model, permissions, audit, blob volume and its backup. No artifact registry was built: assets are immutable files attached to a release |
+| Public downloads only for the published releases of one configured repository | A device must install `fr` before it has credentials; nothing else of that repository (code, history) becomes public. Off by default |
+| One product version for server, CLI and agent; compatibility declared (`minimumServer`, `runnerProtocol`, server `minimumClient`, extension `minimumCliVersion`) | One Cargo workspace; versions may drift between server and devices, so the rule is explicit and checked by `fr self-update` |
+| Channels `stable`/`beta`; beta also receives newer stable; semantic order | Simple, no per-device rollout logic |
+| SHA-256 manifest from the same server over HTTPS, no signatures | Integrity and transport authenticity without a key-management system; signatures listed as a possible addition |
+| Update = download to the binary's directory, verify, run `--version`, keep `fr.previous`, one rename | Atomic on Unix, instant rollback, no installer framework; credentials and agent state are separate files and never written |
+| Agent restart detaches (SIGHUP) instead of stopping | Reuses S3.1 recovery: running commands continue and are taken over by the new process |
+| Homebrew: the server generates a formula; users keep it in a local tap | Homebrew needs a tap but not GitHub; a shared tap would need a git host, so it is optional and outside FullRepo |
+| Cross-building on the Mac (zigbuild for Linux glibc 2.17, mingw for Windows) via `release/build.sh` | No CI service required; a native agent session can run the same script. Not a CI/CD platform |
+| Deployment metadata as a TOML file checked by `fullrepo-release components`, read live by `fullrepo-release status` | Data for people, scripts and a future management page; nothing executes it automatically |
+| Idempotent schema at start instead of a numbered migration | The previous server image keeps working on the same database, so server rollback needs no database restore |
+| API additive only | The Next.js modernization's existing `Release` type remains valid; Downloads is outside its scope and gets the contract in [RELEASES.md](RELEASES.md#api-for-the-downloads-and-releases-page). Its worktrees were only read |
+
+## Test results
+
+Commands were run on this Mac (macOS 27, arm64) with the Docker test PostgreSQL. Only tests for changed components were
+run; S3 sandbox images and container suites were not rebuilt or rerun (unchanged).
+
+| Test | Result |
+| --- | --- |
+| `cargo check --workspace --all-targets` | PASS, no warnings |
+| `fullrepo-remote` release unit tests | PASS 10/10 |
+| `fullrepo-release` unit tests | PASS 4/4 (also after the fixes) |
+| `fullrepo-cli` (self-update units 5, `cli_basic` 18 incl. the settings-directory test, other binaries) | PASS, 0 failed |
+| `fullrepo-core` | PASS |
+| `fullrepo-server` `release_assets` 4, `releases` 4, `downloads` unit 1 | PASS |
+| `fullrepo-runner` lib | PASS 21/21 |
+| `fullrepo-server` + `fullrepo-runner`, every test binary (42) | 411 PASS, **1 FAIL**: `workspaces::the_feature_is_off_by_default`, once under full load. Alone: PASS; whole `workspaces` binary twice: 15/15 PASS each. Intermittent, not reproduced; the test is unchanged S3 code |
+| clippy on changed crates | no new warnings |
+| VS Code extension `npm test` | PASS 13/13 |
+| `release/build.sh 0.2.0-beta.1` | PASS (6 min 53 s) |
+| `release/build.sh 0.2.0` | Artifacts PASS; manifest step FAIL on relative `--notes` (fixed `af6241d`), completed with `fullrepo-release manifest` + `verify`: 6 artifacts verified |
+| Linux binaries | highest glibc symbol 2.17 (both) |
+
+End-to-end, `BREW=1 LINUX=1 deploy/s3.2-acceptance/run.sh` (real server, fake identity provider, temporary HOME):
+
+| # | Scenario | Result |
+| --- | --- | --- |
+| 1 | `dist/0.2.0-beta.1` and `dist/0.2.0` verify | PASS |
+| 2 | `/api/version` anonymous | PASS |
+| 3 | `fullrepo-release publish` both; publishing again uploads nothing | PASS |
+| 4 | Anonymous overview, manifest, resolve; every artifact byte-identical; `shasum -c SHA256SUMS`; repository release API stays 401 | PASS |
+| 5 | `curl …/install.sh \| sh` (beta): SHA-256 verified, `fullrepo` → `fr`, update settings | PASS |
+| 6 | Login, agent set up and running 0.2.0-beta.1; server records device version 0.2.0-beta.1 | PASS |
+| 7 | `fr self-update` 0.2.0-beta.1 → 0.2.0 with a command running on the agent: agent restarted on 0.2.0, the command completed once (`recovered: true`), server records 0.2.0, credentials and agent identity/config byte-identical | PASS |
+| 8 | Second update: up to date | PASS |
+| 9 | `--rollback` (agent follows) and again forward; credentials untouched | PASS |
+| 10 | Downgrade refused without `--allow-downgrade`; `--channel` switches and is remembered | PASS |
+| 11 | Tampered manifest (self-update) and wrong SHA-256 (install.sh) refused; binary unchanged; nothing left behind | PASS |
+| 12 | Withdraw hides 0.2.0 (assets kept), publish restores it | PASS |
+| 13 | VSIX in the release with its minimum CLI version | PASS |
+| 14 | macos-x86_64 under Rosetta: `--version`, init/add/commit, `agent --help` | PASS |
+| 15 | Homebrew formula from the server: valid Ruby, `brew fetch` downloads and verifies SHA-256 | PASS |
+| 16 | `brew install` from the local tap | **BLOCKED**: Homebrew 7.0 requires Command Line Tools for Xcode 27 on this Mac ("too outdated"); updating them needs the owner (sudo). Test tap, trust entry and developer mode were restored |
+| 17 | linux/arm64 Debian 12 container: install.sh, init/add/commit, agent present, self-update, rollback | PASS |
+| 18 | linux/amd64 Debian 12 container (emulated): the same | PASS |
+
+Side effect found and reverted during the Homebrew test: an earlier version of the script set
+`HOMEBREW_NO_INSTALL_FROM_API`, which cloned `homebrew/core` (1.5 GB), and `brew tap-new` turned developer mode on and
+left a trust entry. All three were undone (untap, `brew developer off`, `brew untrust`); the final script avoids them
+and restores the trust store.
+
+## Supported platforms
+
+| Platform | CLI | Native agent | Evidence |
+| --- | --- | --- | --- |
+| macOS arm64 | yes | yes | end-to-end, this report |
+| macOS x86_64 | yes | yes | under Rosetta only; not run on Intel hardware |
+| Linux arm64, glibc ≥ 2.17 | yes | yes | Debian 12 container (install, update, rollback; agent binary present, agent not run in the container). The agent itself was accepted on Linux in S3.1 |
+| Linux x86_64, glibc ≥ 2.17 | yes | yes | Debian 12 container under emulation, same scope |
+| Windows x86_64 | built, not run | no | PE32+ console executable; no Windows machine |
+| VS Code ≥ 1.90 | extension 0.5.0 | — | unit tests, VSIX packaged; not installed in VS Code during S3.2 |
+
+## Known limitations
+
+- Windows CLI not run; Windows self-update path (rename-based) untested. No Windows native agent.
+- macOS binaries not notarized; x86_64 build unsigned. Intel Mac not tested on hardware.
+- `brew install` not completed (Command Line Tools on the test Mac); no shared Homebrew tap (needs a git host).
+- No detached signatures: authenticity relies on HTTPS to the user's server.
+- Linux: glibc only (no musl/Alpine). The agent was not started inside the Linux containers in S3.2 (it was accepted on
+  Linux in S3.1 and its code is unchanged except the restart signal and version file).
+- `fr agent restart` ends open interactive terminals (commands continue).
+- Production not deployed; `/install.sh` and downloads need `FULLREPO_RELEASES_DOWNLOADS_REPOSITORY` and a
+  published release after deployment.
+- Turning release mode off on the downloads repository deletes its releases (existing release-mode rule).
+
+## Deployment and rollback
+
+Not performed. When the owner decides to deploy (per [`release/components.toml`](../release/components.toml) target
+`production`, S1 convention, shared host: only FullRepo's own images and containers):
+
+1. `fullrepo-release status release/components.toml --target production` (records what runs: S3.1 answers 404).
+2. Build `fullrepo:<commit>` on the host from `git archive`, with `FULLREPO_BUILD_VERSION=0.2.0` and
+   `FULLREPO_BUILD_COMMIT=<commit>`; `docker tag fullrepo:latest fullrepo:prev`.
+3. Back up the database (`pg_dump -Fc`) and the blob volume (now also holds release assets).
+4. Set `FULLREPO_RELEASES_DOWNLOADS_REPOSITORY=downloads` (optional `FULLREPO_RELEASES_MINIMUM_CLIENT`); recreate only
+   the `server` service.
+5. Health: `/healthz` 200, `/api/version` = 0.2.0 and the commit, anonymous `/api/auth/self` and `/mcp` 401, runner
+   WebSocket 101, `/api/downloads` 200, other containers unchanged.
+6. Create the `downloads` repository, push one commit, enable release mode, then from the Mac:
+   `release/build.sh 0.2.0 --clean` on the merged commit and
+   `fullrepo-release publish dist/0.2.0 --server https://fullrepo.iso.com.az --repository downloads`.
+7. On the owner's Mac: `curl -fsSL https://fullrepo.iso.com.az/install.sh | sh`, `fr agent restart` (agent and its
+   commands keep running), `fr agent status`.
+
+Rollback: `docker tag fullrepo:prev fullrepo:latest` and recreate `server` (no database restore needed: no numbered
+migration; added columns and table are ignored by the S3.1 image). Withdraw a bad CLI release with
+`DELETE …/releases/<v>/publish`; devices use `fr self-update --rollback`.
+
+## Commits
+
+| Commit | Content |
+| --- | --- |
+| `9871f9b` | S3.2 implementation (server, CLI, release tool, build script, metadata, extension, contract, acceptance script) |
+| `79b4456` | Release notes for 0.2.0 (the `dist/0.2.0` binaries were built from this commit) |
+| `76cd328` | README, `deploy/README.md`, roadmap |
+| `af6241d` | `build.sh` resolves `--notes` before changing directory (`dist/0.2.0-beta.1` built from this commit) |
+| last commit on the branch | Publish fixes, `status` message, acceptance script, evidence, RELEASES.md and this report |
+
+## Resuming (for another session)
+
+- Branch `feat/s3.2-release` (main worktree `/Users/ismile/IdeaProjects/FullRepo`). Untracked `.fullrepo/` and
+  `*.fullrepoignore` files predate S3.2 (this repository's own FullRepo working copy): do not commit or delete them.
+- The Docker test PostgreSQL runs on tmpfs: after a Docker restart create the database
+  (`docker exec fullrepo-test-pg createdb -U fullrepo_user fullrepo_rs_test`) or use `cli/e2e/docker-postgres.sh`.
+- Disk is tight: use `CARGO_INCREMENTAL=0`, `release/build.sh --clean`; `cli/target/debug/build/fullrepo-server`
+  grows to >10 GB with test binaries and can be deleted.
+- Rebuild the test releases: `release/build.sh 0.2.0 --clean --notes release/notes/0.2.0.md` and
+  `release/build.sh 0.2.0-beta.1 --clean --cli --targets "macos-arm64 linux-arm64 linux-x86_64"`, then
+  `BREW=1 LINUX=1 deploy/s3.2-acceptance/run.sh`.
+- Open follow-ups (not required for S3.2): run `fr.exe` on Windows; `brew install` once the Command Line Tools are
+  updated; an Intel Mac; optional signatures.

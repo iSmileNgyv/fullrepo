@@ -39,6 +39,7 @@ cleanup() {
   set +e
   [ -x "$HOME/.local/bin/fr" ] && FULLREPO_AGENT_HOME="$HOME/.fullrepo-agent" "$HOME/.local/bin/fr" agent stop >/dev/null 2>&1
   if [ -n "$TAP" ]; then
+    HOME="$REAL_HOME" HOMEBREW_NO_AUTO_UPDATE=1 brew untrust --tap "$TAP" >/dev/null 2>&1
     HOME="$REAL_HOME" HOMEBREW_NO_AUTO_UPDATE=1 brew uninstall --force "$TAP/fullrepo" >/dev/null 2>&1
     HOME="$REAL_HOME" brew untap --force "$TAP" >/dev/null 2>&1
   fi
@@ -95,7 +96,7 @@ echo "  /api/version: $version" >&2
 [ "$(jq -r .product <<<"$version")" = fullrepo ] && [ "$(jq -r .runnerProtocol <<<"$version")" = 1 ] \
   && [ "$(jq -r .downloads <<<"$version")" = true ] && [ "$(jq -r .minimumClient <<<"$version")" = 0.2.0-0 ] \
   || die "/api/version: $version"
-[ "$(curl -s -o /dev/null -w '%{http_code}' "$URL/api/downloads")" = 404 ] || die "downloads before the repository exists"
+[ "$(curl -fsS "$URL/api/downloads" | jq '.releases | length')" = 0 ] || die "downloads before the repository exists"
 ok "/api/version anonymous (product, version, runner protocol, minimum client, downloads flag)"
 
 log "downloads repository with release mode, publish $BETA and $STABLE"
@@ -122,7 +123,7 @@ for v in "$BETA" "$STABLE"; do
     >"$WORK/publish-$v.txt" 2>&1 || { cat "$WORK/publish-$v.txt" >&2; die "publish $v"; }
 done
 FULLREPO_EMAIL=release@example.com FULLREPO_TOKEN="$TOKEN" "$RELEASE" publish "$ROOT/dist/$STABLE" --server "$URL" --repository downloads \
-  >"$WORK/republish.txt" 2>&1 || die "republishing $STABLE should be idempotent"
+  >"$WORK/republish.txt" 2>&1 || { cat "$WORK/republish.txt" >&2; die "republishing $STABLE should be idempotent"; }
 grep -q "uploaded" "$WORK/republish.txt" && die "republish uploaded again"
 grep -c "present" "$WORK/republish.txt" >/dev/null || die "republish: $(cat "$WORK/republish.txt")"
 sed 's/^/  /' "$WORK/publish-$STABLE.txt" >&2
@@ -184,9 +185,11 @@ done
 DEVICE="$(jq -r '.runners[0].id' <<<"$devices")"
 [ "$(jq -r '.runners[0].version' <<<"$devices")" = "$BETA" ] || die "device version on the server: $devices"
 SESSION="$(mcp create_workspace "{\"repo\":\"downloads\",\"runnerId\":\"$DEVICE\",\"project\":\"app\"}" | jq -r .id)"
+SESSION_ARGS="{\"repo\":\"downloads\",\"workspaceId\":\"$SESSION\"}"
 for _ in $(seq 1 25); do
-  [ "$(mcp get_workspace "{\"repo\":\"downloads\",\"workspaceId\":\"$SESSION\"}" | jq -r .status)" = ready ] && break; sleep 0.2
+  [ "$(mcp get_workspace "$SESSION_ARGS" | jq -r .status)" = ready ] && break; sleep 0.2
 done
+[ "$(mcp get_workspace "$SESSION_ARGS" | jq -r .status)" = ready ] || die "session not ready"
 ok "login, agent set up and running fr $BETA; the server records the device version $BETA"
 
 log "fr self-update: beta channel receives stable $STABLE; the running command survives the agent restart"
@@ -293,20 +296,36 @@ fi
 if [ "${BREW:-0}" = 1 ]; then
   log "Homebrew: temporary local tap from the server's formula"
   TAP="fullrepo-s32/test$$"
-  BREW_ENV=(env HOME="$REAL_HOME" HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1)
-  "${BREW_ENV[@]}" brew tap-new --no-git "$TAP" >/dev/null || die "tap-new"
+  BREW_ENV=(env HOME="$REAL_HOME" HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1)
+  # tap-new turns developer mode on; put it back as it was.
+  DEV_WAS_ON=0; "${BREW_ENV[@]}" brew developer 2>/dev/null | grep -q "mode is enabled" && DEV_WAS_ON=1
+  "${BREW_ENV[@]}" brew tap-new --no-git "$TAP" >/dev/null 2>&1 || die "tap-new"
+  [ "$DEV_WAS_ON" = 1 ] || "${BREW_ENV[@]}" brew developer off >/dev/null 2>&1
   TAP_DIR="$("${BREW_ENV[@]}" brew --repository "$TAP")"
   curl -fsS "$URL/api/downloads/homebrew/fullrepo.rb" >"$TAP_DIR/Formula/fullrepo.rb" || die "formula"
-  "${BREW_ENV[@]}" brew install "$TAP/fullrepo" >"$WORK/brew.txt" 2>&1 || { cat "$WORK/brew.txt" >&2; die "brew install"; }
-  BREW_FR="$("${BREW_ENV[@]}" brew --prefix)/bin/fr"
-  [ "$("$BREW_FR" --version)" = "fr $STABLE" ] || die "brew fr: $("$BREW_FR" --version)"
-  [ "$("$("${BREW_ENV[@]}" brew --prefix)/bin/fullrepo" --version)" = "fr $STABLE" ] || die "brew fullrepo"
-  "${BREW_ENV[@]}" brew test "$TAP/fullrepo" >/dev/null 2>&1 || die "brew test"
-  HOME="$HOME" "$BREW_FR" self-update --server "$URL" 2>&1 | grep -q "brew upgrade" || die "self-update should defer to brew"
-  "${BREW_ENV[@]}" brew uninstall "$TAP/fullrepo" >/dev/null || die "brew uninstall"
-  "${BREW_ENV[@]}" brew untap "$TAP" >/dev/null || die "untap"
+  # recent Homebrew (7.0 here) loads third-party taps only when trusted (removed again in cleanup).
+  "${BREW_ENV[@]}" brew trust --tap "$TAP" >/dev/null 2>&1 || die "brew trust"
+  ruby -c "$TAP_DIR/Formula/fullrepo.rb" >/dev/null || die "formula syntax"
+  "${BREW_ENV[@]}" brew fetch "$TAP/fullrepo" >"$WORK/brew-fetch.txt" 2>&1 || { cat "$WORK/brew-fetch.txt" >&2; die "brew fetch"; }
+  grep -E "SHA256|Downloaded|Formula fullrepo" "$WORK/brew-fetch.txt" | sed 's/^/  /' >&2
+  ok "Homebrew formula from the server: valid Ruby, brew fetch downloads the macos-arm64 archive and verifies its SHA-256"
+  if "${BREW_ENV[@]}" brew install "$TAP/fullrepo" >"$WORK/brew.txt" 2>&1; then
+    BREW_FR="$("${BREW_ENV[@]}" brew --prefix)/bin/fr"
+    [ "$("$BREW_FR" --version)" = "fr $STABLE" ] || die "brew fr: $("$BREW_FR" --version)"
+    [ "$("$("${BREW_ENV[@]}" brew --prefix)/bin/fullrepo" --version)" = "fr $STABLE" ] || die "brew fullrepo"
+    "${BREW_ENV[@]}" brew test "$TAP/fullrepo" >/dev/null 2>&1 || die "brew test"
+    "$BREW_FR" self-update --server "$URL" 2>&1 | grep -q "brew upgrade" || die "self-update should defer to brew"
+    "${BREW_ENV[@]}" brew uninstall "$TAP/fullrepo" >/dev/null || die "brew uninstall"
+    ok "brew install from a local tap; brew test; self-update defers to brew; uninstalled"
+  elif grep -q "Command Line Tools are too outdated" "$WORK/brew.txt"; then
+    printf '  BLOCKED brew install: Homebrew refuses every formula without a bottle while the Command Line Tools are older than this macOS needs (an environment precondition, not FullRepo):\n' >&2
+    grep -E "Error|download the Command Line Tools" "$WORK/brew.txt" | sed 's/^/    /' >&2
+  else
+    cat "$WORK/brew.txt" >&2; die "brew install"
+  fi
+  "${BREW_ENV[@]}" brew untrust --tap "$TAP" >/dev/null 2>&1 || die "untrust"
+  "${BREW_ENV[@]}" brew untap --force "$TAP" >/dev/null 2>&1 || die "untap"
   TAP=""
-  ok "brew install from a local tap with the server's formula; brew test; self-update defers to brew; removed"
 fi
 
 if [ "${LINUX:-0}" = 1 ]; then

@@ -353,7 +353,8 @@ fn publish(dist: &Path, server: &str, repository: &str, make_public: bool) -> an
             "sourceCommit": manifest.commit,
         })),
     )?;
-    match (status, body["code"].as_str()) {
+    // The server's error format: {"error": "<code>", "message": "..."}.
+    match (status, body["error"].as_str()) {
         (201, _) => println!("Created release {version} ({}) in {repository}", manifest.channel),
         (409, Some("release_already_exists")) => {
             let (status, existing) = api.send(api.http.get(&api.url(&format!("/{version}"))), None)?;
@@ -391,7 +392,27 @@ fn publish(dist: &Path, server: &str, repository: &str, make_public: bool) -> an
         .collect();
     let (sums, _) = release::sha256_file(&dist.join("SHA256SUMS"))?;
     uploads.push(("SHA256SUMS".into(), sums, vec![("component", "checksums".into())]));
+    // Already uploaded (assets are immutable): skip identical files without sending them again.
+    let (status, existing) = api.send(api.http.get(&api.url(&format!("/{version}/assets"))), None)?;
+    ensure!(status == 200, "listing the assets of {version}: HTTP {status}: {existing}");
+    let existing: std::collections::HashMap<String, String> = existing
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|asset| Some((asset["name"].as_str()?.to_owned(), asset["sha256"].as_str()?.to_owned())))
+        .collect();
     for (name, sha256, query) in uploads {
+        match existing.get(&name) {
+            Some(present) if *present == sha256 => {
+                println!("  present   {name}  {sha256}");
+                continue;
+            }
+            Some(present) => bail!(
+                "{name} is already on the server with SHA-256 {present}, not {sha256}; assets are immutable \
+                 (delete it on the server or build a new version)"
+            ),
+            None => {}
+        }
         let mut request = api
             .http
             .put(&api.url(&format!("/{version}/assets/{name}")))

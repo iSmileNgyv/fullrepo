@@ -207,7 +207,15 @@ pub fn status(file: &Path, only: Option<&str>, json: bool) -> anyhow::Result<()>
         let Some(url) = target.url.as_deref().map(|u| u.trim_end_matches('/')) else {
             continue;
         };
-        let server = get_json(&http, &format!("{url}/api/version")).and_then(|value| {
+        let server = get_json(&http, &format!("{url}/api/version"))
+            .map_err(|error| {
+                if error.ends_with("HTTP 404") {
+                    format!("{error} (a server before 0.2.0 has no version endpoint)")
+                } else {
+                    error
+                }
+            })
+            .and_then(|value| {
             serde_json::from_value::<release::ServerVersion>(value).map_err(|error| {
                 format!("{url}/api/version: {error} (a server before 0.2.0 has no version endpoint)")
             })

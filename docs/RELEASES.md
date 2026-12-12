@@ -26,7 +26,7 @@ service is required. Report and test evidence: [AI-CODING-S3.2-REPORT.md](AI-COD
 
 | Platform | Artifact | `fr` | `fr agent` | Verified in S3.2 |
 | --- | --- | --- | --- | --- |
-| macOS Apple silicon (arm64) | `fr-<v>-macos-arm64.tar.gz` | yes | yes | install, update with a running agent, rollback, Homebrew ([report](AI-CODING-S3.2-REPORT.md#test-results)) |
+| macOS Apple silicon (arm64) | `fr-<v>-macos-arm64.tar.gz` | yes | yes | install.sh, update with a running agent, rollback, tamper rejection; Homebrew formula fetch and checksum (`brew install` itself blocked on the test Mac by outdated Command Line Tools) ([report](AI-CODING-S3.2-REPORT.md#test-results)) |
 | macOS Intel (x86_64) | `fr-<v>-macos-x86_64.tar.gz` | yes | yes | under Rosetta 2 on Apple silicon: `--version`, init/add/commit, `agent --help`. Not run on Intel hardware |
 | Linux arm64 (glibc ≥ 2.17) | `fr-<v>-linux-arm64.tar.gz` | yes | yes | Debian 12 container: install.sh, init/add/commit, self-update, rollback |
 | Linux x86_64 (glibc ≥ 2.17) | `fr-<v>-linux-x86_64.tar.gz` | yes | yes | Debian 12 container (amd64, emulated): the same |
@@ -65,12 +65,15 @@ GitHub: FullRepo's server generates the formula for its newest release. A local 
 ```sh
 brew tap-new --no-git fullrepo/local
 curl -fsSL https://<server>/api/downloads/homebrew/fullrepo.rb > "$(brew --repository fullrepo/local)/Formula/fullrepo.rb"
+brew trust --tap fullrepo/local                 # recent Homebrew (7.0 here) loads third-party taps only when trusted
 brew install fullrepo/local/fullrepo           # fr and fullrepo
 # update: fetch the formula again, then
 brew upgrade fullrepo/local/fullrepo
 ```
 
-A Homebrew installation is updated with `brew upgrade`; `fr self-update` detects a `Cellar` path and says so. A shared
+Notes from verifying this on Homebrew 7.0: `brew tap-new` switches Homebrew's developer mode on (`brew developer
+off` switches it back); the formula has no bottle, so Homebrew treats it as built from source and requires
+Command Line Tools matching the macOS version, even though it only copies `fr`. A Homebrew installation is updated with `brew upgrade`; `fr self-update` detects a `Cellar` path and says so. A shared
 tap (a repository other machines `brew tap`) is possible but needs a git host, so it is not part of FullRepo.
 
 ### Update, channels, rollback
@@ -210,6 +213,7 @@ Signed in (repository permissions), for managing releases: `GET/POST /api/reposi
 - Integrity, not authenticity beyond TLS: the SHA-256 values come from the same server as the files, so they catch
   corruption and partial downloads, and HTTPS authenticates the server. There are no detached signatures; a
   compromised server could serve a matching manifest and binary. Signing (for example minisign) would be an addition.
-- macOS binaries are ad-hoc signed by the linker, not notarized. `curl` and `fr self-update` do not set the quarantine
+- macOS binaries are not notarized: the arm64 build is ad-hoc signed by the linker (required on Apple silicon), the
+  x86_64 build is unsigned (Intel Macs run unsigned binaries). `curl` and `fr self-update` do not set the quarantine
   attribute, so Gatekeeper does not block them; a browser download needs `xattr -d com.apple.quarantine fr`.
 - The VSIX is not published to the Visual Studio Marketplace: `code --install-extension fullrepo-vscode-<v>.vsix`.
