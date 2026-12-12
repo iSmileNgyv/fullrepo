@@ -13,7 +13,7 @@ Prioritet: 🔴 vacib · 🟡 orta · 🟢 sonra
 - [x] S2 — Runner-lərin istehsal səviyyəsi (enrollment, açar rotasiyası, audit)
 - [x] S3 — Repository workspace-ləri və nəzarətli icra (sandbox)
 - [x] S3.1 — Universal Native Agent (`fr agent`: istifadəçinin öz kompüteri; deploy edilib, ChatGPT Plus ilə qəbul olunub)
-- [ ] S3.2 — Release, paylama və deployment metadata
+- [x] S3.2 — Release, paylama və deployment metadata (`install.sh`, `fr self-update`, kanallar, Homebrew, VSIX; `docs/RELEASES.md`; production-a deploy edilməyib)
 - [ ] S4 — Brauzer və vizual test
 - [ ] S5 — İnkişafın davamlılığı və AI handoff
 - [ ] S6 — İdarəetmə UI

@@ -23,6 +23,9 @@ The root `docker-compose.yml` is a working example (server + PostgreSQL). The se
 | `FULLREPO_BLOB_PATH` | Blob storage directory, `/app/data/blobs` by default. Mount a volume there. |
 | `FULLREPO_SECURITY_MASTER_KEY` | Base64 of 32 bytes (`openssl rand -base64 32`). Encrypts the Keycloak refresh tokens kept in web sessions (and integration secrets). If empty a random key is used per process: sessions and integration secrets do not survive a restart. |
 | `FULLREPO_PORT` | Listen port, 8081 by default. |
+| `FULLREPO_RELEASES_DOWNLOADS_REPOSITORY` | Repository key whose published releases are downloadable without sign-in (`/api/downloads`, `/install.sh`). Empty: downloads off. See [docs/RELEASES.md](../docs/RELEASES.md). |
+| `FULLREPO_RELEASES_MINIMUM_CLIENT` | Oldest CLI/agent version this server accepts, advertised at `/api/version` (default `0.1.0`). |
+| `FULLREPO_RELEASES_MAX_ASSET_BYTES` | Largest release asset accepted (default 512 MiB). Assets are stored under `<blob path>/.releases/`. |
 
 `FULLREPO_WEB_DIR` (set to `/app/web` in the image) is the directory with the built web UI; unset it to serve the API only.
 

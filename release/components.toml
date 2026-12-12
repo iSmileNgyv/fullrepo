@@ -19,7 +19,7 @@ compatibility = [
   "Runner protocol 1 (fullrepo-runner::protocol::PROTOCOL); the agent handshake refuses other protocols",
   "Schema: numbered migrations at start, plus the idempotent runner and release schemas, so the previous image keeps working on the same database",
 ]
-version_check = "GET {url}/api/version: version = {version}, commit = {commit}"
+version_check = "fullrepo-release status release/components.toml --target production (GET {url}/api/version: version = {version}, commit = {commit})"
 
 [[components]]
 name = "web"

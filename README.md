@@ -8,10 +8,12 @@ cli/                 Rust workspace (cargo)
   crates/fullrepo-remote   HTTP client, pack codec, credentials, protocol v2
   crates/fullrepo-cli      the `fullrepo` binary (short alias: `fr`)
   crates/fullrepo-server   the server (axum + sqlx + PostgreSQL), binary `fullrepo-server`
+  crates/fullrepo-release  release tooling for maintainers (manifest, publish, deployment status)
   DESIGN.md                format and protocol contract shared by server and CLI
 contract-tests/      black-box HTTP contract tests for the server (API.md)
 vscode/              VS Code extension (works through the CLI)
 deploy/              server Dockerfile and deployment notes
+release/             release build script, deployment metadata (components.toml), release notes
 docker-compose.yml   local server + PostgreSQL
 ROADMAP.md           planned work
 ```
@@ -24,6 +26,15 @@ docker compose up -d --build      # http://127.0.0.1:8081
 ```
 
 ## CLI
+
+Prebuilt from your FullRepo server (macOS and Linux; Windows and Homebrew in [docs/RELEASES.md](docs/RELEASES.md)):
+
+```bash
+curl -fsSL https://<your FullRepo server>/install.sh | sh
+fr self-update                     # later: newest release, SHA-256 verified (--rollback to go back)
+```
+
+From source:
 
 ```bash
 cd cli && cargo build --release   # target/release/fullrepo and target/release/fr
