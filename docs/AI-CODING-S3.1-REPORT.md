@@ -3,8 +3,7 @@
 Date: 2026-12-12. Scope: connect the user's own computer or development server to FullRepo, so authorized AI clients
 work there through MCP with a lightweight Rust agent, next to the S3 sandbox.
 
-**S3.1 is implemented and accepted on macOS. Linux native acceptance has not run yet, and Windows is not implemented.
-S3.1 is not deployed.** It is on branch `feat/s3.1-native-agent`, pushed to GitHub, not merged. Native sessions are
+**S3.1 is implemented and accepted on macOS and Linux. Windows is not implemented. S3.1 is not deployed.** It is on branch `feat/s3.1-native-agent`, pushed to GitHub, not merged. Native sessions are
 off unless `FULLREPO_RUNNERS_NATIVE_ENABLED=true`, and runners are off unless `FULLREPO_RUNNERS_ENABLED=true`.
 Production is unchanged. S3.2 has not started.
 
@@ -15,7 +14,7 @@ Production is unchanged. S3.2 has not started.
 | S3 | Merged into `main` with a merge commit and pushed without force (`a19498f..679a38c`). The sandbox backend is unchanged and still available |
 | S3.1 code | `feat/s3.1-native-agent`, [commits below](#commits) |
 | macOS native acceptance | Passed: [native suite](#native-acceptance-macos) (7 scenarios, real commands on this Mac, no container engine) and [`fr agent` end to end](#fr-agent-end-to-end-macos) (9 scenarios, release binaries) |
-| Linux native acceptance | **Not run.** The isolated host used for S2/S3 could not be identified from here; the commands are ready ([below](#linux)) |
+| Linux native acceptance | Passed on the S2/S3 host (`lifehub`, Ubuntu 24.04, x86_64), isolated: [native suite](#linux) 7/7 as an unprivileged user with only a loopback interface, `fr agent` end to end 9/9. Test resources removed, host unchanged by the run |
 | Windows | **Not implemented**, so not verified. `fr` still builds for Windows (`cargo check --target x86_64-pc-windows-gnu`), but without `fr agent` |
 | Regressions (S1 authoring, S2/S3 runner and workspace tests) | `cargo test --workspace` passed: 65 test binaries, 604 tests, 0 failures ([evidence](../deploy/s3.1-acceptance/evidence/03-regressions-macos.txt)). Container tests are ignored here, as in S2/S3; S3 images and container suites were not rerun ([why](#what-was-not-rerun)) |
 | Production | Unchanged: not deployed, runners off |
@@ -145,17 +144,29 @@ JSON argument).
 
 ### Linux
 
-Not run. The S2/S3 runs used a separate shared Linux host (`frs3-20261212-d902`). This session could not identify its
-SSH alias, and probing the configured hosts was not permitted. On a Linux machine or VM chosen by the owner, with Rust,
-Python 3 and Docker (only for the test PostgreSQL), the commands are:
+Run `frs31-20261212-d0fd` on `lifehub` (178.18.254.121), the shared production host used for S2/S3 (Ubuntu 24.04.4,
+kernel 6.8, x86_64, 8 CPUs at a load average of about 15 from its own services). Script:
+[`deploy/s3.1-acceptance/run-linux.sh`](../deploy/s3.1-acceptance/run-linux.sh).
 
-```sh
-cd cli && cargo test -p fullrepo-server --test native   # 7 scenarios
-bash e2e/agent.sh                                        # 9 scenarios, release binaries
-```
+The host's containers, images, volumes, networks, users and running services were recorded first. Binaries were built
+from `b0ef9cd` in a `rust:1-bookworm` container (the local image, no pull; 4 CPUs, 10 GB). The test PostgreSQL ran in a
+container with `--network none`. Every test process ran inside that container's network namespace, which has only `lo`,
+in a systemd scope (6 GB, 3 CPUs), so nothing could reach the host's services.
 
-The code paths specific to Linux are the boot ID (`/proc/sys/kernel/random/boot_id`) and the systemd user unit. The
-rest is the same POSIX code as on macOS.
+| Suite | Result |
+| --- | --- |
+| Native suite, as a new unprivileged system user | **7/7 passed** ([evidence](../deploy/s3.1-acceptance/evidence/04-native-linux.txt)): the same scenarios as on macOS, with the Linux boot ID and real processes, terminals and process groups |
+| `fr agent` end to end, release binaries, as root inside the namespace (it reaches the test database with `docker exec`) | **9/9 passed** ([evidence](../deploy/s3.1-acceptance/evidence/05-agent-e2e-linux.txt)), including `kill -9` recovery and the systemd user unit. Without a user bus, `autostart` only writes the unit file in the temporary `HOME` |
+
+First run on Linux: the e2e script's permission check failed. `stat -f` is BSD syntax; GNU `stat -f` reports the file
+system instead. This was a script bug, fixed in `ce2b73f` (no product change) and verified again on macOS (9/9) before
+the Linux rerun.
+
+Afterwards the test container, the test user and the run directory were removed. Containers (64), images, volumes,
+networks and running services were identical to before. One user (`aihubacc`, uid 1001) and its `user@1001.service`
+appeared during the run; they belong to another project on the host and were left untouched
+([evidence](../deploy/s3.1-acceptance/evidence/06-linux-host-before-after.txt)). Per the instructions, the S3 sandbox
+images were not rebuilt and the S3 container and regression suites were not repeated.
 
 ### What was not rerun
 
@@ -193,6 +204,7 @@ The container suites should run with the next Linux acceptance.
 | Focused tests | `fullrepo-server/tests/native.rs` (own harness, so it can act as the supervisor), unit tests in `native.rs`, `protocol.rs`, `fsops.rs`, `autostart.rs`, the MCP tool list test |
 | Acceptance | `cli/e2e/agent.sh`; evidence in `deploy/s3.1-acceptance/evidence/` |
 | Installation and usage | [NATIVE-AGENT.md](NATIVE-AGENT.md) |
+| Deployment and rollback plan (not executed) | [AI-CODING-S3.1-DEPLOYMENT-PLAN.md](AI-CODING-S3.1-DEPLOYMENT-PLAN.md) |
 | MCP contracts | [Above](#mcp-contracts), [MCP.md](MCP.md) |
 | Security | [Above](#security-limitations), [NATIVE-AGENT.md](NATIVE-AGENT.md#native-execution-is-not-a-sandbox), [threat model](AI-CODING-THREAT-MODEL.md) |
 | Roadmap | [AI-CODING-PLAN.md](AI-CODING-PLAN.md#implementation-phases), [ROADMAP.md](../ROADMAP.md): S3.1, S3.2, S4 browser and visual testing, S5 development continuity and AI handoff, S6 management UI, S7 optional AI Hub integration, S8 final acceptance |
@@ -203,4 +215,6 @@ The container suites should run with the next Linux acceptance.
 | --- | --- |
 | `679a38c` | Merge of S3 into `main` (pushed, no force) |
 | `798e231` | S3.1 implementation, tests, e2e script, documentation, plan and roadmap |
-| `1696bcc` | Evidence and this report |
+| `1696bcc`, `428c5d7` | macOS evidence and this report |
+| `b0ef9cd` | e2e script: `SKIP_BUILD`, configurable test PostgreSQL container (the Linux binaries were built from here) |
+| `ce2b73f` | Linux run script; portable permission check in the e2e script |

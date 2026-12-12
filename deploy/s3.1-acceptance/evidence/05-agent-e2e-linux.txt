@@ -1,0 +1,42 @@
+commit: binaries built from b0ef9cd; script from ce2b73f (only the portable permission check differs). As root in the network namespace of frs31-20261212-d0fd-pg, HOME and TMPDIR under /var/tmp/frs31-20261212-d0fd/tmp-e2e
+
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+
+== build
+
+== postgres, identity provider, server
+ pg_advisory_lock 
+------------------
+ 
+(1 row)
+
+
+== setup, share, start
+  PASS setup through the device sign-in; key 0600 in a 0700 directory
+  PASS share: commands off by default, warning when on, home directory refused
+  PASS start in the background; status
+
+== an AI client uses the device
+  {"status":"completed","exitCode":0,"logTail":"native\nLinux\n/var/tmp/frs31-20261212-d0fd/tmp-e2e/fullrepo-agent-e2e.vMAFXR/projects/app\n"}
+  PASS discovery, session on the shared directory, a native command through the real fr binary
+
+== agent killed, started again: the command went on
+  {"status":"completed","exitCode":0,"recovered":true,"logTail":"survived\n"}
+  PASS kill -9 of the agent: command continued, recovered, ran once
+
+== stop interrupts; end-sessions; unshare; autostart
+  PASS stop: the running command is reported interrupted after the next start
+  PASS end-sessions: the command is cancelled on the device
+  PASS unshare: no longer offered; files untouched
+  PASS autostart on/off (in the temporary HOME)
+
+AGENT E2E OK (9)
+  - setup through the device sign-in; key 0600 in a 0700 directory
+  - share: commands off by default, warning when on, home directory refused
+  - start in the background; status
+  - discovery, session on the shared directory, a native command through the real fr binary
+  - kill -9 of the agent: command continued, recovered, ran once
+  - stop: the running command is reported interrupted after the next start
+  - end-sessions: the command is cancelled on the device
+  - unshare: no longer offered; files untouched
+  - autostart on/off (in the temporary HOME)
