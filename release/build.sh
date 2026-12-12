@@ -41,6 +41,11 @@ while [[ $# -gt 0 ]]; do
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
+# Relative to where the script was started, before it changes directory.
+if [[ -n "$NOTES" ]]; then
+  [[ -f "$NOTES" ]] || { echo "notes file $NOTES not found" >&2; exit 2; }
+  NOTES="$(cd "$(dirname "$NOTES")" && pwd)/$(basename "$NOTES")"
+fi
 if [[ $WANT_CLI == 0 && $WANT_VSCODE == 0 ]]; then WANT_CLI=1; WANT_VSCODE=1; fi
 if [[ -z "$CHANNEL" ]]; then
   if [[ "$VERSION" == *-* ]]; then CHANNEL=beta; else CHANNEL=stable; fi
