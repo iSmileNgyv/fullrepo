@@ -2,17 +2,45 @@
 
 Date: 2026-12-12. Scope: multi-user runner infrastructure on top of the S0 runner protocol.
 
-**S2 is implemented, reviewed and accepted on a real Linux host. It is not deployed**, not merged into `main` and not
-pushed: it is on the local branch `feat/s2-runners`. The [final review](#final-review-2026-12-12) fixed six defects,
-explained both intermittent test failures, isolated the test network and added the HTTPS acceptance. Runner functionality stays off everywhere (`FULLREPO_RUNNERS_ENABLED=false` is
-the default, and production has no runner variable). S3 is not started.
+**S2 is closed (2026-12-12): accepted within its documented single-server, single-owner runner trust model.** It
+is merged into `main` and pushed, and **not deployed**: runner functionality stays off everywhere
+(`FULLREPO_RUNNERS_ENABLED=false` is the default, and production has no runner variable). The
+[final review](#final-review-2026-12-12) fixed six defects, explained both intermittent test failures, isolated the
+test network and added the HTTPS acceptance. The [closing summary](#closing-summary) lists the final results and the
+limitations that S2 keeps.
+
+## Closing summary
+
+Final acceptance results (code `dd72e81`, report `60e23a8`, on a separate Linux environment with rootless engines of
+two OS users; [details](#final-review-2026-12-12)):
+
+| Check | Result |
+| --- | --- |
+| Whole Rust workspace, non-ignored | 576 passed; the one failure is the load-sensitive `postgres` timing test (below) |
+| REST contract suite (S0/S1), runners off | 234 passed; no runner tables created |
+| Container suite, two OS users, HTTPS | 6, 1 and 1 passed; 3 of 3 repeats each |
+| Intermittent failures | Both explained (test defects) and fixed; 30 of 30 repeats passed |
+| Rollback S2 → S1 → S2 | S1 passed the contract suite on the S2 database; S2 started again |
+| Test resources | Removed; host lists identical before and after |
+
+Limitations kept (not fixed in S2, carried forward):
+
+- **Load-sensitive performance test**: `postgres::full_twenty_thousand_file_snapshots_and_missing_negotiation` asserts
+  < 2 s for a 20,000-file push on a debug build and fails on a busy host; it was not weakened. It needs a quiet
+  machine or CI.
+- Single server instance; no multi-instance routing or immediate cross-node revoke.
+- One owner per runner host, enforced by operation; containers share the host kernel.
+- No CI for container, acceptance and HTTPS tests; Podman and other distributions untested.
+- Withdrawal latency up to one supervisor round (about 5 s); pattern-based redaction.
+- MCP `2026-07-28`, audit UI page and the `SandboxProvider` trait not done.
+- `noexec` in-memory workspace and network `none` only: addressed in S3.
 
 ## Status
 
 | Item | State |
 | --- | --- |
 | S1 | Closed 2026-12-12 with the owner's ChatGPT Plus production acceptance ([S1 report](AI-CODING-S1-REPORT.md#production-acceptance-result)); `37c5b92`, merge `6b0c76d`, pushed to `origin/main` (fast-forward `876df59..6b0c76d`, no force) |
-| S2 code | `feat/s2-runners`, commits [below](#commits-and-changed-files); local only |
+| S2 code | Merged into `main` (fast-forward) and pushed to `origin/main`, no force; commits [below](#commits-and-changed-files) |
 | Automated tests | Pass after the [final review](#final-review-2026-12-12): first run, reruns and repeats reported separately |
 | Real Linux acceptance | Passed twice on a separate Linux environment with two rootless engines of two OS users ([first](#real-linux-acceptance), [final review](#final-review-2026-12-12)), including HTTPS with certificate validation |
 | Test resources | All removed after each of the two acceptance environments; containers, volumes, networks, images and running services identical before and after both |
@@ -352,7 +380,7 @@ Safe options, most effective first (none executed; each needs the owner's go-ahe
 
 ## Commits and changed files
 
-Branch `feat/s2-runners`, based on `6b0c76d` (S1 closure on `main`); not merged, not pushed.
+Branch `feat/s2-runners`, based on `6b0c76d` (S1 closure on `main`); merged into `main` as a fast-forward and pushed on 2026-12-12.
 
 | Commit | Content |
 | --- | --- |
@@ -366,7 +394,8 @@ Branch `feat/s2-runners`, based on `6b0c76d` (S1 closure on `main`); not merged,
 | `cf1ad10` | Final review: start/destroy and connect/revoke races, exact execution rate, expiry cancels, stricter container check, HTTPS acceptance test, isolated test network, rollback check |
 | `683e793` | Final review: key rotation test independent of message order (first intermittent failure) |
 | `dd72e81` | Final review: no connection reuse after a 404 in the feature-off test (second intermittent failure); repeat support |
-| the commit with this version of the report | `PGPORT` in the test environment, evidence of the final review, report, plan, threat model, runner documentation |
+| `60e23a8` | `PGPORT` in the test environment, evidence of the final review, report, plan, threat model, runner documentation |
+| the commit with this version of the report | S2 closed: closing summary, merge and push state |
 
 Changed files (`git diff --stat 6b0c76d`):
 

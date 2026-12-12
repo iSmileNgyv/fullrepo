@@ -331,8 +331,8 @@ Handoff mechanics (`planned`):
   production. Python tests were not executed and runtime execution stays disabled.
 
 ### S2: Production hardening and operations
-- Status 2026-12-12: `implemented (S2)` on branch `feat/s2-runners`, accepted on a separate Linux environment with
-  rootless engines of two OS users, **not deployed**, runners stay off ([S2 report](AI-CODING-S2-REPORT.md)). Done: key
+- Status 2026-12-12: `implemented (S2)`, **closed**: accepted within the single-server, single-owner trust model on a
+  separate Linux environment with rootless engines of two OS users, merged into `main` and pushed, **not deployed**, runners stay off ([S2 report](AI-CODING-S2-REPORT.md)). Done: key
   rotation (runner and hub), owner binding, persisted replay guard, container verification, one engine per runner,
   access withdrawal, retention, execution rate limit, redaction. Not done: numbered migration (rejected, breaks rollback),
   multi-instance gateway, audit UI page, Podman, MCP `2026-07-28`. Final review 2026-12-12: six defects fixed (races
