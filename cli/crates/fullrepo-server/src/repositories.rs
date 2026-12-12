@@ -509,6 +509,7 @@ async fn remove(
     let repo = authorized(&state.pool, &user, &key, Access::Manage).await?;
     let mut tx = state.pool.begin().await?;
     lock(&mut tx, repo.id).await?;
+    let removed_assets = crate::releases::assets::hashes_of_repository(&mut tx, repo.id).await?;
     delete_releases(&mut tx, repo.id).await?;
     for table in [
         "pull_requests",
@@ -533,6 +534,7 @@ async fn remove(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    crate::releases::assets::remove_unused_files(&state, removed_assets).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -540,6 +542,11 @@ async fn remove(
 #[serde(rename_all = "camelCase")]
 struct Settings {
     release_enabled: Option<bool>,
+    /// Changing `releaseEnabled` deletes the repository's releases: only with this set to true, and
+    /// never while a release is published (S3.2).
+    #[sqlx(skip)]
+    #[serde(default, skip_serializing)]
+    delete_releases: Option<bool>,
     task_required: Option<bool>,
     auto_increment: Option<bool>,
     enforce_semantic_versioning: Option<bool>,
@@ -601,10 +608,42 @@ async fn update_settings(
         enforce_semantic_versioning=coalesce($5,enforce_semantic_versioning),updated_at=$6 WHERE repository_id=$1 RETURNING *")
         .bind(repo.id).bind(input.release_enabled).bind(input.task_required).bind(input.auto_increment)
         .bind(input.enforce_semantic_versioning).bind(now()).fetch_one(&mut *tx).await?;
+    let mut removed_assets = Vec::new();
     if input.release_enabled.is_some() && input.release_enabled != previous {
+        let (releases, published): (i64, i64) = sqlx::query_as(
+            "SELECT count(*), count(published_at) FROM fullrepo_releases WHERE repository_id=$1",
+        )
+        .bind(repo.id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if published > 0 {
+            return Err(ApiError::new(
+                409,
+                "releases_published",
+                format!(
+                    "{published} release(s) are published for download; withdraw them \
+                     (DELETE .../releases/{{version}}/publish) before changing release mode"
+                ),
+            ));
+        }
+        if releases > 0 && input.delete_releases != Some(true) {
+            return Err(ApiError::new(
+                409,
+                "releases_exist",
+                format!(
+                    "Changing release mode deletes the repository's {releases} release(s) and their assets; \
+                     send \"deleteReleases\": true to confirm"
+                ),
+            ));
+        }
+        removed_assets = crate::releases::assets::hashes_of_repository(&mut tx, repo.id).await?;
         delete_releases(&mut tx, repo.id).await?;
+        if releases > 0 {
+            tracing::warn!(repo = %key, releases, user = %user.email, "release mode changed: releases deleted");
+        }
     }
     tx.commit().await?;
+    crate::releases::assets::remove_unused_files(&state, removed_assets).await;
     Ok(settings.response())
 }
 

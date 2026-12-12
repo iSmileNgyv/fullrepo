@@ -170,6 +170,9 @@ fn reported_version(binary: &Path) -> anyhow::Result<String> {
 
 pub fn run(out: &mut impl Write, args: SelfUpdateArgs) -> anyhow::Result<i32> {
     let binary = installed_binary()?;
+    if let Some(dir) = binary.parent() {
+        remove_stale(dir);
+    }
     if args.rollback {
         rollback(out, &binary)?;
         restart_agent(out, &binary, args.no_agent_restart)?;
@@ -346,30 +349,72 @@ fn replace(binary: &Path, fresh: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Swaps the binary and `<binary>.previous`, so a second rollback undoes the first.
+/// Swaps the binary and `<binary>.previous`, so a second rollback undoes the first. Both are copied
+/// first and the binary is replaced by one rename, so it is never missing, even when interrupted.
 fn rollback(out: &mut impl Write, binary: &Path) -> anyhow::Result<()> {
     let previous = previous_of(binary);
     ensure!(previous.is_file(), "no previous binary at {} to go back to", previous.display());
     let version = reported_version(&previous)
         .with_context(|| format!("{} does not run; not rolling back", previous.display()))?;
     let current = release::VERSION;
-    let swap = binary.with_file_name(format!(".fr-swap-{}", std::process::id()));
-    std::fs::rename(binary, &swap)?;
-    if let Err(error) = std::fs::rename(&previous, binary) {
-        std::fs::rename(&swap, binary)?;
-        return Err(error.into());
-    }
-    std::fs::rename(&swap, &previous)?;
+    let pid = std::process::id();
+    let incoming = binary.with_file_name(format!(".fr-rollback-new-{pid}"));
+    let outgoing = binary.with_file_name(format!(".fr-rollback-old-{pid}"));
+    let result = (|| -> anyhow::Result<()> {
+        std::fs::copy(&previous, &incoming)?;
+        std::fs::copy(binary, &outgoing)?;
+        #[cfg(windows)]
+        {
+            // A running .exe cannot be overwritten; it can be renamed out of the way.
+            let parked = binary.with_file_name(format!(".fr-rollback-parked-{pid}.exe"));
+            std::fs::rename(binary, &parked)?;
+            if let Err(error) = std::fs::rename(&incoming, binary) {
+                std::fs::rename(&parked, binary)?;
+                return Err(error.into());
+            }
+            let _ = std::fs::remove_file(&parked);
+        }
+        #[cfg(unix)]
+        std::fs::rename(&incoming, binary)?;
+        std::fs::rename(&outgoing, &previous)?;
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&incoming);
+    let _ = std::fs::remove_file(&outgoing);
+    result.with_context(|| format!("rollback of {} failed; it was not changed", binary.display()))?;
     if let Some(sibling) = sibling(binary) {
-        let copy = binary.with_file_name(format!(".fr-sibling-{}", std::process::id()));
+        let copy = binary.with_file_name(format!(".fr-sibling-{pid}"));
         std::fs::copy(binary, &copy)?;
-        let sibling_previous = previous_of(&sibling);
-        let _ = std::fs::remove_file(&sibling_previous);
-        std::fs::rename(&sibling, &sibling_previous)?;
-        std::fs::rename(&copy, &sibling)?;
+        replace(&sibling, &copy)?;
     }
     writeln!(out, "Rolled back fr {current} → {version}; fr {current} is kept as {}.", previous.display())?;
     Ok(())
+}
+
+/// Leftovers of an update or rollback that was killed (a staging directory, temporary copies) in the
+/// binary's directory, older than ten minutes. The binary itself is never among them.
+fn remove_stale(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let ours = [".fr-update-", ".fr-previous-", ".fr-rollback-", ".fr-sibling-", ".fr-swap-"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix));
+        let old = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|time| time.elapsed().ok())
+            .is_some_and(|age| age > Duration::from_secs(600));
+        if ours && old {
+            let path = entry.path();
+            let _ = if path.is_dir() {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -447,6 +492,46 @@ mod tests {
         std::fs::write(dir.path().join("fr.previous"), b"not a program").unwrap();
         assert!(rollback(&mut out, &fr).is_err());
         assert_eq!(reported_version(&fr).unwrap(), "1.0.0", "nothing changed");
+    }
+
+    #[test]
+    fn a_failed_replace_or_rollback_keeps_the_working_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let fr = dir.path().join("fr");
+        fake(&fr, "1.0.0");
+        // The new file is gone (e.g. the staging directory was removed): nothing changes.
+        assert!(replace(&fr, &dir.path().join("missing")).is_err());
+        assert_eq!(reported_version(&fr).unwrap(), "1.0.0");
+        // Rollback that cannot write its copy (read-only directory): nothing changes.
+        fake(&dir.path().join("fr.previous"), "0.9.0");
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let mut out = Vec::new();
+        let failed = rollback(&mut out, &fr);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(failed.is_err());
+        assert_eq!(reported_version(&fr).unwrap(), "1.0.0");
+        assert_eq!(reported_version(&dir.path().join("fr.previous")).unwrap(), "0.9.0");
+    }
+
+    #[test]
+    fn stale_leftovers_are_removed_but_never_the_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let fr = dir.path().join("fr");
+        fake(&fr, "1.0.0");
+        std::fs::create_dir(dir.path().join(".fr-update-abc")).unwrap();
+        std::fs::write(dir.path().join(".fr-rollback-new-1"), b"x").unwrap();
+        std::fs::write(dir.path().join("other"), b"x").unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+        for name in [".fr-update-abc", ".fr-rollback-new-1", "other", "fr"] {
+            let file = std::fs::File::open(dir.path().join(name)).unwrap();
+            file.set_modified(old).unwrap();
+        }
+        std::fs::write(dir.path().join(".fr-update-fresh"), b"x").unwrap();
+        remove_stale(dir.path());
+        assert!(!dir.path().join(".fr-update-abc").exists());
+        assert!(!dir.path().join(".fr-rollback-new-1").exists());
+        assert!(dir.path().join(".fr-update-fresh").exists(), "a running update is not touched");
+        assert!(dir.path().join("other").exists() && fr.exists());
     }
 
     #[test]

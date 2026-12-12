@@ -119,11 +119,13 @@ fn create_release_requires_release_mode_and_a_commit() {
 }
 
 #[test]
-fn disabling_release_mode_deletes_releases() {
+fn disabling_release_mode_deletes_releases_only_when_confirmed() {
     let (repo, _) = release_repo();
     create_release(&repo, json!({"version": "1.0.0"}));
     assert_eq!(rel(&repo, "GET", "").send().ok().as_array().unwrap().len(), 1);
-    repo.put("/settings", &json!({"releaseEnabled": false})).send().expect(200);
+    expect_error(repo.put("/settings", &json!({"releaseEnabled": false})).send(), 409, "releases_exist");
+    assert_eq!(rel(&repo, "GET", "").send().ok().as_array().unwrap().len(), 1, "nothing deleted");
+    repo.put("/settings", &json!({"releaseEnabled": false, "deleteReleases": true})).send().expect(200);
     assert_eq!(rel(&repo, "GET", "").send().ok(), json!([]));
     // re-enabling starts from scratch
     repo.put("/settings", &json!({"releaseEnabled": true})).send().expect(200);

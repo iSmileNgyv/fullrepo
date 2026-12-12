@@ -280,3 +280,73 @@ async fn published_releases_are_downloadable_without_sign_in() {
     })
     .await;
 }
+
+/// Review before the S3.2 deployment: release mode cannot silently delete releases, a published
+/// release is frozen, publishing needs manage permission and one build per platform.
+#[tokio::test]
+async fn published_releases_are_protected() {
+    let server = common::server::Server::start_config(|config| {
+        config.fullrepo.releases.downloads_repository = DIST.into();
+    })
+    .await;
+    let blobs = server.blob_path().to_owned();
+    let http = Http::new(&server);
+    let result = tokio::task::spawn_blocking(move || {
+        let repo = release_repo(&http, json!({"name": DIST}));
+        repo.post("/releases", &json!({"version": "1.0.0"})).send().expect(201);
+        let bytes = b"fr-1.0.0".to_vec();
+        let sha = sha256_hex(&bytes);
+        let q = cli_query("macos", "arm64");
+        put_asset(&repo, "1.0.0", "fr-1.0.0-macos-arm64.tar.gz", &bytes, Some(&sha), &q).expect(201);
+        let file = blobs.join(".releases").join(&sha[..2]).join(&sha[2..]);
+        assert!(file.is_file());
+
+        // A second build for the same platform makes the release ambiguous: not publishable.
+        let shadow = b"shadow".to_vec();
+        put_asset(&repo, "1.0.0", "a-shadow.tar.gz", &shadow, Some(&sha256_hex(&shadow)), &q).expect(201);
+        expect_error(repo.post("/releases/1.0.0/publish", &json!({})).send(), 409, "release_ambiguous");
+        repo.delete("/releases/1.0.0/assets/a-shadow.tar.gz").send().expect(204);
+
+        // Publishing needs manage permission.
+        let writer = granted_user(&repo, perms_with(false, &[("canRead", true), ("canPush", true)]));
+        expect_error(
+            http.req("POST", &repo.api("/releases/1.0.0/publish")).auth(&writer.jwt()).json(&json!({})).send(),
+            403,
+            "permission_denied",
+        );
+        repo.post("/releases/1.0.0/publish", &json!({})).send().expect(200);
+
+        // Published: assets can be neither added nor removed; re-sending an identical one is fine.
+        let extra = b"extra".to_vec();
+        expect_error(
+            put_asset(&repo, "1.0.0", "a-extra.tar.gz", &extra, Some(&sha256_hex(&extra)), &q),
+            409,
+            "release_published",
+        );
+        put_asset(&repo, "1.0.0", "fr-1.0.0-macos-arm64.tar.gz", &bytes, Some(&sha), &q).expect(200);
+        expect_error(repo.delete("/releases/1.0.0/assets/fr-1.0.0-macos-arm64.tar.gz").send(), 409, "release_published");
+
+        // Release mode: refused while published, even with the explicit flag.
+        for body in [json!({"releaseEnabled": false}), json!({"releaseEnabled": false, "deleteReleases": true})] {
+            expect_error(repo.put("/settings", &body).send(), 409, "releases_published");
+        }
+        assert_eq!(anonymous(&http, "/api/downloads/manifest").ok()["version"], "1.0.0");
+        // Withdrawn: still refused without the explicit flag, and nothing was deleted.
+        repo.delete("/releases/1.0.0/publish").send().expect(200);
+        expect_error(repo.put("/settings", &json!({"releaseEnabled": false})).send(), 409, "releases_exist");
+        assert_eq!(repo.get("/releases").send().ok().as_array().unwrap().len(), 1);
+        // Other settings still change without touching releases.
+        repo.put("/settings", &json!({"taskRequired": false})).send().expect(200);
+        // The explicit destructive action deletes the releases and their asset files.
+        repo.put("/settings", &json!({"releaseEnabled": false, "deleteReleases": true})).send().expect(200);
+        assert_eq!(repo.get("/releases").send().ok(), json!([]));
+        assert!(!file.exists(), "asset file left behind");
+        // With no releases, toggling needs no flag.
+        repo.put("/settings", &json!({"releaseEnabled": true})).send().expect(200);
+    })
+    .await;
+    server.close().await;
+    if let Err(error) = result {
+        std::panic::resume_unwind(error.into_panic());
+    }
+}

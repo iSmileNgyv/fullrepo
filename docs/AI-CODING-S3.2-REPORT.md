@@ -14,7 +14,7 @@ S3.1, `6d087bf`). Windows: the CLI is cross-built but was not run. `brew install
 | Item | State |
 | --- | --- |
 | Code | `feat/s3.2-release`, [commits](#commits). Builds on `1073296` (S3.1 production acceptance) |
-| Focused tests | Pass ([evidence](../deploy/s3.2-acceptance/evidence/03-tests.txt)); one intermittent failure of an unchanged S3 test under full load, [not reproduced](#test-results) |
+| Focused tests | Focused S3.2 tests pass ([evidence](../deploy/s3.2-acceptance/evidence/03-tests.txt)). The one full server + runner run was **not clean: 411 passed, 1 failed** (`workspaces::the_feature_is_off_by_default`, an unchanged S3 test, under full parallel load); it passed in 3 later runs and the cause was not found ([details](#test-results)) |
 | Release builds | `dist/0.2.0` (5 platforms + VSIX) and `dist/0.2.0-beta.1` (3 platforms), verified ([evidence](../deploy/s3.2-acceptance/evidence/02-artifacts.txt)). `dist/` is not committed |
 | End-to-end acceptance | `deploy/s3.2-acceptance/run.sh` with Homebrew and Linux: 17 PASS, 1 BLOCKED, exit 0 ([evidence](../deploy/s3.2-acceptance/evidence/01-acceptance-macos-brew-linux.txt)) |
 | Production | **Not deployed** (out of scope). Plan: [Deployment](#deployment-and-rollback) |
@@ -64,6 +64,20 @@ and the API.md contract. Its design was kept. `docs/RELEASES.md` was referenced 
 | Idempotent schema at start instead of a numbered migration | The previous server image keeps working on the same database, so server rollback needs no database restore |
 | API additive only | The Next.js modernization's existing `Release` type remains valid; Downloads is outside its scope and gets the contract in [RELEASES.md](RELEASES.md#api-for-the-downloads-and-releases-page). Its worktrees were only read |
 
+## Final review before deployment (2026-12-13)
+
+| Check | Finding | Change | Verified by |
+| --- | --- | --- | --- |
+| Release mode deletes releases | Turning release mode on or off deleted all releases silently (and left their files on disk); the web UI only asked `confirm()` | 409 `releases_exist` unless `"deleteReleases": true`; 409 `releases_published` while any release is published, even with the flag; asset files of deleted releases (and of a removed repository) are deleted; the web UI sends the flag only after confirming the server's count | `release_assets::published_releases_are_protected`, contract `disabling_release_mode_deletes_releases_only_when_confirmed` |
+| Public download authorization | Only published releases of the configured repository are public; the repository's API stays private (tested in S3.2). **Gap**: a push user could add an asset to a published release, and `resolve` picks the first match by name, so a second `cli/macos/arm64` file could be served to installers | Published releases are frozen (no asset added or removed, 409 `release_published`); publish needs manage (was push) and refuses two builds for one component/platform (409 `release_ambiguous`); manifests with such duplicates are rejected by `fr self-update` too | same server test; `fullrepo-remote` release tests |
+| Artifact immutability | Names immutable, SHA-256 checked while streaming, files by hash (unchanged) | — | S3.2 tests |
+| Checksum verification | install.sh, `fr self-update`, Homebrew check size and SHA-256 before replacing (unchanged). install.sh split the server's line with glob expansion on | `set -f` while splitting | acceptance rerun |
+| Self-update | HTTPS only, manifest validated, only the `fr` entry extracted, version checked (unchanged). **Gap**: `--rollback` renamed `fr` away before moving the previous binary in: a kill between left no `fr` | Rollback copies both files, then one rename; stale staging from a killed update is removed by the next run | unit tests (failed replace/rollback leave `fr` intact, stale cleanup), `interrupted-update.sh`: `kill -9` during the download leaves `fr` unchanged, next update cleans up and succeeds, rollback leaves no temporary files ([evidence](../deploy/s3.2-acceptance/evidence/04-interrupted-update.txt)) |
+| Trust model | Releases are unsigned | Documented: [RELEASES.md, trust model](RELEASES.md#trust-model-and-limits) | — |
+
+Because the self-update code changed, `dist/0.2.0` was rebuilt from the merge commit before publishing (the earlier
+`79b4456` build is superseded).
+
 ## Test results
 
 Commands were run on this Mac (macOS 27, arm64) with the Docker test PostgreSQL. Only tests for changed components were
@@ -78,7 +92,7 @@ run; S3 sandbox images and container suites were not rebuilt or rerun (unchanged
 | `fullrepo-core` | PASS |
 | `fullrepo-server` `release_assets` 4, `releases` 4, `downloads` unit 1 | PASS |
 | `fullrepo-runner` lib | PASS 21/21 |
-| `fullrepo-server` + `fullrepo-runner`, every test binary (42) | 411 PASS, **1 FAIL**: `workspaces::the_feature_is_off_by_default`, once under full load. Alone: PASS; whole `workspaces` binary twice: 15/15 PASS each. Intermittent, not reproduced; the test is unchanged S3 code |
+| `fullrepo-server` + `fullrepo-runner`, every test binary (42), run once | **411 PASS, 1 FAIL**. The failure: `workspaces::the_feature_is_off_by_default` (unchanged S3 code), during that full parallel run; its assertion message was not captured. Afterwards: alone PASS, whole `workspaces` binary twice 15/15 PASS. So the full regression run was not clean; the failure is intermittent and its cause unknown. The full suite was not rerun after the review changes (only focused tests, as instructed) |
 | clippy on changed crates | no new warnings |
 | VS Code extension `npm test` | PASS 13/13 |
 | `release/build.sh 0.2.0-beta.1` | PASS (6 min 53 s) |

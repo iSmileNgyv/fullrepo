@@ -225,10 +225,19 @@ impl Manifest {
             parse_version(minimum)?;
         }
         let mut names = std::collections::HashSet::new();
+        let mut platforms = std::collections::HashSet::new();
         for artifact in &self.artifacts {
             check_asset_name(&artifact.name)?;
             if !names.insert(&artifact.name) {
                 return Err(format!("duplicate artifact {}", artifact.name));
+            }
+            if artifact.component != "checksums"
+                && !platforms.insert((&artifact.component, &artifact.os, &artifact.arch))
+            {
+                return Err(format!(
+                    "more than one {} artifact for {} {}",
+                    artifact.component, artifact.os, artifact.arch
+                ));
             }
             if !is_sha256(&artifact.sha256) {
                 return Err(format!("artifact {}: invalid sha256", artifact.name));
@@ -508,6 +517,11 @@ mod tests {
         let mut bad = manifest();
         bad.artifacts.push(bad.artifacts[0].clone());
         assert!(bad.validate().unwrap_err().contains("duplicate"));
+        let mut bad = manifest();
+        let mut second = bad.artifacts[0].clone();
+        second.name = "a-shadow.tar.gz".into();
+        bad.artifacts.push(second);
+        assert!(bad.validate().unwrap_err().contains("more than one cli"), "a second build per platform");
         let mut bad = manifest();
         bad.artifacts[0].sha256 = "ABC".into();
         assert!(bad.validate().unwrap_err().contains("sha256"));

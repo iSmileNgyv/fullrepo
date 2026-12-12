@@ -98,6 +98,25 @@ async fn release_id(connection: &mut PgConnection, repo: i64, version: &str) -> 
         })
 }
 
+/// A published release is frozen: its assets can be neither added nor removed (withdraw it first),
+/// so what installers resolve cannot change under a published version.
+async fn ensure_unpublished(connection: &mut PgConnection, release: i64, version: &str) -> Result<()> {
+    let published: bool = sqlx::query_scalar(
+        "SELECT published_at IS NOT NULL FROM fullrepo_releases WHERE id=$1",
+    )
+    .bind(release)
+    .fetch_one(connection)
+    .await?;
+    if published {
+        return Err(ApiError::new(
+            409,
+            "release_published",
+            format!("Release {version} is published; withdraw it before changing its assets"),
+        ));
+    }
+    Ok(())
+}
+
 pub async fn find(connection: &mut PgConnection, release: i64, name: &str) -> Result<Asset> {
     sqlx::query_as(&format!("{SELECT} WHERE release_id=$1 AND name=$2"))
         .bind(release)
@@ -246,6 +265,7 @@ async fn upload(
                 Err(asset_exists(&name))
             };
         }
+        ensure_unpublished(&mut connection, release, &version).await?;
     }
     let base = &state.config.fullrepo.storage.local.base_path;
     let max = state.config.fullrepo.releases.max_asset_bytes;
@@ -253,6 +273,7 @@ async fn upload(
     let mut tx = state.pool.begin().await?;
     lock(&mut tx, repo.id).await?;
     let release = release_id(&mut tx, repo.id, &version).await?;
+    ensure_unpublished(&mut tx, release, &version).await?;
     let user_id: Option<i64> =
         sqlx::query_scalar("SELECT id FROM fullrepo_users WHERE email=$1 AND is_active")
             .bind(&user.email)
@@ -358,6 +379,38 @@ async fn store(base: &FsPath, body: Body, max: u64, expected: &str) -> Result<(S
     Ok((sha256, size))
 }
 
+/// SHA-256 of every asset of a repository's releases (before they are deleted).
+pub async fn hashes_of_repository(connection: &mut PgConnection, repo: i64) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT a.sha256 FROM fullrepo_release_assets a JOIN fullrepo_releases r ON r.id=a.release_id
+        WHERE r.repository_id=$1",
+    )
+    .bind(repo)
+    .fetch_all(connection)
+    .await?)
+}
+
+/// Removes the files of `hashes` that no remaining asset uses (after their rows were deleted).
+pub async fn remove_unused_files(state: &AppState, hashes: Vec<String>) {
+    for sha256 in hashes {
+        let used = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM fullrepo_release_assets WHERE sha256=$1)",
+        )
+        .bind(&sha256)
+        .fetch_one(&state.pool)
+        .await;
+        if !matches!(used, Ok(false)) || !is_sha256(&sha256) {
+            continue;
+        }
+        let file = path(&state.config.fullrepo.storage.local.base_path, &sha256);
+        if let Err(error) = tokio::fs::remove_file(&file).await {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(%sha256, %error, "release asset file not deleted");
+            }
+        }
+    }
+}
+
 /// `DELETE .../assets/{name}`: repository managers only. The file goes when no asset uses it.
 async fn remove(
     State(state): State<AppState>,
@@ -369,6 +422,7 @@ async fn remove(
     let mut tx = state.pool.begin().await?;
     lock(&mut tx, repo.id).await?;
     let release = release_id(&mut tx, repo.id, &version).await?;
+    ensure_unpublished(&mut tx, release, &version).await?;
     let asset = find(&mut tx, release, &name).await?;
     sqlx::query("DELETE FROM fullrepo_release_assets WHERE release_id=$1 AND name=$2")
         .bind(release)

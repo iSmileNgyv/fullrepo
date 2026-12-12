@@ -90,7 +90,10 @@ fr self-update --server https://…   # another update server (remembered)
 - Downloads only over HTTPS (plain HTTP only for `localhost`, or with `FULLREPO_ALLOW_HTTP_UPDATE=1`).
 - The archive is checked for size and SHA-256 against the manifest, only the `fr` entry is extracted, and the new binary
   must report the expected version. The final step is a single rename in the same directory: `fr` is never missing or
-  half written. The replaced binary stays as `fr.previous` (`fr.previous.exe` on Windows); a separate `fullrepo` file
+  half written. `--rollback` copies both files first and also ends with one rename. An update killed during the
+  download leaves `fr` unchanged; its staging directory is removed by the next `fr self-update` (after ten minutes).
+  Verified by `deploy/s3.2-acceptance/interrupted-update.sh`. On Windows a running `.exe` must be renamed away first, so
+  there is a short moment without `fr.exe` (restored if the second rename fails; not run on Windows). The replaced binary stays as `fr.previous` (`fr.previous.exe` on Windows); a separate `fullrepo` file
   is updated too, a `fullrepo` link follows by itself.
 - **Never touched**: `~/.fullrepo/credentials.json` and the OS keychain entry, the native agent's identity, configuration,
   shared projects and sessions (`~/.fullrepo-agent`). The acceptance test compares their hashes before and after.
@@ -131,8 +134,10 @@ packages the VSIX (`npm ci`, `npm test`, `vsce package`), writes `manifest.json`
 ### Publish
 
 Once per server: create a repository for the downloads (for example `downloads`), push one commit to its default branch,
-then turn on release mode (`PUT /api/repositories/downloads/settings {"releaseEnabled":true}`). **Never turn release
-mode off on it: that deletes every release** (existing rule of release mode). Set
+then turn on release mode (`PUT /api/repositories/downloads/settings {"releaseEnabled":true}`). Changing release mode
+deletes a repository's releases and their files, so the server refuses it while releases exist (409
+`releases_exist`) unless the request also says `"deleteReleases": true`, and refuses it outright while any release is
+published (409 `releases_published`: withdraw first). The web UI asks for confirmation before sending the flag. Set
 `FULLREPO_RELEASES_DOWNLOADS_REPOSITORY=downloads` on the server.
 
 ```sh
@@ -142,7 +147,10 @@ cli/target/release/fullrepo-release publish dist/0.2.0 --server https://<server>
 It verifies `dist/0.2.0`, creates the release (version, channel, notes, compatibility, source commit), uploads every
 artifact and `SHA256SUMS` with its SHA-256 (the server checks it while streaming to disk; assets are immutable, so
 publishing again uploads nothing and a different file under the same name is refused), then publishes it. Credentials
-come from `fr login` or `FULLREPO_EMAIL` + `FULLREPO_TOKEN`; uploading needs push, publishing push, withdrawing manage.
+come from `fr login` or `FULLREPO_EMAIL` + `FULLREPO_TOKEN`; uploading needs push, publishing and withdrawing manage.
+A published release is **frozen**: its assets can be neither added nor removed (409 `release_published`), and it can
+only be published with one build per component and platform (409 `release_ambiguous`), so what an installer resolves
+cannot change under a published version.
 `--no-publish` uploads without publishing.
 
 Withdraw a bad release: `DELETE /api/repositories/<key>/releases/<v>/publish`. It disappears from `/api/downloads`
@@ -210,10 +218,20 @@ Signed in (repository permissions), for managing releases: `GET/POST /api/reposi
 
 ## Trust model and limits
 
-- Integrity, not authenticity beyond TLS: the SHA-256 values come from the same server as the files, so they catch
-  corruption and partial downloads, and HTTPS authenticates the server. There are no detached signatures; a
-  compromised server could serve a matching manifest and binary. Signing (for example minisign) would be an addition.
-- macOS binaries are not notarized: the arm64 build is ad-hoc signed by the linker (required on Apple silicon), the
-  x86_64 build is unsigned (Intel Macs run unsigned binaries). `curl` and `fr self-update` do not set the quarantine
-  attribute, so Gatekeeper does not block them; a browser download needs `xattr -d com.apple.quarantine fr`.
-- The VSIX is not published to the Visual Studio Marketplace: `code --install-extension fullrepo-vscode-<v>.vsix`.
+Releases are **not signed**. What protects a user:
+
+| Threat | Protection | Not protected |
+| --- | --- | --- |
+| Corrupted or truncated download, a proxy altering bytes without TLS | Size and SHA-256 from the release manifest, checked by `install.sh`, `fr self-update` and Homebrew before anything is replaced | — |
+| A network attacker | HTTPS to the user's own server (`fr self-update` refuses plain HTTP except to `localhost`) | A machine that trusts a hostile CA, or `FULLREPO_ALLOW_HTTP_UPDATE=1` |
+| A person with push access to the downloads repository | Uploads cannot replace a file (immutable names, checked SHA-256); publishing and withdrawing need manage; a published release is frozen | — |
+| The server itself, or an account with manage permission on the downloads repository | **Nothing**: the manifest and the binary come from the same place, so a compromised server can serve a matching pair | Needs detached signatures with a key kept off the server (for example minisign); a possible addition |
+| A bad but genuine release | Withdraw it; `fr self-update --rollback` on devices | Devices that updated keep it until they roll back |
+
+Platform limits: Windows `fr.exe` is cross-built and was **not run**, and has no native agent. macOS binaries are not
+notarized: the arm64 build is ad-hoc signed by the linker (required on Apple silicon), the x86_64 build is unsigned
+(Intel Macs run unsigned binaries) and was run only under Rosetta. `curl` and `fr self-update` do not set the
+quarantine attribute, so Gatekeeper does not block them; a browser download needs `xattr -d com.apple.quarantine fr`.
+Linux builds need glibc ≥ 2.17 (no musl/Alpine). Homebrew installs were not completed on the test Mac (outdated Command
+Line Tools); the formula, download and checksum were verified. The VSIX is not on the Visual Studio Marketplace:
+`code --install-extension fullrepo-vscode-<v>.vsix`.

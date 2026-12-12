@@ -1,0 +1,5 @@
+installed: fr 0.2.0-review.1
+after kill -9 during download: fr 0.2.0-review.1, leftovers: .fr-update-7KyAea 
+  PASS update killed during the download: fr unchanged and runs
+  PASS next update removes the stale leftover and installs fr 0.2.0; fr.previous = fr 0.2.0-review.1
+  PASS rollback (copy + single rename) back to fr 0.2.0-review.1, no temporary files left

@@ -421,7 +421,8 @@ async fn publish(
     Path((key, version)): Path<(String, String)>,
 ) -> Result<Json<Release>> {
     check_key(&key)?;
-    let repo = authorized(&state.pool, &user, &key, Access::Push).await?;
+    // Publishing makes the assets downloadable without sign-in: repository managers only.
+    let repo = authorized(&state.pool, &user, &key, Access::Manage).await?;
     let mut tx = state.pool.begin().await?;
     lock(&mut tx, repo.id).await?;
     let (id, channel): (i64, String) = sqlx::query_as(
@@ -445,6 +446,18 @@ async fn publish(
             "release_incomplete",
             "Upload the release's assets before publishing it",
         ));
+    }
+    // The assets must form a valid manifest (one build per component and platform, valid hashes).
+    let files = assets::of_releases(&mut tx, &[id]).await?.remove(&id).unwrap_or_default();
+    let mut seen = HashSet::new();
+    for file in &files {
+        if file.component != "checksums" && !seen.insert((&file.component, &file.os, &file.arch)) {
+            return Err(ApiError::new(
+                409,
+                "release_ambiguous",
+                format!("More than one {} asset for {} {}", file.component, file.os, file.arch),
+            ));
+        }
     }
     sqlx::query("UPDATE fullrepo_releases SET published_at=coalesce(published_at,$2) WHERE id=$1")
         .bind(id)

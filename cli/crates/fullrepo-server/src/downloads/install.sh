@@ -53,7 +53,9 @@ fi
 QUERY="component=cli&os=$OS&arch=$ARCH&channel=$CHANNEL"
 [ -n "$VERSION" ] && QUERY="$QUERY&version=$VERSION"
 LINE="$(curl -fsS "$SERVER/api/downloads/resolve?$QUERY")" || fail "no $CHANNEL release for $OS $ARCH on $SERVER"
+set -f   # split the line into fields without expanding patterns in it
 set -- $LINE
+set +f
 [ "$#" -eq 5 ] || fail "unexpected answer from $SERVER: $LINE"
 NEW_VERSION="$1"; NAME="$2"; SIZE="$3"; SHA="$4"; URL="$5"
 
