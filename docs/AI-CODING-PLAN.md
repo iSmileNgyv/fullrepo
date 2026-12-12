@@ -335,7 +335,10 @@ Handoff mechanics (`planned`):
   rootless engines of two OS users, **not deployed**, runners stay off ([S2 report](AI-CODING-S2-REPORT.md)). Done: key
   rotation (runner and hub), owner binding, persisted replay guard, container verification, one engine per runner,
   access withdrawal, retention, execution rate limit, redaction. Not done: numbered migration (rejected, breaks rollback),
-  multi-instance gateway, audit UI page, Podman, MCP `2026-07-28`.
+  multi-instance gateway, audit UI page, Podman, MCP `2026-07-28`. Final review 2026-12-12: six defects fixed (races
+  around start/destroy, withdrawal, rate and connect/revoke; expiry; container checks), both intermittent test
+  failures explained, HTTPS with certificate validation accepted, deviations from this plan listed in the
+  [S2 report](AI-CODING-S2-REPORT.md#differences-from-the-approved-s0-architecture).
 - Scope (`planned`): convert [src/runners/schema.sql](../cli/crates/fullrepo-server/src/runners/schema.sql) to numbered migration
   `0016`; hub signing key and runner key rotation; audit UI page; per-user/repo quotas and rate limits; stop running executions when access is withdrawn;
   log/command retention job; multi-instance gateway routing and immediate cross-node revoke; test and

@@ -1,0 +1,13 @@
+[evidence] enrollment credentials: invalid 401, expired 401, used twice 401, valid enrolled as two OS users
+[evidence] state directories: drwx------ frs2202612121626a /var/tmp/frs2-20261212-1626/home/a/state-1053978
+[evidence] B on A's state and engine: cat: /var/tmp/frs2-20261212-1626/home/a/state-1053978/identity.key: Permission denied / permission denied while trying to connect to the docker API at unix:///run/user/997/docker.sock
+[evidence] runner A check: {"engine":"rootless","runtime":"runc","cgroup":"2","network":"none"}
+[evidence] host view of A's workspace PID 1: 1000010000 1000010+ /bin/sh -c while :; do sleep 3600 & wait; done
+[evidence] process limit: /bin/sh: 0: Cannot fork
+[evidence] limits via the runner binary: memory 137, processes capped, disk full, timeout
+[evidence] runner killed during a command: execution lost, not repeated; runner back, files kept, orphan stopped
+[evidence] revoked runner: process exited (exit status: 1), sandbox removed, restart refused (exit status: 1)
+[evidence] cleanup: frs2202612121626a ""
+[evidence] cleanup: frs2202612121626b ""
+[evidence] feature off: enroll 404 for the API and for the runner binary
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 44.78s

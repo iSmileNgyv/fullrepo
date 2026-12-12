@@ -1,0 +1,16 @@
+# run 006
+[evidence] enrollment refused, unknown CA: invalid peer certificate: unknownissuer
+[evidence] enrollment refused, certificate for another name: invalid peer certificate: certificate not valid for name "127.0.0.1"; certificate is only valid for dnsname("other.example")
+[evidence] enrollment refused, private CA not trusted (system store only): invalid peer certificate: unknownissuer
+[evidence] runner over HTTPS: enrolled and ran a job through https://127.0.0.1:45039 with the private CA in SSL_CERT_FILE
+[evidence] runner connection refused, unknown CA: 2026-12-12t09:14:23.157880z  warn fullrepo_runner::agent: connection lost: io error: invalid peer certificate: unknownissuer: invalid peer certificate: unknownissuer
+[evidence] runner connection refused, certificate for another name: 2026-12-12t09:14:31.687911z  warn fullrepo_runner::agent: connection lost: io error: invalid peer certificate: certificate not valid for name "127.0.0.1"; certificate is only valid for dnsname("other.example"): invalid peer certificate: certificate not valid for name "127.0.0.1"; certificate is only valid for dnsname("other.example")
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 29.59s
+# run 017
+[evidence] enrollment refused, unknown CA: invalid peer certificate: unknownissuer
+[evidence] enrollment refused, certificate for another name: invalid peer certificate: certificate not valid for name "127.0.0.1"; certificate is only valid for dnsname("other.example")
+[evidence] enrollment refused, private CA not trusted (system store only): invalid peer certificate: unknownissuer
+[evidence] runner over HTTPS: enrolled and ran a job through https://127.0.0.1:44929 with the private CA in SSL_CERT_FILE
+[evidence] runner connection refused, unknown CA: 2026-12-12t10:05:46.509785z  warn fullrepo_runner::agent: connection lost: io error: invalid peer certificate: unknownissuer: invalid peer certificate: unknownissuer
+[evidence] runner connection refused, certificate for another name: 2026-12-12t10:05:55.177876z  warn fullrepo_runner::agent: connection lost: io error: invalid peer certificate: certificate not valid for name "127.0.0.1"; certificate is only valid for dnsname("other.example"): invalid peer certificate: certificate not valid for name "127.0.0.1"; certificate is only valid for dnsname("other.example")
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 30.09s

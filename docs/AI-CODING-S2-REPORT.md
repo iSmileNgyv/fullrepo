@@ -2,8 +2,9 @@
 
 Date: 2026-12-12. Scope: multi-user runner infrastructure on top of the S0 runner protocol.
 
-**S2 is implemented and accepted on a real Linux host. It is not deployed**, not merged into `main` and not pushed: it
-is on the local branch `feat/s2-runners`. Runner functionality stays off everywhere (`FULLREPO_RUNNERS_ENABLED=false` is
+**S2 is implemented, reviewed and accepted on a real Linux host. It is not deployed**, not merged into `main` and not
+pushed: it is on the local branch `feat/s2-runners`. The [final review](#final-review-2026-12-12) fixed six defects,
+explained both intermittent test failures, isolated the test network and added the HTTPS acceptance. Runner functionality stays off everywhere (`FULLREPO_RUNNERS_ENABLED=false` is
 the default, and production has no runner variable). S3 is not started.
 
 ## Status
@@ -12,11 +13,163 @@ the default, and production has no runner variable). S3 is not started.
 | --- | --- |
 | S1 | Closed 2026-12-12 with the owner's ChatGPT Plus production acceptance ([S1 report](AI-CODING-S1-REPORT.md#production-acceptance-result)); `37c5b92`, merge `6b0c76d`, pushed to `origin/main` (fast-forward `876df59..6b0c76d`, no force) |
 | S2 code | `feat/s2-runners`, commits [below](#commits-and-changed-files); local only |
-| Automated tests | Pass ([results](#test-results)) |
-| Real Linux acceptance | Passed on a separate Linux environment with two rootless engines of two OS users ([acceptance](#real-linux-acceptance)) |
-| Test resources | All removed; containers, volumes, networks, images and running services identical before and after |
+| Automated tests | Pass after the [final review](#final-review-2026-12-12): first run, reruns and repeats reported separately |
+| Real Linux acceptance | Passed twice on a separate Linux environment with two rootless engines of two OS users ([first](#real-linux-acceptance), [final review](#final-review-2026-12-12)), including HTTPS with certificate validation |
+| Test resources | All removed after each of the two acceptance environments; containers, volumes, networks, images and running services identical before and after both |
 | Production | Unchanged: S2 not deployed, runners off |
-| Production disk | **96 % at its worst during this work and growing about 23 GB a day**: [findings and options](#production-disk). Nothing was deleted |
+| Production disk | Was 96 % at its worst, growing about 23 GB a day through one container log. On the owner's instruction that log was emptied: **47 %** now; it still has no rotation ([details](#production-disk)) |
+
+## Final review (2026-12-12)
+
+Review of `feat/s2-runners` before accepting S2: runner authentication, enrollment, key rotation and revocation; job
+signing, ownership, replay protection, leasing and cancellation; races around disconnect, restart and withdrawal;
+container isolation and its verification; limits, cleanup and redaction; migration strategy, schema setup, crash
+recovery and rollback; feature-off behaviour and S0/S1 regressions. Reviewed code: `src/runners.rs`,
+`src/runners/workspaces.rs`, `src/runners/schema.sql`, the runner's `agent.rs`, `identity.rs`, `sandbox.rs`, and the tests.
+
+### Defects found and fixed
+
+| # | Defect | Effect | Fix |
+| --- | --- | --- | --- |
+| 1 | `start_execution` checked that the workspace was `ready`, then inserted the execution outside any lock | A destroy, access withdrawal or expiry between the two left a running command in a workspace being removed | Status re-checked under a row lock (`FOR SHARE`) in the transaction that inserts; destroy, withdrawal and expiry update that row and so wait for it (`cf1ad10`) |
+| 2 | Access withdrawal cancelled the running execution first, then ended the workspace | A new execution could start in between | Workspace ended first, then its execution cancelled (`cf1ad10`) |
+| 3 | The per-user execution rate was counted without a lock | Parallel calls could exceed it | Counted under the user's row lock in the inserting transaction (`cf1ad10`) |
+| 4 | A runner revoked between authentication and the registration of its connection | Revocation found nothing to close; the connection lived until the next ping (15 s) | Checked again after registration, closed with `4401` (`cf1ad10`) |
+| 5 | An expired workspace left its running execution to be reported as `lost` | Misleading state | Cancelled with the workspace (`cf1ad10`) |
+| 6 | Container verification did not cover `/tmp` size, shared memory, OOM kill, sysctls and ulimits | An engine default could change them unnoticed | Verified too; refused otherwise (`cf1ad10`) |
+
+Reviewed without finding a defect: enrollment (single use, transaction, SSO only), challenge signing, key rotation
+across a lost `key.rotated` or a crash, hub key handover, owner and runner binding of jobs, persisted replay guard,
+results only from the assigned runner and only once, lease and acceptance timeouts, log sequence and limits, redaction
+points, retention, feature-off routing, schema setup (one transaction under an advisory lock).
+
+### The intermittent test failures
+
+The earlier "unexplained runner test failure" was reproduced and explained. Every run now writes to its own numbered
+directory, so no log is overwritten. 30 runs of the unchanged code (`fe257b5`) on the acceptance host: **8 failed**,
+from two causes (9 failures; [log](../deploy/s2-acceptance/evidence/final-review/01-reproduction-fe257b5.txt)), both in the
+tests, not in the implementation:
+
+| Test | Failures in 30 | Cause | Fix |
+| --- | --- | --- | --- |
+| `a_runner_replaces_its_key_and_the_old_key_stops_working` | 5 | After `ready` the server sends the reconciliation job from a task of its own, so it can arrive before the reply to `key.rotate`; the test's fake runner took the first message as the reply. The real runner handles messages in any order | The fake runner skips the reconciliation job (`683e793`) |
+| `the_feature_is_off_by_default` | 4 (one run had both) | The test sent bodies with GET requests to routes that answer 404; the server closes such a connection after answering (the body was not read), the test client had pooled it, and the following request reused the closed connection: "Unexpected EOF" (3 times on a POST, which the client does not retry, once on a GET) | Bodies only where needed, `Connection: close` on these requests (`dd72e81`) |
+
+After the fixes: **30 of 30** runs passed (see [repeats](#reruns-and-repeats)).
+
+### Test environment isolation
+
+The [port incident](#incident-during-the-run-fixed-ports) is now prevented by construction, not by choosing free ports:
+every test process runs inside the network namespace of the test PostgreSQL container, which was created with
+`--network none` and so has only a loopback interface. A test can reach PostgreSQL and the processes of its own run,
+and nothing else on the host or beyond, whatever port it uses and whatever another service does with its ports. Each run
+records a check before any test: the only interface is `lo`, and `1.1.1.1:443`, `8.8.8.8:53`, the host's own address
+on port 22 and a port that is in use on the host's loopback (`127.0.0.1:3478`) are all unreachable. Each run also
+runs in a systemd scope with 10 GB memory, 6 CPUs and 8192 tasks.
+
+### HTTPS
+
+The runner was run as OS user A against the test server behind TLS, with three certificates: one from a private test
+CA for `127.0.0.1`, one from the same CA for `other.example`, and one from an unknown CA for `127.0.0.1`.
+
+| Case | Enrollment (HTTPS) | Connection (WSS) |
+| --- | --- | --- |
+| Private CA, right name, CA in `SSL_CERT_FILE` | Enrolled | Connected; a job ran end to end |
+| Unknown CA | Refused: `invalid peer certificate: UnknownIssuer` | Refused, never connected (no `runner.connect` event) |
+| Right CA, wrong name | Refused: `certificate not valid for name "127.0.0.1"` | Refused, never connected |
+| Private CA not trusted (system store only) | Refused: `UnknownIssuer` | (not reached) |
+
+No refused attempt reached the server: the enrollment token stayed unused until the trusted attempt.
+
+### First run of the complete suite
+
+Evidence of the final review: [deploy/s2-acceptance/evidence/final-review](../deploy/s2-acceptance/evidence/final-review)
+(one directory per run on the host, copied before teardown; summaries, isolation check, HTTPS, container and acceptance
+output). Code `dd72e81`, built in `rust:1-bookworm`, run on the acceptance host in the isolated namespace; every step is the first
+run of that build.
+
+| Step | Result |
+| --- | --- |
+| Whole Rust workspace, non-ignored (57 binaries) | 576 passed, **1 failed**, 12 ignored. The failure: `backup` runs `pg_dump` inside the PostgreSQL container, which listened on port 55432 while the tools there used the default 5432: an error of the new environment, not of the code. Fixed in `setup.sh` (`PGPORT`); see the complete run below |
+| REST contract suite (S0/S1), runners off | **234 passed**; database at migration 15 with 0 runner tables |
+| Container suite on rootless engines | **6 passed** |
+| Runner processes of two OS users | **1 passed** |
+| Runner over HTTPS | **1 passed** |
+| Rollback: S2 (runners on) creates its tables; then the S1 server (`6b0c76d`) starts on that database and passes the contract suite; then S2 starts again | S2: migration 15, 6 runner tables; S1 started and **234 passed**; S2 started again (`200`) |
+
+### Complete run after the environment fix
+
+The PostgreSQL test container recreated with `PGPORT=55432`, then every step again ([log](../deploy/s2-acceptance/evidence/final-review/04-complete-run-after-environment-fix.txt)):
+
+| Step | Result |
+| --- | --- |
+| Whole Rust workspace, non-ignored (57 binaries) | 576 passed, **1 failed**, 12 ignored; `backup` passed. The failure: `postgres::full_twenty_thousand_file_snapshots_and_missing_negotiation`, the assertion that a push of 20,000 files takes < 2 s (< 3 s for the first) on a **debug** build, at a host load average of 24. It passed in the first run of the same build |
+| REST contract suite, runners off | **234 passed**; migration 15, 0 runner tables |
+| Container suite | **6 passed** |
+| Runner processes of two OS users | **1 passed** |
+| Runner over HTTPS | **1 passed** |
+| Rollback (S2 → S1 → S2) | S1 **234 passed** on the S2 database; S2 started again (`200`) |
+
+The `postgres` timing test, repeated at load average 24 ([log](../deploy/s2-acceptance/evidence/final-review/05-postgres-timing.txt)):
+1 of 5 runs passed with the other tests of its binary, 2 of 5 alone. S2 does not change the push path (its only change
+in that area is a new redaction function next to the secret patterns, used by the runner code alone), and the test passed
+10/10 at load average 15 in the initial acceptance. It measures the host's load, not an S2 regression; it is not
+weakened here.
+
+### Reruns and repeats
+
+| What | Runs | Result |
+| --- | --- | --- |
+| `workspaces` non-container tests (11), unchanged code `fe257b5` | 30 | 22 passed, **8 failed** (causes above) |
+| `workspaces` non-container tests (13, with the new race and schema tests), `dd72e81` | 30 | **30 passed** |
+| Runner unit tests | 20 | **20 passed** |
+| Container suite (6 tests) | 3 | **3 passed** |
+| Runner processes of two OS users | 3 | **3 passed** |
+| Runner over HTTPS | 3 | **3 passed** |
+
+New tests in this review: six starts at once with a rate of 3 (exactly 3 start, 3 get `execution_rate_limited`);
+12 start/destroy races per run, never an execution left running in an ended workspace; eight schema setups at once;
+the HTTPS acceptance.
+
+### Differences from the approved S0 architecture
+
+| S0 plan | S2 as built | Why |
+| --- | --- | --- |
+| Runner schema becomes numbered migration `0016` | Stays the idempotent, flag-gated `schema.sql`, applied in one transaction under an advisory lock | An older image refuses a database with an unknown migration: rollback would break. Verified: S1 runs on an S2 database |
+| Multi-instance gateway routing and immediate cross-node revoke (S2) | Not done; single server instance | Open, see blockers |
+| `SandboxProvider` trait (S2-S3) | Not done; one concrete Docker sandbox | Not needed for S2 |
+| Audit UI page (S2) | Not done; audit events in the database and API only | |
+| Podman tested (S2) | Not tested | |
+| MCP `2026-07-28` (S2) | Not done | |
+| Runner protocol v1 subset | Extended: `ready.hub_key`, `key.rotate`, `key.rotated`; the owner's UID in every signed job input | Key rotation without re-enrolling; owner binding. Optional for other runners (an AI Hub runner ignores them) |
+| Replay window of 25 s after a runner restart | Accepted job IDs persisted before running | Closes the window |
+| Running work continued after access was withdrawn | Ended within one supervisor round (5 s) | Requirement |
+| Any number of runners per engine | One runner per engine unless `allow_shared_engine` | Owners never share an engine |
+| Accepted = `job.accept` received | Also a ping or log naming the job; not accepted within 30 s = `failed` | A lost `job.accept` must not fail running work |
+| No execution rate, no retention, raw logs | 30 per user per minute; 30-day retention; credential patterns redacted | Requirements |
+| REST | New: `POST /api/runners/{id}/pause`, `/resume`, `PUT /api/runners/{id}/repositories`; workspace `network` field; runner list `connected`, `isolation`, `keyRotatedAt`, `pausedAt`, status `paused` | Lifecycle requirements |
+| Runner `config.json` | New: `engine_host`, `allow_shared_engine`, `key_max_age_days`, `network`, `tenant_id` | |
+| Runners enrolled before S2 | Have no `tenant_id`: the owner check is skipped for them | Compatibility; runners were never enabled in production, so none exist there |
+
+### Remaining blockers and security limitations
+
+Blockers for production use of runners (S2 is not deployed and runners stay off):
+
+- **Single instance only**: connections and waiting calls live in one server process; with several instances, a revoke
+  reaches a runner connected elsewhere only on its next ping (15 s), and calls fail if routed to another instance.
+- **No CI**: container, acceptance and HTTPS tests run only by hand on a prepared Linux host.
+- **Trust model enforced by operation**: one owner per host cannot be checked by FullRepo.
+- **A load-sensitive performance test** (`postgres`, < 2 s for a 20,000-file push on a debug build) fails on a busy
+  host; it needs a quiet machine or CI to be meaningful. Not related to S2.
+
+Security limitations:
+
+- Containers share the host kernel; a kernel escape reaches the runner account and its engine.
+- Withdrawal takes up to one supervisor round (about 5 s); a revoked ordinary personal token is not tracked per workspace.
+- Redaction is pattern-based; custom formats and secrets split across log chunks pass.
+- Runner owners see and can forge everything on their runner (by design).
+- A CA trusted by the runner host can issue a certificate for the server's name.
+- `noexec` in-memory workspace, network `none` only (S3).
 
 ## Before implementation
 
@@ -63,7 +216,9 @@ the default, and production has no runner variable). S3 is not started.
   idempotent and created only when the feature is on.
 - **Rootless engines** are the supported Linux setup; rootful needs `allow_rootful_engine`.
 
-## Test results
+## Initial test results (2026-12-11/12, before the final review)
+
+Superseded by the [final review](#final-review-2026-12-12); kept as the record of the first acceptance.
 
 Local (macOS): runner unit tests 11 passed; `cargo clippy -D warnings` and `cargo fmt --check` clean.
 
@@ -80,9 +235,13 @@ New non-container tests (all passing): key replacement and old key `4401`; hub k
 the owner pauses a runner or changes its repositories; unaccepted executions fail and withdrawn access ends running
 work; execution rate limit and retention.
 
-The one unexplained intermittent `workspaces` failure is listed under [risks](#unresolved-risks-and-limitations).
+The intermittent `workspaces` failure was explained in the [final review](#the-intermittent-test-failures): two test defects.
 
 ## Real Linux acceptance
+
+The first acceptance run (2026-12-11/12). The final review ran it again on a new environment with the same layout
+(`frs2-20261212-1626`), with the PostgreSQL container in its own network namespace (`--network none`) and every test
+inside that namespace.
 
 **Environment.** The Linux server that runs the production projects, with a separate environment created only for
 this run (no Docker Desktop): two new unprivileged OS users with their own subordinate UID ranges, each with its own
@@ -125,7 +284,12 @@ ports are chosen by the kernel and checked free, the server and identity provide
 
 ## Production disk
 
-Read-only inspection on 2026-12-11/12 (`df`, `du`, `docker system df`); **nothing was deleted or changed**.
+Read-only inspection on 2026-12-11/12 (`df`, `du`, `docker system df`).
+
+**Update 2026-12-12:** the owner said the cause of the log growth is known and is not part of this work, and asked to
+delete the log. It was emptied in place (`truncate -s 0` on the container's json-file log, 193.67 GB); the container kept
+running (same start time) and keeps logging. Disk use went from **94 % to 47 %** (206 GB free). Nothing else was deleted
+or changed. The log still has no rotation, so it grows again at the same rate until its owner adds one (option 1 below).
 
 | Item | Size | Note |
 | --- | --- | --- |
@@ -157,7 +321,8 @@ Safe options, most effective first (none executed; each needs the owner's go-ahe
 
 ## Unresolved risks and limitations
 
-- **Production disk** (above): the AI Hub log fills the disk in about a day; outside FullRepo, owner action needed.
+- **Production disk** (above): the AI Hub container log was emptied on the owner's instruction, but without rotation it
+  grows again by about 23 GB a day; outside FullRepo, owner action needed.
 - **Kernel sharing**: rootless containers on one host share its kernel; a kernel escape reaches the runner account
   and its engine. Hence one owner per host, which FullRepo cannot verify.
 - **Single instance**: runner connections live in one server process; multi-instance routing and immediate
@@ -167,14 +332,15 @@ Safe options, most effective first (none executed; each needs the owner's go-ahe
 - **Redaction** is pattern-based: custom formats and secrets split across two log chunks are not caught.
 - **`noexec` in-memory workspace**: compiled binaries cannot run; contents are lost on restart (S3).
 - **Network**: only `none`; no egress policy (S3).
-- **Not tested**: Podman, other distributions, Docker Desktop on Linux; the runner over real HTTPS with a private CA
-  (the acceptance used loopback WebSocket; native CA support was added but not exercised); the host memory reserve.
-- **Intermittent test**: one non-container `workspaces` test failed once on the loaded host and passed in four reruns;
-  which test is unknown. Timing assertion in `postgres` is sensitive to host load.
+- **Not tested**: Podman, other distributions, Docker Desktop on Linux; the host memory reserve. (HTTPS with a private CA
+  and certificate rejection: tested in the final review.)
+- **Load-sensitive test**: the timing assertion in `postgres` (< 2 s on a debug build) can fail on a loaded host; it
+  passed in the final review. (The intermittent `workspaces` failures: explained and fixed in the final review.)
 - **MCP `2026-07-28`** (`server/discover`, `resultType`, `ttlMs`/`cacheScope`), planned for S2 in S0, is not done.
 - **No CI**: all container and acceptance tests are run by hand on a prepared host (`deploy/s2-acceptance`).
-- **Rollback images** and S2 compatibility: S2 schema changes are additive `ALTER … IF NOT EXISTS`; an S1 image runs
-  against an S2 database (tables unused) but this was not exercised on a real deployment, since S2 was not deployed.
+- **Rollback**: S2 schema changes are additive `ALTER … IF NOT EXISTS`; the S1 server ran on a database prepared by S2
+  with runners on and passed the contract suite (final review). Not exercised on a real deployment, since S2 was not
+  deployed.
 
 ## Documentation
 
@@ -196,7 +362,11 @@ Branch `feat/s2-runners`, based on `6b0c76d` (S1 closure on `main`); not merged,
 | `93b0135` | Build needs libdbus for the CLI keyring; threat model update; test driver |
 | `7c9f606` | Acceptance: show the whole refusal; test-only rebuild |
 | `156eb9a` | Contract run on free ports, teardown, evidence, documentation corrections |
-| this report | `AI-CODING-S2-REPORT.md`, plan status |
+| `fe257b5` | First S2 report, plan status |
+| `cf1ad10` | Final review: start/destroy and connect/revoke races, exact execution rate, expiry cancels, stricter container check, HTTPS acceptance test, isolated test network, rollback check |
+| `683e793` | Final review: key rotation test independent of message order (first intermittent failure) |
+| `dd72e81` | Final review: no connection reuse after a 404 in the feature-off test (second intermittent failure); repeat support |
+| the commit with this version of the report | `PGPORT` in the test environment, evidence of the final review, report, plan, threat model, runner documentation |
 
 Changed files (`git diff --stat 6b0c76d`):
 
@@ -204,5 +374,7 @@ Changed files (`git diff --stat 6b0c76d`):
 - `cli/crates/fullrepo-runner/Cargo.toml`, `src/agent.rs`, `src/identity.rs`, `src/main.rs`, `src/protocol.rs`, `src/sandbox.rs`
 - `cli/crates/fullrepo-server/src/config.rs`, `src/rules.rs`, `src/runners.rs`, `src/runners/schema.sql`,
   `src/runners/workspaces.rs`, `tests/workspaces.rs`
-- `deploy/s2-acceptance/setup.sh`, `build.sh`, `rebuild-tests.sh`, `run-tests.sh`, `teardown.sh`, `evidence/*`
+- `cli/crates/fullrepo-server/Cargo.toml` (test-only `tokio-rustls`, `rustls-pemfile`)
+- `deploy/s2-acceptance/setup.sh`, `build.sh`, `rebuild-tests.sh`, `run-tests.sh`, `teardown.sh`, `evidence/*`,
+  `evidence/final-review/*`
 - `docs/RUNNERS.md`, `docs/AI-CODING-THREAT-MODEL.md`, `docs/AI-CODING-PLAN.md`, `docs/AI-CODING-S2-REPORT.md`

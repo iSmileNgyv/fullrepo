@@ -1,0 +1,84 @@
+### 09:17:00 bash /root/frs2-20261212-1626-run-tests.sh repeat 30 workspaces --test-threads=4
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+results: /var/tmp/frs2-20261212-1626/results/008-repeat-20261212T091701Z
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+== workspaces (test)-1 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 42.45s
+== workspaces (test)-2 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 24.95s
+== workspaces (test)-3 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 26.93s
+== workspaces (test)-4 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 21.67s
+== workspaces (test)-5 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 28.30s
+== workspaces (test)-6 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 23.14s
+== workspaces (test)-7 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 29.23s
+== workspaces (test)-8 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 28.87s
+== workspaces (test)-9 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 29.64s
+== workspaces (test)-10 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 25.15s
+== workspaces (test)-11 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 24.95s
+== workspaces (test)-12 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 24.58s
+== workspaces (test)-13 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 24.07s
+== workspaces (test)-14 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 25.32s
+== workspaces (test)-15 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 26.24s
+== workspaces (test)-16 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 24.60s
+== workspaces (test)-17 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 25.13s
+== workspaces (test)-18 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 20.88s
+== workspaces (test)-19 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 30.77s
+== workspaces (test)-20 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 23.72s
+== workspaces (test)-21 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 24.60s
+== workspaces (test)-22 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 21.41s
+== workspaces (test)-23 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 20.62s
+== workspaces (test)-24 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 24.37s
+== workspaces (test)-25 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 22.97s
+== workspaces (test)-26 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 24.15s
+== workspaces (test)-27 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 26.93s
+== workspaces (test)-28 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 20.44s
+== workspaces (test)-29 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 27.14s
+== workspaces (test)-30 exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 22.34s
+### exit 0
+### 09:29:51 bash /root/frs2-20261212-1626-run-tests.sh repeat 20 fullrepo_runner
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+results: /var/tmp/frs2-20261212-1626/results/009-repeat-20261212T092951Z
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+== fullrepo_runner (lib)-1 exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+== fullrepo_runner (lib)-2 exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+== fullrepo_runner (lib)-3 exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+== fullrepo_runner (lib)-4 exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+== fullrepo_runner (lib)-5 exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+== fullrepo_runner (lib)-6 exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+== fullrepo_runner (lib)-7 exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+== fullrepo_runner (lib)-8 exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+== fullrepo_runner (lib)-9 exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+== fullrepo_runner (lib)-10 exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+== fullrepo_runner (lib)-11 exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+== fullrepo_runner (lib)-12 exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+== fullrepo_runner (lib)-13 exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+== fullrepo_runner (lib)-14 exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+== fullrepo_runner (lib)-15 exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+== fullrepo_runner (lib)-16 exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+== fullrepo_runner (lib)-17 exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+== fullrepo_runner (lib)-18 exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+== fullrepo_runner (lib)-19 exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+== fullrepo_runner (lib)-20 exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+### exit 0
+### 09:29:54 bash /root/frs2-20261212-1626-run-tests.sh containers
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+results: /var/tmp/frs2-20261212-1626/results/010-containers-20261212T092954Z
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+== workspaces (test)-containers-1 exit=0 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 213.77s
+== workspaces (test)-containers-2 exit=0 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 204.01s
+== workspaces (test)-containers-3 exit=0 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 229.55s
+### exit 0
+### 09:40:42 bash /root/frs2-20261212-1626-run-tests.sh acceptance
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+results: /var/tmp/frs2-20261212-1626/results/011-acceptance-20261212T094042Z
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+== workspaces (test)-acceptance-1 exit=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 45.92s
+== workspaces (test)-acceptance-2 exit=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 40.80s
+== workspaces (test)-acceptance-3 exit=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 48.73s
+### exit 0
+### 09:42:58 bash /root/frs2-20261212-1626-run-tests.sh https
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+results: /var/tmp/frs2-20261212-1626/results/012-https-20261212T094258Z
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+== workspaces (test)-https-1 exit=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 27.54s
+== workspaces (test)-https-2 exit=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 27.17s
+== workspaces (test)-https-3 exit=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 28.67s
+### exit 0

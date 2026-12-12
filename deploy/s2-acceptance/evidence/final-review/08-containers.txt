@@ -1,0 +1,47 @@
+test a_killed_runner_process_recovers_and_expired_workspaces_are_removed ... 2026-12-12T10:00:20.475105Z  INFO fullrepo_runner::agent: connected runner="rnr_73XAGGRM32VQBPNY6ATE6QA634"
+[evidence] SIGKILL of the runner: files recovered, orphaned command stopped, execution lost
+[evidence] TTL: the one-minute workspace was removed, the other one stayed
+test a_runner_follows_a_hub_key_change_and_rotates_its_own_key ... [evidence] hub key and runner key: hub key adopted from the endorsement; runner key rotated; old key 4401; work continued
+test another_user_gets_nothing_even_with_full_repository_rights ... [evidence] B list_runners: {"runners":[]}
+[evidence] refused: get_workspace -> workspace_not_found
+[evidence] refused: read_workspace_file -> workspace_not_found
+[evidence] refused: write_workspace_file -> workspace_not_found
+[evidence] refused: start_execution -> workspace_not_found
+[evidence] refused: get_execution -> execution_not_found
+[evidence] refused: get_execution_logs -> execution_not_found
+[evidence] refused: cancel_execution -> execution_not_found
+[evidence] refused: destroy_workspace -> workspace_not_found
+[evidence] refused: get_workspace -> workspace_not_found
+[evidence] refused: read_workspace_file -> workspace_not_found
+[evidence] refused: write_workspace_file -> workspace_not_found
+[evidence] refused: start_execution -> workspace_not_found
+[evidence] refused: get_execution -> execution_not_found
+[evidence] refused: get_execution_logs -> execution_not_found
+[evidence] refused: cancel_execution -> execution_not_found
+[evidence] refused: destroy_workspace -> workspace_not_found
+[evidence] B create_workspace on A's runner: runner_not_found
+[evidence] revoked token: token 2 -> HTTP 401
+[evidence] revoked runner: disconnected, sandboxes removed, reconnect refused
+test failing_tests_are_fixed_through_mcp ... [evidence] workspace: {"id":"wsp_0VWPMY9E2WCAD1ZB9F2QNPS1KW","status":"ready","profile":"python","runner":{"id":"rnr_2K0X9SN8CFPATFJC0PQ6FB973Z","name":"test runner","status":"online"},"limits":{"cpus":1.0,"pids":64,"disk_mb":16,"memory_mb":256},"error":null,"network":"none","createdAt":"2026-12-12T10:02:20.265Z","expiresAt":"2026-12-12T11:02:20.265Z"}
+[evidence] first run: {"id":"job_5Y7115CAJPZG3GGJ3MANA01HY8","workspaceId":"wsp_0VWPMY9E2WCAD1ZB9F2QNPS1KW","status":"completed","exitCode":1,"command":"python3 -m unittest -v test_calculator","error":null,"durationMs":1303,"logBytes":528,"logTruncated":false,"cancelRequested":false,"createdAt":"2026-12-12T10:02:31.781Z","finishedAt":"2026-12-12T10:02:33.840Z","logTail":"test_add (test_calculator.CalculatorTest.test_add) ... FAIL\n\n======================================================================\nFAIL: test_add (test_calculator.CalculatorTest.test_add)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/workspace/test_calculator.py\", line 7, in test_add\n    self.assertEqual(add(2, 3), 5)\nAssertionError: -1 != 5\n\n----------------------------------------------------------------------\nRan 1 test in 0.001s\n\nFAILED (failures=1)\n"}
+[evidence] second run: {"id":"job_548KF8VSEHTT9C6CSXZSXQ4D2R","workspaceId":"wsp_0VWPMY9E2WCAD1ZB9F2QNPS1KW","status":"completed","exitCode":0,"command":"python3 -m unittest -v test_calculator","error":null,"durationMs":1509,"logBytes":155,"logTruncated":false,"cancelRequested":false,"createdAt":"2026-12-12T10:02:39.520Z","finishedAt":"2026-12-12T10:02:41.818Z","logTail":"test_add (test_calculator.CalculatorTest.test_add) ... ok\n\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nOK\n"}
+[evidence] runner restart: workspace files recovered
+[evidence] audit: [("execution.start", 2), ("mcp:destroy_workspace", 1), ("mcp:get_execution", 2), ("mcp:get_execution_logs", 1), ("mcp:read_workspace_file", 5), ("mcp:start_execution", 4), ("mcp:write_workspace_file", 4), ("runner.connect", 2), ("runner.enrollment", 1), ("workspace.create", 1), ("workspace.destroy", 1)]
+test the_sandbox_holds ... [evidence] workspace limit of the runner: "runner_full: This runner allows 2 workspaces"
+[evidence] path traversal: 6 forms refused for read and write
+[evidence] symlinks: file, directory and relative links refused; FIFO refused without hanging
+[evidence] inside the sandbox: 
+[evidence] memory limit: 400 MB in a 256 MB workspace -> exit 137
+[evidence] disk limit: 40 MB into a 16 MB workspace -> No space left on device
+[evidence] log limit: 5 MB of output -> 65536 bytes kept
+[evidence] cgroup cpu.max pids.max memory.max memory.swap.max: "100000 100000\n64\n268435456\n0\n"
+[evidence] timeout: timed_out after "timeout: The execution reached its time limit"; detached process stopped (10 10)
+[evidence] fork bomb: "timed_out"; processes before and after: "5\n"
+[evidence] cancellation: {"id":"job_64XGZF6F9N7EP9W9JDAE79804Y","workspaceId":"wsp_1VH4FR0G1GDBFTCKSSZVY46ATH","status":"cancelled","exitCode":null,"command":"echo begun; sleep 100","error":"cancelled: The execution was cancelled","durationMs":null,"logBytes":6,"logTruncated":false,"cancelRequested":true,"createdAt":"2026-12-12T10:04:10.513Z","finishedAt":"2026-12-12T10:04:13.496Z"}
+[evidence] cleanup: destroyed workspace gone, the other one intact
+test two_users_with_their_own_runners_and_engines_stay_apart ... [evidence] runner A as its owner sees it: {"id":"rnr_69EXHPDTWJFKC554Q46EP69T9E","name":"test runner","status":"online","host":{"os":"linux","arch":"x86_64"},"version":"0.1.0","createdAt":"2026-12-12T10:04:23.807Z","lastSeenAt":"2026-12-12T10:04:24.813Z","connected":true,"isolation":{"engine":"rootless","runtime":"runc","network":"none"},"keyRotatedAt":null,"pausedAt":null,"repositories":["r093b12617995459db09f0ac07a5c3b96"]}
+[evidence] B naming A's repository: permission_denied
+[evidence] cross-user: B: runner_not_found, workspace_not_found x5, execution_not_found x3
+[evidence] second runner on A's engine: This container engine holds workspaces of another runner (rnr_69EXHPDTWJFKC554Q46EP69T9E); give each runner its own engine or set allow_shared_engine
+[evidence] processes after a failed and a timed-out execution: /bin/sh -c while :; do sleep 3600 & wait; done  | sleep 3600  | /bin/sh -c for p in /proc/[0-9]*; do tr '\0' ' ' < $p/cmdline 2>/dev/null; echo; done  | 
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 277.62s

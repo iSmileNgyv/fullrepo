@@ -94,6 +94,10 @@ and [tests/workspaces.rs](../cli/crates/fullrepo-server/tests/workspaces.rs).
 | Secrets in output | Built-in credential patterns replaced by `[REDACTED]` in stored logs, errors and the stored command | Patterns are heuristics; a secret split across two chunks; custom formats |
 | Execution flooding | Per-user limit of executions per minute (30) besides workspace and MCP limits | Cost per execution is bounded only by the runner's caps |
 | Unbounded retention | Retention job (30 days): ended workspaces, finished executions, logs, old enrollment tokens | Audit events are kept |
+| Execution started while its workspace ends | `start_execution` checks the workspace under a row lock in the inserting transaction; destroy, withdrawal and expiry take that lock; withdrawal ends the workspace before cancelling (final review) | None known; tested with 12 start/destroy races per run |
+| Rate limit exceeded by parallel calls | The rate is counted under the user's row lock in the inserting transaction (final review) | Per user, not per runner or cost |
+| Runner revoked while it connects | After registering the connection the server checks the runner and its owner again and closes with `4401` (final review) | None known |
+| Man in the middle between runner and server | HTTPS/WSS with certificate validation for enrollment and connection; no option to disable it; private CA through the system store or `SSL_CERT_FILE` (tested: unknown CA and wrong name refused) | A CA trusted by the runner host issuing a certificate for the server's name |
 
 ## Private versus shared runners
 
@@ -177,6 +181,8 @@ Runners refuse engines without cgroup limits or seccomp, and rootful host engine
 - [x] Retention job for executions, logs, ended workspaces and enrollment tokens.
 - [x] Hub signing key rotation without re-enrolling, and runner key rotation (documented and tested).
 - [ ] Multi-instance gateway and immediate cross-node revoke (single instance only).
+- [x] Final review: start/destroy and connect/revoke races closed, exact execution rate, stricter container check,
+  runner over HTTPS with certificate validation, both intermittent test failures explained and fixed.
 
 ### S3: repository checkout, volumes and controlled egress (`planned`)
 - [ ] Keep all commit, branch, and PR credentials on the server; never mount or inject them into sandboxes.

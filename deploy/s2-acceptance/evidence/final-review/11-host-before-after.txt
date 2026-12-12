@@ -1,0 +1,3 @@
+Host state before setup and after teardown of frs2-20261212-1626 (lists kept off the repository: they name other projects' resources).
+containers 64, volumes 40, networks 36, images 127, running services 30 before; diff before/after: empty for all five.
+After teardown: no frs2-20261212-1626 user, group, subuid/subgid range, linger entry, systemd unit, process, container, directory or script.

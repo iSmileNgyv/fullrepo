@@ -1,0 +1,4 @@
+# Concurrency and schema tests in the complete run
+test the_schema_is_applied_once_when_servers_start_together ... ok
+test concurrent_starts_respect_the_rate_and_never_outlive_a_destroyed_workspace ... ok
+test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 30.03s

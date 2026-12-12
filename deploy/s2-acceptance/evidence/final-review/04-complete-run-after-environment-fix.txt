@@ -1,0 +1,143 @@
+### 09:45:55 cli
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+results: /var/tmp/frs2-20261212-1626/results/013-cli-20261212T094555Z
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+== merge_golden (test) exit=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.18s
+== api (test) exit=0 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.30s
+== fullrepo-runner (bin) exit=0 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== fullrepo_core (lib) exit=0 test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.29s
+== fullrepo_runner (lib) exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+== remote_cmds (test) exit=0 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.88s
+== smart (test) exit=0 test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.36s
+== interop (test) exit=0 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.69s
+== regressions (test) exit=0 test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.57s
+== path_access (test) exit=0 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s
+== fr (bin) exit=0 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== merge (test) exit=0 test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.51s
+== log_stat (test) exit=0 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.18s
+== fullrepo_remote (lib) exit=0 test result: ok. 39 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.67s
+== json_output (test) exit=0 test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.29s
+== flows (test) exit=0 test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.55s
+== cli_basic (test) exit=0 test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.09s
+== fullrepo (bin) exit=0 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== props (test) exit=0 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.97s
+== mcp_size_bench (test) exit=0 test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== context_bench (test) exit=0 test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== stats (test) exit=0 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.48s
+== pack (test) exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.53s
+== diff_history (test) exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.70s
+== context (test) exit=0 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.24s
+== security (test) exit=0 test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.74s
+== stability (test) exit=0 test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.71s
+== compact (test) exit=0 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.75s
+== mcp_authoring (test) exit=0 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.88s
+== integrations (test) exit=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.49s
+== browse (test) exit=0 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.41s
+== fullrepo-server (bin) exit=0 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== mcp (test) exit=0 test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.80s
+== rules (test) exit=0 test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 31.11s
+== search (test) exit=0 test result: ok. 10 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 44.03s
+== repos (test) exit=0 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.71s
+== branches_merge (test) exit=0 test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 39.30s
+== fullrepo_server (lib) exit=0 test result: ok. 103 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 4.32s
+== webhooks (test) exit=0 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.42s
+== workspaces (test) exit=0 test result: ok. 13 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 30.03s
+== graph_map (test) exit=0 test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 44.48s
+== backup (test) exit=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.73s
+== graph (test) exit=0 test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 63.42s
+== web (test) exit=0 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.82s
+== releases (test) exit=0 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.16s
+== automations (test) exit=0 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.74s
+== gc (test) exit=0 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.93s
+== pulls (test) exit=0 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.86s
+== tasks (test) exit=0 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 24.15s
+== authoring (test) exit=0 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.86s
+== postgres (test) exit=101 test result: FAILED. 9 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.93s
+== findings (test) exit=0 test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 38.03s
+== task_tokens (test) exit=0 test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 23.87s
+== auth (test) exit=0 test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 31.58s
+== docs (test) exit=0 test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.90s
+== path_rules (test) exit=0 test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.49s
+== sync (test) exit=0 test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 37.76s
+### exit 0
+### 09:57:47 contract
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+results: /var/tmp/frs2-20261212-1626/results/014-contract-20261212T095747Z
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+NOTICE:  database "fullrepo_contract" does not exist, skipping
+== fullrepo_contract_tests (lib) exit=0 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== regressions (test) exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.05s
+== findings (test) exit=0 test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.49s
+== context (test) exit=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.20s
+== authoring (test) exit=0 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.44s
+== security (test) exit=0 test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.12s
+== sync (test) exit=0 test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.87s
+== docs (test) exit=0 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.41s
+== rules (test) exit=0 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.89s
+== auth (test) exit=0 test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.71s
+== browse (test) exit=0 test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.27s
+== pulls (test) exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.94s
+== stats (test) exit=0 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.06s
+== repos (test) exit=0 test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.16s
+== audit (test) exit=0 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.24s
+== tasks (test) exit=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.24s
+== branches (test) exit=0 test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.71s
+== diff_history (test) exit=0 test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.25s
+== mcp (test) exit=0 test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.65s
+== releases (test) exit=0 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.29s
+== smart_remote (test) exit=0 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.02s
+== graph (test) exit=0 test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.06s
+== task_tokens (test) exit=0 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.30s
+== automations (test) exit=0 test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.21s
+migration 15, runner tables 0 (runners off)
+### exit 0
+### 10:00:08 containers
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+results: /var/tmp/frs2-20261212-1626/results/015-containers-20261212T100008Z
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+== workspaces (test)-containers-1 exit=0 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 277.62s
+### exit 0
+### 10:04:46 acceptance
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+results: /var/tmp/frs2-20261212-1626/results/016-acceptance-20261212T100447Z
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+== workspaces (test)-acceptance-1 exit=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 44.78s
+### exit 0
+### 10:05:32 https
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+results: /var/tmp/frs2-20261212-1626/results/017-https-20261212T100532Z
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+== workspaces (test)-https-1 exit=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 30.09s
+### exit 0
+### 10:06:03 rollback
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+results: /var/tmp/frs2-20261212-1626/results/018-rollback-20261212T100604Z
+bash: warning: setlocale: LC_ALL: cannot change locale (en_GB@rg=azzzzz.UTF-8)
+after S2 (runners on): migration 15, runner tables 6
+previous release started on that database
+== fullrepo_contract_tests (lib)-previous exit=0 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== regressions (test)-previous exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.89s
+== findings (test)-previous exit=0 test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.81s
+== context (test)-previous exit=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.29s
+== authoring (test)-previous exit=0 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.52s
+== security (test)-previous exit=0 test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.10s
+== sync (test)-previous exit=0 test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.64s
+== docs (test)-previous exit=0 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.59s
+== rules (test)-previous exit=0 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.88s
+== auth (test)-previous exit=0 test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.90s
+== browse (test)-previous exit=0 test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.92s
+== pulls (test)-previous exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.03s
+== stats (test)-previous exit=0 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.66s
+== repos (test)-previous exit=0 test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.75s
+== audit (test)-previous exit=0 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.05s
+== tasks (test)-previous exit=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.73s
+== branches (test)-previous exit=0 test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.98s
+== diff_history (test)-previous exit=0 test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.29s
+== mcp (test)-previous exit=0 test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.75s
+== releases (test)-previous exit=0 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.96s
+== smart_remote (test)-previous exit=0 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.66s
+== graph (test)-previous exit=0 test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.41s
+== task_tokens (test)-previous exit=0 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.24s
+== automations (test)-previous exit=0 test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.60s
+S2 started again on it: 200
+### exit 0

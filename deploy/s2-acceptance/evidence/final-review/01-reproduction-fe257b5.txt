@@ -1,0 +1,67 @@
+# Reproduction: 30 runs of the workspaces test binary of fe257b5 (before the fixes), one log each
+# date: 2026-12-12T08:25:59Z
+# interfaces: lo 
+# host loopback port in use outside: 127.0.0.1:3478
+# unreachable 1.1.1.1/443
+# unreachable 8.8.8.8/53
+# unreachable 178.18.254.121/22
+# unreachable 127.0.0.1/3478
+run 1: test result: FAILED. 10 passed; 1 failed; 7 ignored; 0 measu
+    test a_runner_replaces_its_key_and_the_old_key_stops_working ... FAILED
+run 2: test result: FAILED. 10 passed; 1 failed; 7 ignored; 0 measu
+    test a_runner_replaces_its_key_and_the_old_key_stops_working ... FAILED
+run 3: test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured;
+run 4: test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured;
+run 5: test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured;
+run 6: test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured;
+run 7: test result: FAILED. 10 passed; 1 failed; 7 ignored; 0 measu
+    test the_feature_is_off_by_default ... FAILED
+run 8: test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured;
+run 9: test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured;
+run 10: test result: FAILED. 10 passed; 1 failed; 7 ignored; 0 measu
+    test the_feature_is_off_by_default ... FAILED
+run 11: test result: FAILED. 9 passed; 2 failed; 7 ignored; 0 measur
+    test a_runner_replaces_its_key_and_the_old_key_stops_working ... FAILED
+    test the_feature_is_off_by_default ... FAILED
+run 12: test result: FAILED. 10 passed; 1 failed; 7 ignored; 0 measu
+    test a_runner_replaces_its_key_and_the_old_key_stops_working ... FAILED
+run 13: test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured;
+run 14: test result: FAILED. 10 passed; 1 failed; 7 ignored; 0 measu
+    test the_feature_is_off_by_default ... FAILED
+run 15: test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured;
+run 16: test result: FAILED. 10 passed; 1 failed; 7 ignored; 0 measu
+    test a_runner_replaces_its_key_and_the_old_key_stops_working ... FAILED
+run 17: test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured;
+run 18: test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured;
+run 19: test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured;
+run 20: test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured;
+run 21: test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured;
+run 22: test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured;
+run 23: test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured;
+run 24: test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured;
+run 25: test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured;
+run 26: test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured;
+run 27: test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured;
+run 28: test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured;
+run 29: test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured;
+run 30: test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured;
+
+# Failure messages (panic location and message)
+run 1: thread 'a_runner_replaces_its_key_and_the_old_key_stops_working' (498527) panicked at crates/fullrepo-server/tests/workspaces.rs:791:18:
+run 1: JobAssign(Assignment { job: JobRef { job_id: "job_4X3F693J2H3SW99V06JN5G80QV", attempt: 1 }, task_id: "wsp_3F9371706FRB7CB3DF517X4A2Y", tool: "workspace.reconcile", input: Object {"keep": Array [], "runner_id": String("rnr_
+run 2: thread 'a_runner_replaces_its_key_and_the_old_key_stops_working' (500710) panicked at crates/fullrepo-server/tests/workspaces.rs:791:18:
+run 2: JobAssign(Assignment { job: JobRef { job_id: "job_4C42K9SZK36XSJVA55EAY61893", attempt: 1 }, task_id: "wsp_2A1QKGND6VMWTMFAHSXAJBEDCC", tool: "workspace.reconcile", input: Object {"keep": Array [], "runner_id": String("rnr_
+run 7: thread 'tokio-rt-worker' (513694) panicked at crates/fullrepo-server/tests/common/mod.rs:196:27:
+run 7: GET http://127.0.0.1:35427/api/repositories/r998e705830ce48feb72716eec1e8ab4d/runners: http://127.0.0.1:35427/api/repositories/r998e705830ce48feb72716eec1e8ab4d/runners: Network Error: Unexpected EOF
+run 10: thread 'tokio-rt-worker' (519704) panicked at crates/fullrepo-server/tests/common/mod.rs:196:27:
+run 10: POST http://127.0.0.1:38127/runner/v1/enroll: http://127.0.0.1:38127/runner/v1/enroll: Network Error: Unexpected EOF
+run 11: thread 'a_runner_replaces_its_key_and_the_old_key_stops_working' (521422) panicked at crates/fullrepo-server/tests/workspaces.rs:791:18:
+run 11: JobAssign(Assignment { job: JobRef { job_id: "job_03A3Q63MHAP30MYQ24XMV8GMVZ", attempt: 1 }, task_id: "wsp_7M0XQ3JZV288NX5DGWMFFKJ9QY", tool: "workspace.reconcile", input: Object {"keep": Array [], "runner_id": String("rnr
+run 11: thread 'tokio-rt-worker' (523148) panicked at crates/fullrepo-server/tests/common/mod.rs:196:27:
+run 11: POST http://127.0.0.1:39991/runner/v1/enroll: http://127.0.0.1:39991/runner/v1/enroll: Network Error: Unexpected EOF
+run 12: thread 'a_runner_replaces_its_key_and_the_old_key_stops_working' (525454) panicked at crates/fullrepo-server/tests/workspaces.rs:776:33:
+run 12: called `Result::unwrap_err()` on an `Ok` value: JobAssign(Assignment { job: JobRef { job_id: "job_7D6J9T00WAHCN005QAP2TR4PS6", attempt: 1 }, task_id: "wsp_79E502HB5F92NT75XHF195H6YP", tool: "workspace.reconcile", input: Ob
+run 14: thread 'tokio-rt-worker' (529997) panicked at crates/fullrepo-server/tests/common/mod.rs:196:27:
+run 14: POST http://127.0.0.1:41573/runner/v1/enroll: http://127.0.0.1:41573/runner/v1/enroll: Network Error: Unexpected EOF
+run 16: thread 'a_runner_replaces_its_key_and_the_old_key_stops_working' (533912) panicked at crates/fullrepo-server/tests/workspaces.rs:791:18:
+run 16: JobAssign(Assignment { job: JobRef { job_id: "job_304P2BKNRD88KVA520MCQR0GYN", attempt: 1 }, task_id: "wsp_3GPPAM8WYWENDF46AJG6HJFYPS", tool: "workspace.reconcile", input: Object {"keep": Array [], "runner_id": String("rnr

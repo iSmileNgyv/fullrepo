@@ -1,0 +1,7 @@
+date: 2026-12-12T09:09:40Z
+interfaces: lo 
+host loopback port in use outside: 127.0.0.1:3478
+unreachable 1.1.1.1:443
+unreachable 8.8.8.8:53
+unreachable 178.18.254.121:22
+unreachable 127.0.0.1:3478
