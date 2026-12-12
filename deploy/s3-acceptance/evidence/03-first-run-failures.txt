@@ -1,0 +1,21 @@
+# First-run failures (kept as they happened)
+== results/001-cli-20261212T121019Z/workspaces-test.log
+thread 'execution_options_are_checked_and_environment_values_are_not_stored' (1688008) panicked at crates/fullrepo-server/tests/common/mod.rs:196:27:
+== results/001-cli-20261212T121019Z/postgres-test.log
+thread 'full_twenty_thousand_file_snapshots_and_missing_negotiation' (1700918) panicked at crates/fullrepo-server/tests/postgres.rs:590:5:
+assertion failed: start.elapsed() < std::time::Duration::from_secs(2)
+== results/003-containers-20261212T122247Z/workspaces-test-containers-1.log
+thread 'develop_test_build_and_commit_in_python_node_rust_and_php' (1742905) panicked at crates/fullrepo-server/tests/workspaces.rs:4143:5:
+assertion `left == right` failed: {"workspaceId":"wsp_1S5AGPP4WGP1ACEVP3WS9H47DM","base":{"commit":"abb8d0f05e82b9e81a804a97fbb382a84df965bec35b448957218773d06eac58","branch":"main"},"counts":{"added":0,"modified":1,"deleted":0},"changes":[{"path":"py/calculator.py","status":"modified","size":32,"hash":"ba1a531f581d2e6094e978ed6f7aca7a8d92eeb62c6e7ad73ee692f7f18bc772"}],"truncated":false,"unsupported":[],"diffs":{"files":[{"path":"py/calculator.py","diff":"diff --fullrepo a/py/calculator.py b/py/calculator.py\n--- a/py/calculator.py\n+++ b/py/calculator.py\n@@ -1,2 +1,2 @@\n def add(a, b):\n- 
+  left: Array [Object {"path": String("py/calculator.py"), "status": String("modified"), "size": Number(32), "hash": String("ba1a531f581d2e6094e978ed6f7aca7a8d92eeb62c6e7ad73ee692f7f18bc772")}]
+ right: Array [Object {"path": String("py/calculator.py"), "status": String("modified"), "size": Number(33), "hash": String("ba1a531f581d2e6094e978ed6f7aca7a8d92eeb62c6e7ad73ee692f7f18bc772")}]
+thread 'two_users_with_their_own_runners_and_engines_stay_apart' (1758916) panicked at crates/fullrepo-server/tests/workspaces.rs:336:5:
+thread 'workspace_files_never_lead_outside_and_workspaces_stay_apart' (1762316) panicked at crates/fullrepo-server/tests/workspaces.rs:88:9:
+assertion `left == right` failed: start_execution: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\"id\":\"job_43Y5AA0VCSQ80CJ1MYJ4AN5359\",\"workspaceId\":\"wsp_5ZGME0K3Y6S8XG0KNG0Z6M0YE4\",\"status\":\"running\",\"exitCode\":null,\"command\":\"pwd\",\"error\":null,\"durationMs\":null,\"logBytes\":0,\"logTruncated\":false,\"cancelRequested\":false,\"workingDirectory\":\"etc-link\",\"network\":\"none\",\"envNames\":[],\"networkUsage\":null,\"createdAt\":\"2026-12-12T12:28:16.924Z\",\"finishedAt\":null}"}],"structuredContent":{"id":"job_43Y5AA0VCSQ80CJ1MYJ4AN5359","workspa
+  left: Bool(false)
+ right: true
+== results/005-cli-20261212T124523Z/workspaces-test.log
+thread 'execution_options_are_checked_and_environment_values_are_not_stored' (1846334) panicked at crates/fullrepo-server/tests/workspaces.rs:88:9:
+assertion `left == right` failed: create_workspace: {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Unknown tool or invalid arguments"}}
+  left: Null
+ right: true

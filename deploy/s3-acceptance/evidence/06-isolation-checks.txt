@@ -1,0 +1,96 @@
+== results/001-cli-20261212T121019Z/isolation.txt
+date: 2026-12-12T12:10:20Z
+interfaces: lo 
+host loopback port in use outside: 127.0.0.1:3478
+unreachable 1.1.1.1:443
+unreachable 8.8.8.8:53
+unreachable 178.18.254.121:22
+unreachable 127.0.0.1:3478
+== results/002-contract-20261212T122057Z/isolation.txt
+date: 2026-12-12T12:20:57Z
+interfaces: lo 
+host loopback port in use outside: 127.0.0.1:3478
+unreachable 1.1.1.1:443
+unreachable 8.8.8.8:53
+unreachable 178.18.254.121:22
+unreachable 127.0.0.1:3478
+== results/003-containers-20261212T122247Z/isolation.txt
+date: 2026-12-12T12:22:48Z
+interfaces: lo 
+host loopback port in use outside: 127.0.0.1:3478
+unreachable 1.1.1.1:443
+unreachable 8.8.8.8:53
+unreachable 178.18.254.121:22
+unreachable 127.0.0.1:3478
+== results/004-acceptance-20261212T122817Z/isolation.txt
+date: 2026-12-12T12:28:17Z
+interfaces: lo 
+host loopback port in use outside: 127.0.0.1:3478
+unreachable 1.1.1.1:443
+unreachable 8.8.8.8:53
+unreachable 178.18.254.121:22
+unreachable 127.0.0.1:3478
+== results/005-cli-20261212T124523Z/isolation.txt
+date: 2026-12-12T12:45:24Z
+interfaces: lo 
+host loopback port in use outside: 127.0.0.1:3478
+unreachable 1.1.1.1:443
+unreachable 8.8.8.8:53
+unreachable 178.18.254.121:22
+unreachable 127.0.0.1:3478
+== results/006-containers-20261212T124613Z/isolation.txt
+date: 2026-12-12T12:46:13Z
+interfaces: lo 
+host loopback port in use outside: 127.0.0.1:3478
+unreachable 1.1.1.1:443
+unreachable 8.8.8.8:53
+unreachable 178.18.254.121:22
+unreachable 127.0.0.1:3478
+== results/007-acceptance-20261212T125310Z/isolation.txt
+date: 2026-12-12T12:53:10Z
+interfaces: lo 
+host loopback port in use outside: 127.0.0.1:3478
+unreachable 1.1.1.1:443
+unreachable 8.8.8.8:53
+unreachable 178.18.254.121:22
+unreachable 127.0.0.1:3478
+== results/008-https-20261212T125416Z/isolation.txt
+date: 2026-12-12T12:54:16Z
+interfaces: lo 
+host loopback port in use outside: 127.0.0.1:3478
+unreachable 1.1.1.1:443
+unreachable 8.8.8.8:53
+unreachable 178.18.254.121:22
+unreachable 127.0.0.1:3478
+== results/009-network-20261212T125451Z/isolation.txt
+date: 2026-12-12T12:54:51Z
+interfaces: lo 
+host loopback port in use outside: 127.0.0.1:3478
+unreachable 1.1.1.1:443
+unreachable 8.8.8.8:53
+unreachable 178.18.254.121:22
+unreachable 127.0.0.1:3478
+== results/010-cli-20261212T131134Z/isolation.txt
+date: 2026-12-12T13:11:34Z
+interfaces: lo 
+host loopback port in use outside: 127.0.0.1:3478
+unreachable 1.1.1.1:443
+unreachable 8.8.8.8:53
+unreachable 178.18.254.121:22
+unreachable 127.0.0.1:3478
+== results/011-network-20261212T131223Z/isolation.txt
+date: 2026-12-12T13:12:23Z
+interfaces: lo 
+host loopback port in use outside: 127.0.0.1:3478
+unreachable 1.1.1.1:443
+unreachable 8.8.8.8:53
+unreachable 178.18.254.121:22
+unreachable 127.0.0.1:3478
+== results/012-rollback-20261212T131458Z/isolation.txt
+date: 2026-12-12T13:14:58Z
+interfaces: lo 
+host loopback port in use outside: 127.0.0.1:3478
+unreachable 1.1.1.1:443
+unreachable 8.8.8.8:53
+unreachable 178.18.254.121:22
+unreachable 127.0.0.1:3478
