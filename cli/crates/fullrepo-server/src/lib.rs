@@ -13,6 +13,7 @@ pub mod config;
 mod context;
 mod diff;
 mod docs;
+mod downloads;
 mod error;
 mod files;
 mod findings;
@@ -26,7 +27,7 @@ mod merge;
 mod oidc;
 mod path_rules;
 mod pulls;
-mod releases;
+pub mod releases;
 mod repositories;
 mod rules;
 pub mod runners;
@@ -72,6 +73,7 @@ impl AppState {
             .connect_with(config.postgres()?)
             .await?;
         MIGRATOR.run(&pool).await?;
+        releases::prepare(&pool).await?;
         if config.fullrepo.runners.enabled {
             runners::prepare(&pool).await?;
         }
@@ -90,6 +92,15 @@ impl AppState {
         );
         url::Url::parse(&auth.public_base_url)
             .map_err(|error| anyhow::anyhow!("invalid fullrepo.auth.public-base-url: {error}"))?;
+        let releases = &config.fullrepo.releases;
+        fullrepo_remote::release::parse_version(&releases.minimum_client).map_err(|error| {
+            anyhow::anyhow!("invalid fullrepo.releases.minimum-client: {error}")
+        })?;
+        ensure!(
+            releases.downloads_repository.is_empty()
+                || repositories::check_key(&releases.downloads_repository).is_ok(),
+            "fullrepo.releases.downloads-repository is not a repository key"
+        );
         let mcp = &mut config.fullrepo.mcp;
         if mcp.audience.is_empty() {
             mcp.audience = format!("{}/mcp", auth.public_base_url.trim_end_matches('/'));
@@ -185,6 +196,7 @@ impl AppState {
                     security::throttle,
                 )),
             )
+            .merge(downloads::routes())
             .route("/healthz", axum::routing::get(|| async { "ok" }))
             .method_not_allowed_fallback(method_not_allowed);
         let router = Router::new()

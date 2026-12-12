@@ -342,7 +342,7 @@ pub fn enroll(
             enroll_token: token.into(),
             public_key: encode_public(&key),
             kind: kind.into(),
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: crate::protocol::VERSION.into(),
             capabilities: tool::ALL.map(String::from).to_vec(),
             host: json!({"os":std::env::consts::OS,"arch":std::env::consts::ARCH}),
         }) {

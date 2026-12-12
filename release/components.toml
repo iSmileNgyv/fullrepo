@@ -1,0 +1,121 @@
+# FullRepo deployment metadata (S3.2). Checked by:
+#   cli/target/release/fullrepo-release components release/components.toml [--json]
+# Placeholders: {version} (product version, cli/Cargo.toml), {commit} (source commit), {url} (target URL).
+# Nothing here runs by itself: these are the commands a maintainer, a script, or a FullRepo native agent
+# session on the build machine (S3.1, start_execution) runs. See docs/RELEASES.md.
+
+schema = 1
+product = "fullrepo"
+version_file = "cli/Cargo.toml"
+
+[[components]]
+name = "server"
+kind = "service"
+description = "fullrepo-server (axum, PostgreSQL, blob volume) with the web UI built in"
+build = "docker build -f deploy/Dockerfile.server --build-arg FULLREPO_BUILD_VERSION={version} --build-arg FULLREPO_BUILD_COMMIT={commit} -t fullrepo:{commit} ."
+artifacts = ["docker image fullrepo:{commit} (built on the deployment host; not a download)"]
+compatibility = [
+  "Serves CLI and agent versions >= releases.minimum-client (FULLREPO_RELEASES_MINIMUM_CLIENT, advertised at /api/version)",
+  "Runner protocol 1 (fullrepo-runner::protocol::PROTOCOL); the agent handshake refuses other protocols",
+  "Schema: numbered migrations at start, plus the idempotent runner and release schemas, so the previous image keeps working on the same database",
+]
+version_check = "fullrepo-release status release/components.toml --target production (GET {url}/api/version: version = {version}, commit = {commit})"
+
+[[components]]
+name = "web"
+kind = "service"
+description = "Web UI (web/, Vite build), served by the server from /app/web"
+part_of = "server"
+version_check = "the server's /api/version (built into the same image)"
+
+[[components]]
+name = "cli"
+kind = "binary"
+description = "fr / fullrepo command-line client (fullrepo is a link to fr)"
+build = "release/build.sh {version} --cli"
+artifacts = ["dist/{version}/fr-{version}-<os>-<arch>.tar.gz", "dist/{version}/manifest.json", "dist/{version}/SHA256SUMS"]
+platforms = ["macos-arm64", "macos-x86_64", "linux-arm64", "linux-x86_64", "windows-x86_64"]
+distribution = [
+  "curl -fsSL {url}/install.sh | sh (macOS, Linux)",
+  "fr self-update [--channel beta] [--check] [--rollback]",
+  "Homebrew local tap fed from {url}/api/downloads/homebrew/fullrepo.rb",
+  "Manual download from {url}/api/downloads (Windows: tar -xzf)",
+]
+compatibility = [
+  "Needs a server >= compatibility.minimumServer of its release (default <major>.<minor>.0)",
+  "fr self-update refuses a release that does not fit the server unless --force",
+]
+version_check = "fr --version; fr self-update --check"
+
+[[components]]
+name = "agent"
+kind = "binary"
+description = "Native agent (fr agent), inside the CLI binary on macOS and Linux; not built on Windows"
+part_of = "cli"
+platforms = ["macos-arm64", "macos-x86_64", "linux-arm64", "linux-x86_64"]
+compatibility = ["Runner protocol 1", "Updated with the CLI; fr self-update restarts a running agent, whose commands continue"]
+version_check = "fr agent status (runs the installed fr); the server records the device's host and capabilities"
+
+[[components]]
+name = "vscode"
+kind = "extension"
+description = "VS Code extension (vscode/), works through the CLI"
+build = "release/build.sh {version} --vscode"
+artifacts = ["dist/{version}/fullrepo-vscode-<extension version>.vsix"]
+distribution = ["code --install-extension fullrepo-vscode-<version>.vsix", "Download from {url}/api/downloads"]
+compatibility = ["Needs the CLI >= the extension's minimum (package.json fullrepo.minimumCliVersion); warns otherwise", "VS Code >= 1.90"]
+version_check = "code --list-extensions --show-versions | grep fullrepo"
+
+[[targets]]
+name = "production"
+component = "server"
+description = "Production server, Docker Compose on the shared host (S1 convention: build on the host, back up, switch only the server service)"
+host = "lifehub (ssh), /srv/fullrepo"
+url = "https://fullrepo.iso.com.az"
+deploy = [
+  "ssh lifehub 'df -h / && docker image inspect fullrepo:latest --format {{.Id}}'   # space and the current image",
+  "git archive {commit} | ssh lifehub 'mkdir -p /srv/fullrepo/src.{commit} && tar -x -C /srv/fullrepo/src.{commit}'",
+  "ssh lifehub 'cd /srv/fullrepo/src.{commit} && docker build -f deploy/Dockerfile.server --build-arg FULLREPO_BUILD_VERSION={version} --build-arg FULLREPO_BUILD_COMMIT={commit} -t fullrepo:{commit} .'",
+  "ssh lifehub 'docker tag fullrepo:latest fullrepo:prev'   # rollback image",
+  "Back up the database (pg_dump -Fc) and the blob volume (includes release assets under .releases/) into /srv/fullrepo/backups/fullrepo-<UTC>-pre-{commit}/ with SHA256SUMS (deploy/README.md, Backup and restore)",
+  "Set new variables in /srv/fullrepo/.env (S3.2: FULLREPO_RELEASES_DOWNLOADS_REPOSITORY=<key>, optional FULLREPO_RELEASES_MINIMUM_CLIENT)",
+  "ssh lifehub 'docker tag fullrepo:{commit} fullrepo:latest && cd /srv/fullrepo && docker compose up -d --no-deps --no-build --force-recreate server'",
+]
+health = [
+  "docker inspect fullrepo-server: health healthy, 0 restarts, no error lines in the log",
+  "GET {url}/healthz = 200",
+  "GET {url}/api/version: version = {version}, commit = {commit}",
+  "Anonymous GET {url}/api/auth/self and POST {url}/mcp = 401",
+  "GET {url}/runner/v1 with a WebSocket upgrade = 101 (runners on)",
+  "GET {url}/api/downloads = 200 when a downloads repository is set, else 404 downloads_disabled",
+  "Every other container on the host unchanged (name, image, ID, state)",
+]
+rollback = [
+  "ssh lifehub 'docker tag fullrepo:prev fullrepo:latest && cd /srv/fullrepo && docker compose up -d --no-deps --no-build --force-recreate server'",
+  "Remove the variables added for this version from .env (older images ignore unknown variables, so this is optional)",
+  "Only if data is damaged: stop server, restore database.dump and blobs.tar.gz from the pre-{commit} backup, start",
+]
+notes = [
+  "The host is shared with other projects: no global prune, only FullRepo's own images and containers",
+  "S3.2 adds no numbered migration; the previous image works on the same database",
+]
+
+[[targets]]
+name = "downloads"
+component = "cli"
+description = "Publish CLI and extension artifacts as a release of the server's downloads repository"
+url = "https://fullrepo.iso.com.az"
+deploy = [
+  "release/build.sh {version}   # dist/{version}: archives, VSIX, manifest.json, SHA256SUMS",
+  "cli/target/release/fullrepo-release verify dist/{version}",
+  "cli/target/release/fullrepo-release publish dist/{version} --server {url} --repository <downloads repository>",
+]
+health = [
+  "GET {url}/api/downloads/manifest?version={version}: every artifact listed with size and sha256",
+  "GET {url}/api/downloads/resolve?os=<os>&arch=<arch>&channel=<channel> names {version}",
+  "fr self-update --check on a device: Available {version}, Fits yes",
+]
+rollback = [
+  "DELETE {url}/api/repositories/<downloads repository>/releases/{version}/publish   # withdraw: the previous release is current again",
+  "On devices that already updated: fr self-update --rollback (keeps the replaced binary as fr.previous)",
+]

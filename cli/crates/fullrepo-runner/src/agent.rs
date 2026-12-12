@@ -35,6 +35,9 @@ pub enum Exit {
     Revoked,
     /// Another process connected with this identity.
     Replaced,
+    /// Left without stopping anything (`fr agent restart`): commands keep running under their
+    /// supervisors and the next agent process takes them over, as after a crash.
+    Detached,
 }
 
 struct Job {
@@ -100,6 +103,16 @@ fn load_seen(config: &Config) -> HashMap<JobRef, DateTime<Utc>> {
 }
 
 pub async fn run(config: Config, key: SigningKey, stop: CancellationToken) -> Result<Exit> {
+    run_with(config, key, stop, CancellationToken::new()).await
+}
+
+/// [`run`], and `detach` ends the agent with [`Exit::Detached`].
+pub async fn run_with(
+    config: Config,
+    key: SigningKey,
+    stop: CancellationToken,
+    detach: CancellationToken,
+) -> Result<Exit> {
     let sandbox = Sandbox::new(config.runner_id.clone(), config.policy.clone());
     let native_kind = config.kind == identity::NATIVE;
     #[cfg(not(unix))]
@@ -168,6 +181,7 @@ pub async fn run(config: Config, key: SigningKey, stop: CancellationToken) -> Re
         let connected = Instant::now();
         let end = tokio::select! {
             () = stop.cancelled() => break Exit::Stopped,
+            () = detach.cancelled() => break Exit::Detached,
             end = agent.clone().connection() => end,
         };
         match end {
@@ -185,10 +199,14 @@ pub async fn run(config: Config, key: SigningKey, stop: CancellationToken) -> Re
             base.min(60_000) * (80 + u64::from(Utc::now().timestamp_subsec_nanos() % 41)) / 100;
         tokio::select! {
             () = stop.cancelled() => break Exit::Stopped,
+            () = detach.cancelled() => break Exit::Detached,
             () = tokio::time::sleep(Duration::from_millis(wait / 2)) => {}
         }
     };
     reaper.abort();
+    if exit == Exit::Detached {
+        return Ok(exit);
+    }
     #[cfg(unix)]
     if let Some(native) = &agent.native {
         // Marked interrupted before anything else sees them end.
@@ -468,7 +486,7 @@ impl Agent {
                             send!(Message::Auth {
                                 runner_id: id.clone(),
                                 signature,
-                                version: env!("CARGO_PKG_VERSION").into(),
+                                version: crate::protocol::VERSION.into(),
                                 capabilities,
                             });
                         }

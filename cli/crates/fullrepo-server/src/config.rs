@@ -58,6 +58,7 @@ pub struct Fullrepo {
     pub web: Web,
     pub webhooks: Webhooks,
     pub runners: Runners,
+    pub releases: Releases,
     /// Grace period after SIGTERM/SIGINT before the process exits even if a task does not stop.
     pub shutdown_timeout_ms: u64,
 }
@@ -79,6 +80,7 @@ impl Default for Fullrepo {
             web: Web::default(),
             webhooks: Webhooks::default(),
             runners: Runners::default(),
+            releases: Releases::default(),
             shutdown_timeout_ms: 10_000,
         }
     }
@@ -423,6 +425,29 @@ impl Default for Runners {
     }
 }
 
+/// Release assets and public downloads (S3.2).
+#[derive(Clone, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Releases {
+    /// The repository whose releases are published without sign-in at `/api/downloads` and
+    /// `/install.sh`. Empty: no public downloads.
+    pub downloads_repository: String,
+    /// Largest release asset accepted.
+    pub max_asset_bytes: u64,
+    /// The oldest CLI and agent version this server works with, advertised at `/api/version`.
+    pub minimum_client: String,
+}
+
+impl Default for Releases {
+    fn default() -> Self {
+        Self {
+            downloads_repository: String::new(),
+            max_asset_bytes: 512 * 1024 * 1024,
+            minimum_client: "0.1.0".into(),
+        }
+    }
+}
+
 pub fn duration(raw: &str) -> Result<Duration> {
     let unit_at = raw
         .find(|ch: char| !ch.is_ascii_digit())
@@ -531,6 +556,9 @@ impl Config {
             "FULLREPO_RUNNERS_MAX_EXECUTIONS_PER_MINUTE" => config.fullrepo.runners.max_executions_per_minute,
             "FULLREPO_RUNNERS_RETENTION_DAYS" => config.fullrepo.runners.retention_days,
             "FULLREPO_RUNNERS_NATIVE_ENABLED" => config.fullrepo.runners.native_enabled,
+            "FULLREPO_RELEASES_DOWNLOADS_REPOSITORY" => config.fullrepo.releases.downloads_repository,
+            "FULLREPO_RELEASES_MAX_ASSET_BYTES" => config.fullrepo.releases.max_asset_bytes,
+            "FULLREPO_RELEASES_MINIMUM_CLIENT" => config.fullrepo.releases.minimum_client,
             "FULLREPO_RATE_LIMITS_LOGIN" => config.fullrepo.rate_limits.login,
             "FULLREPO_RATE_LIMITS_CONCURRENT_UPLOADS" => config.fullrepo.rate_limits.concurrent_uploads,
             "FULLREPO_MCP_AUDIENCE" => config.fullrepo.mcp.audience,

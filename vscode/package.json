@@ -2,7 +2,7 @@
   "name": "fullrepo-vscode",
   "displayName": "FullRepo",
   "description": "FullRepo source control for VS Code: changes, staging, diffs, history, branches, push/pull (all through the fullrepo CLI)",
-  "version": "0.4.3",
+  "version": "0.5.0",
   "publisher": "iSmileNgyv",
   "icon": "images/icon.png",
   "license": "MIT",
@@ -12,6 +12,9 @@
   },
   "engines": {
     "vscode": "^1.90.0"
+  },
+  "fullrepo": {
+    "minimumCliVersion": "0.1.0"
   },
   "categories": [
     "SCM Providers"

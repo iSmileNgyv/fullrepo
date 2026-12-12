@@ -109,6 +109,11 @@ fn release_shape() -> T {
         ("message", T::OptStr),
         ("snapshotCommitId", T::Str),
         ("createdBy", T::OptStr),
+        ("channel", T::Str),
+        ("compatibility", T::Any),
+        ("sourceCommit", T::OptStr),
+        ("publishedAt", T::OptDt),
+        ("assets", arr(T::Any)),
         ("createdAt", T::Dt),
         (
             "tasks",

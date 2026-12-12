@@ -5,7 +5,8 @@ import * as vscode from 'vscode';
 import { createTwoFilesPatch } from 'diff';
 import { chunk, CliBytes, CliNotFoundError, CliResult, cliBinary, runBytes, runText } from './cli';
 import {
-    BranchList, Change, Commit, FileChange, Kind, Status, letter, parseBranches, parseCommit, parseLog, parseStatus, remoteShortName,
+    BranchList, Change, Commit, FileChange, Kind, Status, cliVersion, compareVersions, letter, parseBranches, parseCommit, parseLog,
+    parseStatus, remoteShortName,
 } from './model';
 
 /*
@@ -53,10 +54,30 @@ function setBusyContext() {
 }
 const delay = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 
+/** Set at activation from package.json (`fullrepo.minimumCliVersion`). */
+let minimumCli: string | undefined;
+let checkedCli: string | undefined;
+
+/** Warns once per binary when the CLI is older than this extension needs; it still runs. */
+async function checkCliVersion(bin: string): Promise<void> {
+    if (!minimumCli || checkedCli === bin) { return; }
+    checkedCli = bin;
+    const r = await runText(bin, os.tmpdir(), ['--version']);
+    const version = cliVersion(r.stdout);
+    const order = version ? compareVersions(version, minimumCli) : undefined;
+    out.appendLine(`CLI ${bin}: ${version ?? 'unknown version'} (extension needs ${minimumCli} or newer)`);
+    if (order !== undefined && order < 0) {
+        void vscode.window.showWarningMessage(`FullRepo: the CLI at ${bin} is ${version}; this extension needs ${minimumCli} or newer. `
+            + 'Update it with "fr self-update" or from your FullRepo server\'s downloads.');
+    }
+}
+
 async function binary(): Promise<string> {
     const configured = vscode.workspace.getConfiguration('fullrepo').get<string>('cliPath')?.trim() ?? '';
     try {
-        return await cliBinary(configured);
+        const bin = await cliBinary(configured);
+        void checkCliVersion(bin);
+        return bin;
     } catch (e) {
         if (e instanceof CliNotFoundError && !cliErrorShown) {
             cliErrorShown = true;
@@ -624,6 +645,7 @@ async function generateMessage(scm: ScmRepo) {
 // ---------------------------------------------------------------- activate
 
 export async function activate(context: vscode.ExtensionContext) {
+    minimumCli = (context.extension.packageJSON as { fullrepo?: { minimumCliVersion?: string } }).fullrepo?.minimumCliVersion;
     const docs = new DocumentProvider();
     const model = new Model(docs);
     context.subscriptions.push(

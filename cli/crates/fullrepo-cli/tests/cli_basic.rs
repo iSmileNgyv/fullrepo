@@ -385,3 +385,19 @@ fn symlinks_are_not_tracked() {
     t.ok(&["add", "-A"]);
     assert_eq!(t.status_short(), "A  real\n");
 }
+
+#[test]
+fn settings_directory_is_not_a_repository() {
+    // `~/.fullrepo` holds credentials and update settings only; below it, fr reports "not a
+    // repository" instead of "corrupted repository: .fullrepo/HEAD is missing".
+    let t = TestRepo::bare();
+    t.write(".fullrepo/credentials.json", "{}");
+    t.write("project/file.txt", "x");
+    let o = t.run_in(&t.p("project"), &["status"]);
+    assert_eq!(o.code, 128, "{}", o.stderr);
+    assert!(o.stderr.contains("not a fullrepo repository"), "{}", o.stderr);
+    // A real repository below it is still found.
+    t.run_in(&t.p("project"), &["init"]);
+    let o = t.run_in(&t.p("project"), &["status"]);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+}

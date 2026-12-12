@@ -1,7 +1,7 @@
-# S3.1 deployment and rollback plan (prepared, not executed)
+# S3.1 deployment and rollback plan
 
-Status 2026-12-12: **executed** (record below); S3.1 is accepted on macOS and Linux. Nothing is deployed or merged. Execute only after the owner approves; the next milestone
-is real ChatGPT Plus usage through FullRepo MCP and the native agent on the owner's Mac.
+Status 2026-12-12: **executed** ([record below](#deployment-record-2026-12-12)) and accepted in production with ChatGPT
+Plus ([S3.1 report](AI-CODING-S3.1-REPORT.md#production-acceptance-with-chatgpt-plus)).
 
 ## What changes in production
 
@@ -126,4 +126,4 @@ Shared project files are never deleted by any of these steps.
 | Mac | `fr` release build of `6d087bf` in `~/.local/bin` (old binaries kept as `*.20261202`); device `rnr_0JWRN790J6TEEXB8MWMEW2W7A6` enrolled through the device sign-in, connected, `backend:native`, `restriction:none` |
 | Rollback | Ready: `fullrepo:prev` = `570f5370349f` (`010c3e4`, S1), `fullrepo:ed24115` = `3b7838fa1608`; backup above; flag-off steps in [Rollback](#rollback) |
 
-Next: the owner's ChatGPT Plus acceptance, [AI-CODING-S3.1-CHATGPT-ACCEPTANCE.md](AI-CODING-S3.1-CHATGPT-ACCEPTANCE.md).
+ChatGPT Plus acceptance ([prompt](AI-CODING-S3.1-CHATGPT-ACCEPTANCE.md)): passed 10/10, 62/62 tools, [S3.1 report](AI-CODING-S3.1-REPORT.md#production-acceptance-with-chatgpt-plus).
