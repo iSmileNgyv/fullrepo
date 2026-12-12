@@ -11,6 +11,6 @@ docker run --rm --name "$RID-build" --label "fullrepo.s2-acceptance=$RID" --cpus
     cargo build --locked --release -p fullrepo-runner -p fullrepo-server
     cargo test --locked -p fullrepo-server --test workspaces --no-run 2>&1 | tail -2'
 # The new binary replaces the old one in the list run-tests.sh reads.
-new=$(ls -t "$ROOT"/src/cli/target/debug/build/fullrepo-server/*/out/workspaces-* | head -1)
+new=$(ls -t "$ROOT"/src/cli/target/debug/build/fullrepo-server/*/out/workspaces-* | grep -v '\.d$' | head -1)
 awk -F'\t' -v OFS='\t' -v new="$new" '$3=="workspaces"{$1=new} {print}' "$ROOT/src/tests-cli.txt" > "$ROOT/src/tests-cli.tmp"
 mv "$ROOT/src/tests-cli.tmp" "$ROOT/src/tests-cli.txt"
