@@ -1,0 +1,104 @@
+
+running 6 tests
+test a_killed_runner_process_recovers_and_expired_workspaces_are_removed ... 2026-12-11T22:37:14.902813Z  INFO fullrepo_runner::agent: connected runner="rnr_7Y7YJK1RXD0WQ2K8HQQ2GVA1PC"
+2026-12-11T22:37:22.125051Z  INFO fullrepo_runner::agent: connected runner="rnr_7Y7YJK1RXD0WQ2K8HQQ2GVA1PC"
+[evidence] SIGKILL of the runner: files recovered, orphaned command stopped, execution lost
+[evidence] TTL: the one-minute workspace was removed, the other one stayed
+ok
+test a_runner_follows_a_hub_key_change_and_rotates_its_own_key ... [evidence] hub key and runner key: hub key adopted from the endorsement; runner key rotated; old key 4401; work continued
+ok
+test another_user_gets_nothing_even_with_full_repository_rights ... [evidence] B list_runners: {"runners":[]}
+[evidence] refused: get_workspace -> workspace_not_found
+[evidence] refused: read_workspace_file -> workspace_not_found
+[evidence] refused: write_workspace_file -> workspace_not_found
+[evidence] refused: start_execution -> workspace_not_found
+[evidence] refused: get_execution -> execution_not_found
+[evidence] refused: get_execution_logs -> execution_not_found
+[evidence] refused: cancel_execution -> execution_not_found
+[evidence] refused: destroy_workspace -> workspace_not_found
+[evidence] refused: get_workspace -> workspace_not_found
+[evidence] refused: read_workspace_file -> workspace_not_found
+[evidence] refused: write_workspace_file -> workspace_not_found
+[evidence] refused: start_execution -> workspace_not_found
+[evidence] refused: get_execution -> execution_not_found
+[evidence] refused: get_execution_logs -> execution_not_found
+[evidence] refused: cancel_execution -> execution_not_found
+[evidence] refused: destroy_workspace -> workspace_not_found
+[evidence] B create_workspace on A's runner: runner_not_found
+[evidence] revoked token: token 2 -> HTTP 401
+[evidence] revoked runner: disconnected, sandboxes removed, reconnect refused
+ok
+test failing_tests_are_fixed_through_mcp ... [evidence] workspace: {"id":"wsp_5GSA854N0AG5PCX16ZS6FBMX4K","status":"ready","profile":"python","runner":{"id":"rnr_3ME87YD2BAT6V0BMBM5NQT9MTP","name":"test runner","status":"online"},"limits":{"cpus":1.0,"pids":64,"disk_mb":16,"memory_mb":256},"error":null,"network":"none","createdAt":"2026-12-11T22:38:57.270Z","expiresAt":"2026-12-11T23:38:57.270Z"}
+[evidence] first run: {"id":"job_3BCJ3M9920MQM79DJ0T9JT27XX","workspaceId":"wsp_5GSA854N0AG5PCX16ZS6FBMX4K","status":"completed","exitCode":1,"command":"python3 -m unittest -v test_calculator","error":null,"durationMs":2466,"logBytes":528,"logTruncated":false,"cancelRequested":false,"createdAt":"2026-12-11T22:39:05.147Z","finishedAt":"2026-12-11T22:39:08.557Z","logTail":"test_add (test_calculator.CalculatorTest.test_add) ... FAIL\n\n======================================================================\nFAIL: test_add (test_calculator.CalculatorTest.test_add)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/workspace/test_calculator.py\", line 7, in test_add\n    self.assertEqual(add(2, 3), 5)\nAssertionError: -1 != 5\n\n----------------------------------------------------------------------\nRan 1 test in 0.001s\n\nFAILED (failures=1)\n"}
+[evidence] second run: {"id":"job_3771A20RQZZVVHEM29KVCF28NZ","workspaceId":"wsp_5GSA854N0AG5PCX16ZS6FBMX4K","status":"completed","exitCode":0,"command":"python3 -m unittest -v test_calculator","error":null,"durationMs":1188,"logBytes":155,"logTruncated":false,"cancelRequested":false,"createdAt":"2026-12-11T22:39:12.670Z","finishedAt":"2026-12-11T22:39:14.363Z","logTail":"test_add (test_calculator.CalculatorTest.test_add) ... ok\n\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nOK\n"}
+[evidence] runner restart: workspace files recovered
+[evidence] audit: [("execution.start", 2), ("mcp:destroy_workspace", 1), ("mcp:get_execution", 2), ("mcp:get_execution_logs", 1), ("mcp:read_workspace_file", 5), ("mcp:start_execution", 4), ("mcp:write_workspace_file", 4), ("runner.connect", 2), ("runner.enrollment", 1), ("workspace.create", 1), ("workspace.destroy", 1)]
+ok
+test the_sandbox_holds ... [evidence] workspace limit of the runner: "runner_full: This runner allows 2 workspaces"
+[evidence] path traversal: 6 forms refused for read and write
+[evidence] symlinks: file, directory and relative links refused; FIFO refused without hanging
+[evidence] inside the sandbox: 
+uid=10001 gid=10001 groups=10001
+caps CapEff: 0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+ls: cannot access '/tmp/.tmpIjqkp1/state': No such file or directory
+ls: cannot access '/Users': No such file or directory
+ls: cannot access '/home/*': No such file or directory
+ls: cannot access '/var/run/docker.sock': No such file or directory
+ls: cannot access '/run/docker.sock': No such file or directory
+HOSTNAME=workspace
+HOME=/tmp
+GPG_KEY=7169605F62C751356D054A26A821E680E5FA6305
+PYTHON_SHA256=c08bc65a81971c1dd5783182826503369466c7e67374d1646519adf05207b684
+PATH=/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+LANG=C.UTF-8
+PYTHON_VERSION=3.12.13
+PWD=/workspace
+overlay / overlay ro,relatime,lowerdir=/var/tmp/frs2-20261212-a969/home/a/.local/share/docker/containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/18/fs:/var/tmp/frs2-20261212-a969/home/a/.local/share/docker/containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/5/fs:/var/tmp/frs2-20261212-a969/home/a/.local/share/docker/containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/4/fs:/var/tmp/frs2-20261212-a969/home/a/.local/share/docker/containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/3/fs:/var/tmp/frs2-20261212-a969/home/a/.local/share/docker/containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/2/fs,upperdir=/var/tmp/frs2-20261212-a969/home/a/.local/share/docker/containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/19/fs,workdir=/var/tmp/frs2-20261212-a969/home/a/.local/share/docker/containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/19/work,redirect_dir=nofollow,userxattr 0 0
+tmpfs /dev tmpfs rw,nosuid,size=65536k,mode=755,uid=997,gid=988,inode64 0 0
+shm /dev/shm tmpfs rw,nosuid,nodev,noexec,relatime,size=8192k,uid=997,gid=988,inode64 0 0
+tmpfs /tmp tmpfs rw,nosuid,nodev,noexec,relatime,size=16384k,uid=997,gid=988,inode64 0 0
+tmpfs /workspace tmpfs rw,nosuid,nodev,noexec,relatime,size=16384k,mode=700,uid=1000010000,gid=1000010000,inode64 0 0
+/dev/sda1 /etc/resolv.conf ext4 ro,relatime,discard,errors=remount-ro,commit=30 0 0
+/dev/sda1 /etc/hostname ext4 ro,relatime,discard,errors=remount-ro,commit=30 0 0
+/dev/sda1 /etc/hosts ext4 ro,relatime,discard,errors=remount-ro,commit=30 0 0
+udev /dev/null devtmpfs rw,nosuid,relatime,size=12284664k,nr_inodes=3071166,mode=755,inode64 0 0
+udev /dev/random devtmpfs rw,nosuid,relatime,size=12284664k,nr_inodes=3071166,mode=755,inode64 0 0
+udev /dev/full devtmpfs rw,nosuid,relatime,size=12284664k,nr_inodes=3071166,mode=755,inode64 0 0
+udev /dev/tty devtmpfs rw,nosuid,relatime,size=12284664k,nr_inodes=3071166,mode=755,inode64 0 0
+udev /dev/zero devtmpfs rw,nosuid,relatime,size=12284664k,nr_inodes=3071166,mode=755,inode64 0 0
+udev /dev/urandom devtmpfs rw,nosuid,relatime,size=12284664k,nr_inodes=3071166,mode=755,inode64 0 0
+tmpfs /proc/acpi tmpfs ro,relatime,uid=997,gid=988,inode64 0 0
+udev /proc/interrupts devtmpfs rw,nosuid,relatime,size=12284664k,nr_inodes=3071166,mode=755,inode64 0 0
+udev /proc/kcore devtmpfs rw,nosuid,relatime,size=12284664k,nr_inodes=3071166,mode=755,inode64 0 0
+udev /proc/keys devtmpfs rw,nosuid,relatime,size=12284664k,nr_inodes=3071166,mode=755,inode64 0 0
+udev /proc/latency_stats devtmpfs rw,nosuid,relatime,size=12284664k,nr_inodes=3071166,mode=755,inode64 0 0
+tmpfs /proc/scsi tmpfs ro,relatime,uid=997,gid=988,inode64 0 0
+udev /proc/timer_list devtmpfs rw,nosuid,relatime,size=12284664k,nr_inodes=3071166,mode=755,inode64 0 0
+tmpfs /sys/firmware tmpfs ro,relatime,uid=997,gid=988,inode64 0 0
+touch: cannot touch '/usr/x': Read-only file system
+touch: cannot touch '/etc/x': Read-only file system
+lo
+OSError: [Errno 101] Network is unreachable
+socket.gaierror: [Errno -3] Temporary failure in name resolution
+6
+
+[evidence] memory limit: 400 MB in a 256 MB workspace -> exit 137
+[evidence] disk limit: 40 MB into a 16 MB workspace -> No space left on device
+[evidence] log limit: 5 MB of output -> 65536 bytes kept
+[evidence] cgroup cpu.max pids.max memory.max memory.swap.max: "100000 100000\n64\n268435456\n0\n"
+[evidence] timeout: timed_out after "timeout: The execution reached its time limit"; detached process stopped (5 5)
+[evidence] fork bomb: "timed_out"; processes before and after: "5\n"
+[evidence] cancellation: {"id":"job_2V696NEEFCBBQT1VA1BT1QAJDQ","workspaceId":"wsp_2DQ7RKRB0M1WTXXNH4HBGT3Y70","status":"cancelled","exitCode":null,"command":"echo begun; sleep 100","error":"cancelled: The execution was cancelled","durationMs":null,"logBytes":6,"logTruncated":false,"cancelRequested":true,"createdAt":"2026-12-11T22:40:14.925Z","finishedAt":"2026-12-11T22:40:16.992Z"}
+[evidence] cleanup: destroyed workspace gone, the other one intact
+ok
+test two_users_with_their_own_runners_and_engines_stay_apart ... [evidence] runner A as its owner sees it: {"id":"rnr_4QJQD8JRAB34TSTYBZ6V26YMNP","name":"test runner","status":"online","host":{"os":"linux","arch":"x86_64"},"version":"0.1.0","createdAt":"2026-12-11T22:40:28.596Z","lastSeenAt":"2026-12-11T22:40:30.059Z","connected":true,"isolation":{"engine":"rootless","runtime":"runc","network":"none"},"keyRotatedAt":null,"pausedAt":null,"repositories":["rbf79a8b10ed14921b66010a01172873e"]}
+[evidence] B naming A's repository: permission_denied
+[evidence] cross-user: B: runner_not_found, workspace_not_found x5, execution_not_found x3
+[evidence] second runner on A's engine: This container engine holds workspaces of another runner (rnr_4QJQD8JRAB34TSTYBZ6V26YMNP); give each runner its own engine or set allow_shared_engine
+[evidence] processes after a failed and a timed-out execution: /bin/sh -c while :; do sleep 3600 & wait; done  | sleep 3600  | /bin/sh -c for p in /proc/[0-9]*; do tr '\0' ' ' < $p/cmdline 2>/dev/null; echo; done  | 
+ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 227.48s
+

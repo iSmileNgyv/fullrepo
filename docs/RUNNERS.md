@@ -26,8 +26,8 @@ Rootless engines are the supported setup. A rootful engine directly on the host 
 Every workspace is one container, created with:
 
 `--network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --user=10001:10001 --pull=never`, memory with
-swap equal to memory, CPU quota, PID limit, `nofile` and `core` ulimits, a size-limited `tmpfs` `/workspace` (in memory, counted
-towards the memory limit) and `/tmp`; no bind mounts, volumes, devices,
+swap equal to memory, CPU quota, PID limit, `nofile` and `core` ulimits, a size-limited `tmpfs` `/workspace` and `/tmp` (in memory, counted
+towards the memory limit, `noexec` by the engine's default, so compiled binaries cannot run there until S3); no bind mounts, volumes, devices,
 host namespaces or engine socket.
 
 After creating it, the runner reads the container back from the engine (`docker inspect`) and compares every one of these

@@ -1,0 +1,19 @@
+test a_killed_runner_process_recovers_and_expired_workspaces_are_removed ... ignored, needs a container engine and the built fullrepo-runner binary
+test a_runner_follows_a_hub_key_change_and_rotates_its_own_key ... ignored, needs a container engine
+test a_runner_replaces_its_key_and_the_old_key_stops_working ... ok
+test another_user_gets_nothing_even_with_full_repository_rights ... ignored, needs a container engine
+test a_new_hub_key_is_handed_over_by_the_previous_one ... ok
+test a_runner_without_a_sandbox_connects_but_gets_no_work ... ok
+test failing_tests_are_fixed_through_mcp ... ignored, needs a container engine
+test linux_acceptance_with_runner_processes_of_two_os_users ... ignored, needs the S2 acceptance host: two OS users with rootless engines and the release runner
+test a_lost_execution_is_reported_and_the_expired_workspace_ends ... ok
+test enrollment_is_for_people_once_and_for_repositories_they_can_change ... ok
+test executions_are_rate_limited_and_old_records_are_removed ... ok
+test the_sandbox_holds ... ignored, needs a container engine
+test runners_cannot_impersonate_or_touch_each_others_jobs ... ok
+test two_users_with_their_own_runners_and_engines_stay_apart ... ignored, needs two separate container engines: FULLREPO_TEST_ENGINE and FULLREPO_TEST_ENGINE_B
+test only_the_owner_pauses_a_runner_or_changes_its_repositories ... ok
+test the_feature_is_off_by_default ... ok
+test tools_are_listed_with_annotations_and_the_image_probe_hides_its_answer ... ok
+test unaccepted_executions_fail_and_withdrawn_access_ends_running_work ... ok
+test result: ok. 11 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 21.06s

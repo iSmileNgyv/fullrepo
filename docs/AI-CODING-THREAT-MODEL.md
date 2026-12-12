@@ -111,8 +111,8 @@ and [tests/workspaces.rs](../cli/crates/fullrepo-server/tests/workspaces.rs).
 | Credential | Issuance | Storage and scope | Expiry and revocation |
 | --- | --- | --- | --- |
 | Enrollment token (`fre_`) | `POST /api/runners/enrollments`, SSO user with `push` (`implemented (S0)`) | Server hash + CLI input; PATs rejected (`403`) | 15 min TTL, single-use (`401` on reuse) |
-| Runner Ed25519 key | Generated on runner during `enroll` (`implemented (S0)`) | Private key on runner host; pubkey on server | `DELETE /api/runners/{id}` -> `4401` + wipe |
-| Hub signing key | `FULLREPO_RUNNERS_SIGNING_KEY`, 32-byte Base64 (`implemented (S0)`) | Server env only; signs `job.assign` | Manual rotation (`planned` rotation runbook) |
+| Runner Ed25519 key | Generated on runner during `enroll` (`implemented (S0)`) | Private key on runner host; pubkey on server | `DELETE /api/runners/{id}` -> `4401` + wipe; rotation by request or after 30 days (`implemented (S2)`) |
+| Hub signing key | `FULLREPO_RUNNERS_SIGNING_KEY`, 32-byte Base64 (`implemented (S0)`) | Server env only; signs `job.assign` | Rotation without re-enrolling: previous key endorses the new one (`implemented (S2)`, [RUNNERS.md](RUNNERS.md#hub-signing-key-rotation)) |
 | MCP tokens (JWT, `fr_`, task) | Keycloak SSO (`existing`); task token scoped to 1 repo/branch | Client only; never passed to runner or sandbox | Expiry + parent/child revocation -> `401` |
 | Publication credentials | Server-side commit/branch/PR via REST (`existing`, MCP `planned` S1) | Stay on server outside sandbox (`planned` S3) | Governed by existing repo perms and gates |
 
@@ -184,8 +184,8 @@ Runners refuse engines without cgroup limits or seccomp, and rootful host engine
 - [ ] Replace tmpfs `/workspace` with a quota-enforced volume so compiled binaries run without exhausting RAM.
 - [ ] Remove the Python runtime dependency from `file_helper.py` while keeping `O_NOFOLLOW` traversal checks.
 - [ ] Deploy per-workspace egress proxy with explicit allowlist; test blocks on private IPs and metadata endpoints.
-- [ ] Persist recent job IDs across runner restarts to close the 25 s replay window.
-- [ ] Add execution-level rate limits and multi-instance gateway revocation propagation.
+- [x] ~~Persist recent job IDs across runner restarts~~: done in S2.
+- [ ] Execution-cost limits (S2 has a per-user count per minute) and multi-instance gateway revocation propagation.
 
 ### S4: browser verification and hardened isolation (`planned`)
 - [ ] Integrate AI Hub Playwright browser-runner with per-run context, sandboxing, and same-origin enforcement.

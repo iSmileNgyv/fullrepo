@@ -1,0 +1,19 @@
+/var/tmp/frs2-20261212-a969/src/cli/target/debug/build/fullrepo-server/07cf55ff70f22761/out/workspaces-07cf55ff70f22761	/var/tmp/frs2-20261212-a969/src/cli/crates/fullrepo-server	workspaces	test
+== workspaces (test)
+exit=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 37.89s
+[evidence] enrollment credentials: invalid 401, expired 401, used twice 401, valid enrolled as two OS users
+[evidence] state directories: drwx------ frs220261212a969a /var/tmp/frs2-20261212-a969/home/a/state-1964347
+drwx------ frs220261212a969b /var/tmp/frs2-20261212-a969/home/b/state-1964347
+[evidence] B on A's state and engine: cat: /var/tmp/frs2-20261212-a969/home/a/state-1964347/identity.key: Permission denied / permission denied while trying to connect to the docker API at unix:///run/user/997/docker.sock
+[evidence] runner A check: {"cgroup":"2","engine":"rootless","network":"none","runtime":"runc"}
+[evidence] host view of A's workspace PID 1: 1000010000 1000010+ /bin/sh -c while :; do sleep 3600 & wait; done
+[evidence] process limit: /bin/sh: 0: Cannot fork
+[evidence] limits via the runner binary: memory 137, processes capped, disk full, timeout
+[evidence] runner killed during a command: execution lost, not repeated; runner back, files kept, orphan stopped
+[evidence] revoked runner: process exited (exit status: 1), sandbox removed, restart refused (exit status: 1)
+[evidence] cleanup: frs220261212a969a ""
+[evidence] cleanup: frs220261212a969b ""
+[evidence] feature off: enroll 404 for the API and for the runner binary
+test linux_acceptance_with_runner_processes_of_two_os_users ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 37.89s
