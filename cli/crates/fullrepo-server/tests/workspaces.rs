@@ -308,9 +308,9 @@ impl Runner {
     }
 
     /// Stops the process and removes what it created.
-    async fn finish(self) {
+    async fn finish(mut self) {
         self.stop.cancel();
-        let _ = tokio::time::timeout(Duration::from_secs(30), self.task).await;
+        let _ = tokio::time::timeout(Duration::from_secs(30), &mut self.task).await;
         let sandbox = Sandbox::new(self.id.clone(), self.policy.clone());
         for workspace in sandbox.list().await.unwrap() {
             sandbox.destroy(&workspace.id).await.unwrap();
@@ -2125,6 +2125,26 @@ async fn the_sandbox_holds() {
     assert_eq!(runner.config().policy.max_workspaces, 2);
     runner.finish().await;
     server.close().await;
+}
+
+/// A failed test leaves no sandbox behind for the next one (a strict runner refuses an engine
+/// that holds another runner's sandboxes).
+impl Drop for Runner {
+    fn drop(&mut self) {
+        self.stop.cancel();
+        let mut command = std::process::Command::new("sh");
+        command.args([
+            "-c",
+            &format!(
+                "docker ps -aq --filter label=fullrepo.runner={} | xargs -r docker rm -f",
+                self.id
+            ),
+        ]);
+        if !self.policy.engine_host.is_empty() {
+            command.env("DOCKER_HOST", &self.policy.engine_host);
+        }
+        let _ = command.output();
+    }
 }
 
 /// Ends the process also when the test fails.
@@ -4145,7 +4165,7 @@ async fn develop_test_build_and_commit_in_python_node_rust_and_php() {
         .await;
     assert_eq!(
         changes["changes"],
-        json!([{"path":"py/calculator.py","status":"modified","size":33,
+        json!([{"path":"py/calculator.py","status":"modified","size":32,
             "hash":protocol::sha256_hex(b"def add(a, b):\n    return a + b\n")}]),
         "{changes}"
     );
@@ -4314,13 +4334,18 @@ async fn workspace_files_never_lead_outside_and_workspaces_stay_apart() {
         )
         .await;
     assert_eq!(found["matches"], json!([]), "search does not follow links");
+    // Checked by the runner where the command starts: the execution fails, nothing runs.
     let link = client
-        .refused(
-            "start_execution",
-            json!({"workspaceId":id,"command":"pwd","workingDirectory":"etc-link"}),
-        )
+        .execute(&id, json!({"command":"pwd","workingDirectory":"etc-link"}))
         .await;
-    assert_eq!(link, "invalid_working_directory");
+    assert_eq!(link["status"], "failed", "{link}");
+    assert!(
+        link["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("invalid_working_directory: etc-link: Symbolic links are not followed"),
+        "{link}"
+    );
     let inside = client
         .execute(&id, json!({"command":"pwd","workingDirectory":"real"}))
         .await;
