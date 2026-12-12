@@ -1,0 +1,3 @@
+Host state before setup and after teardown of frs3-20261212-d902 (lists kept off the repository: they name other projects' resources).
+containers 64, volumes 40, networks 36, images 108, running services 30 before and after; diff before/after: empty for all five.
+After teardown: no frs3-20261212-d902 user, directory, systemd unit, process, container, script or snapshot file. Disk 48 % before, 49 % after (other projects' activity; the run's 16 GB directory is gone).

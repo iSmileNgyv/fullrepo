@@ -1,0 +1,21 @@
+# Acceptance (007) and HTTPS (008), code ebb9897
+[evidence] enrollment refused, unknown CA: invalid peer certificate: unknownissuer
+[evidence] enrollment refused, certificate for another name: invalid peer certificate: certificate not valid for name "127.0.0.1"; certificate is only valid for dnsname("other.example")
+[evidence] enrollment refused, private CA not trusted (system store only): invalid peer certificate: unknownissuer
+[evidence] runner over HTTPS: enrolled and ran a job through https://127.0.0.1:39273 with the private CA in SSL_CERT_FILE
+[evidence] runner connection refused, unknown CA: [2m2026-12-12t12:54:34.096625z[0m [33m warn[0m [2mfullrepo_runner::agent[0m[2m:[0m connection lost: io error: invalid peer certificate: unknownissuer: invalid peer certificate: unknownissuer
+[evidence] runner connection refused, certificate for another name: [2m2026-12-12t12:54:45.686849z[0m [33m warn[0m [2mfullrepo_runner::agent[0m[2m:[0m connection lost: io error: invalid peer certificate: certificate not valid for name "127.0.0.1"; certificate is only valid for dnsname("other.example"): invalid peer certificate: certificate not valid for name "127.0.0.1"; certificate is onl
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 34.19s
+[evidence] enrollment credentials: invalid 401, expired 401, used twice 401, valid enrolled as two OS users
+[evidence] state directories: drwx------ frs320261212d902a /var/tmp/frs3-20261212-d902/home/a/state-1892615
+[evidence] B on A's state and engine: cat: /var/tmp/frs3-20261212-d902/home/a/state-1892615/identity.key: Permission denied / permission denied while trying to connect to the docker API at unix:///run/user/997/docker.sock
+[evidence] runner A check: {"engine":"rootless","runtime":"runc","cgroup":"2","network":"none"}
+[evidence] host view of A's workspace PID 1: 1000010000 1000010+ /bin/sh -c while :; do sleep 3600 & wait; done
+[evidence] process limit: /bin/sh: 0: Cannot fork
+[evidence] limits via the runner binary: memory 137, processes capped, disk full, timeout
+[evidence] runner killed during a command: execution lost, not repeated; runner back, files kept, orphan stopped
+[evidence] revoked runner: process exited (exit status: 1), sandbox removed, restart refused (exit status: 1)
+[evidence] cleanup: frs320261212d902a ""
+[evidence] cleanup: frs320261212d902b ""
+[evidence] feature off: enroll 404 for the API and for the runner binary
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 64.81s

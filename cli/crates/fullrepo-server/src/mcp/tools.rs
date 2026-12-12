@@ -857,6 +857,30 @@ impl Tool {
                                     _ => item.as_str().is_some_and(|text| !text.is_empty()),
                                 })
                     }),
+                    // A map of strings (start_execution env).
+                    Some("object") if field["additionalProperties"]["type"] == "string" => {
+                        value.as_object().is_some_and(|fields| {
+                            fields.len() as u64
+                                <= field["maxProperties"].as_u64().unwrap_or(u64::MAX)
+                                && fields.values().all(Value::is_string)
+                        })
+                    }
+                    // Declared numbers only (create_workspace limits).
+                    Some("object") if field["additionalProperties"] == false => {
+                        value.as_object().is_some_and(|fields| {
+                            fields.iter().all(|(name, number)| {
+                                let property = &field["properties"][name];
+                                matches!(property["type"].as_str(), Some("integer" | "number"))
+                                    && number.as_f64().is_some_and(|n| {
+                                        n >= property["minimum"].as_f64().unwrap_or(f64::MIN)
+                                            && n <= property["maximum"].as_f64().unwrap_or(f64::MAX)
+                                    })
+                                    && (property["type"] != "integer"
+                                        || number.is_i64()
+                                        || number.is_u64())
+                            })
+                        })
+                    }
                     Some("object") => value.as_object().is_some_and(|fields| {
                         fields.iter().all(|(name, values)| {
                             field["properties"].get(name).is_some()

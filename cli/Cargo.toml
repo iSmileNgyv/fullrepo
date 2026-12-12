@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/fullrepo-core", "crates/fullrepo-remote", "crates/fullrepo-cli", "crates/fullrepo-server", "crates/fullrepo-runner"]
+members = ["crates/fullrepo-core", "crates/fullrepo-remote", "crates/fullrepo-cli", "crates/fullrepo-server", "crates/fullrepo-runner", "crates/fullrepo-sandbox-helper"]
 
 [workspace.package]
 edition = "2021"

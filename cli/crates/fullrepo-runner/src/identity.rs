@@ -20,6 +20,8 @@ pub struct Policy {
     pub pids: u64,
     /// Size of the workspace file system (in memory, so it also counts towards `memory_mb`).
     pub disk_mb: u64,
+    /// Size of `/tmp` (in memory too): caches of package managers and compilers.
+    pub tmp_mb: u64,
     pub exec_timeout_s: u64,
     pub ttl_s: u64,
     pub log_bytes: usize,
@@ -35,19 +37,47 @@ pub struct Policy {
     pub allow_shared_engine: bool,
     /// The runner replaces its key when it is older than this; 0 only on request.
     pub key_max_age_days: u64,
-    /// Network access of workspaces. Only `none` exists before the egress proxy (S3).
+    /// Network access of workspaces: `none`, or `registries`: executions that ask for it reach the
+    /// hosts of `egress_hosts` over HTTPS, through the runner. Workspace containers never have a
+    /// network interface besides loopback either way.
     pub network: String,
+    /// Host names (`pypi.org`) or suffixes (`*.crates.io`) that network executions may reach on
+    /// port 443. Empty: none.
+    pub egress_hosts: Vec<String>,
+    /// Bytes one network execution may transfer in both directions together.
+    pub egress_bytes: u64,
 }
+
+/// Package registries of the supported toolchains, as a starting point for `egress_hosts`. Never
+/// allowed unless the owner puts them into the policy.
+pub const REGISTRY_HOSTS: &[&str] = &[
+    "pypi.org",
+    "files.pythonhosted.org",
+    "registry.npmjs.org",
+    "index.crates.io",
+    "static.crates.io",
+    "repo.packagist.org",
+    "api.github.com",
+    "codeload.github.com",
+];
 
 impl Default for Policy {
     fn default() -> Self {
         Self {
-            images: [("python".into(), "python:3.12-slim".into())].into(),
+            images: [
+                ("python", "fullrepo-sandbox-python:1"),
+                ("node", "fullrepo-sandbox-node:1"),
+                ("rust", "fullrepo-sandbox-rust:1"),
+                ("php", "fullrepo-sandbox-php:1"),
+            ]
+            .map(|(profile, image)| (profile.into(), image.into()))
+            .into(),
             max_workspaces: 2,
             cpus: 1.0,
             memory_mb: 512,
             pids: 128,
             disk_mb: 64,
+            tmp_mb: 64,
             exec_timeout_s: 600,
             ttl_s: 4 * 3600,
             log_bytes: 1024 * 1024,
@@ -57,6 +87,31 @@ impl Default for Policy {
             allow_shared_engine: false,
             key_max_age_days: 30,
             network: "none".into(),
+            egress_hosts: Vec::new(),
+            egress_bytes: 512 * 1024 * 1024,
+        }
+    }
+}
+
+impl Policy {
+    /// A network policy the runner can enforce.
+    pub fn check(&self) -> Result<()> {
+        match self.network.as_str() {
+            "none" => Ok(()),
+            "registries" => {
+                ensure!(
+                    !self.egress_hosts.is_empty(),
+                    "The network policy \"registries\" needs egress_hosts"
+                );
+                for host in &self.egress_hosts {
+                    ensure!(
+                        crate::egress::valid_pattern(host),
+                        "Invalid egress host {host:?}: use a host name such as pypi.org or *.crates.io"
+                    );
+                }
+                Ok(())
+            }
+            other => bail!("Unknown network policy {other:?}: use \"none\" or \"registries\""),
         }
     }
 }
@@ -162,10 +217,7 @@ pub fn load(directory: &Path) -> Result<(Config, SigningKey)> {
     let mut config: Config = serde_json::from_slice(&std::fs::read(directory.join("config.json"))?)
         .context("Invalid config.json")?;
     public_key(&config.hub_signing_key)?;
-    ensure!(
-        config.policy.network == "none",
-        "Only the network policy \"none\" is supported"
-    );
+    config.policy.check()?;
     config.state_dir = Some(directory.to_owned());
     Ok((config, key))
 }

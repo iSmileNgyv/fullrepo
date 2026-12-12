@@ -1,0 +1,59 @@
+# Reruns after test fixes (ebb9897), then after the MCP validation fix (955bcc9)
+### 12:45:22 cli workspaces (load average: 19.24, 16.48, 17.09)
+results: /var/tmp/frs3-20261212-d902/results/005-cli-20261212T124523Z
+== workspaces (test) exit=101 test result: FAILED. 14 passed; 1 failed; 11 ignored; 0 measured; 0 filtered out; finished in 47.67s
+### 12:46:12 cli workspaces done
+### 12:46:12 containers (load average: 22.91, 17.99, 17.57)
+results: /var/tmp/frs3-20261212-d902/results/006-containers-20261212T124613Z
+== workspaces (test)-containers-1 exit=0 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 414.96s
+### 12:53:09 containers done
+### 12:53:09 acceptance (load average: 13.98, 15.29, 16.49)
+results: /var/tmp/frs3-20261212-d902/results/007-acceptance-20261212T125310Z
+== workspaces (test)-acceptance-1 exit=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 64.81s
+### 12:54:15 acceptance done
+### 12:54:15 https (load average: 15.78, 15.64, 16.53)
+results: /var/tmp/frs3-20261212-d902/results/008-https-20261212T125416Z
+== workspaces (test)-https-1 exit=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 34.19s
+### 12:54:51 https done
+### 12:54:51 network (load average: 15.16, 15.55, 16.47)
+results: /var/tmp/frs3-20261212-d902/results/009-network-20261212T125451Z
+
+### 13:11:33 cli workspaces (load average: 16.36, 17.14, 17.35)
+results: /var/tmp/frs3-20261212-d902/results/010-cli-20261212T131134Z
+== workspaces (test) exit=0 test result: ok. 15 passed; 0 failed; 11 ignored; 0 measured; 0 filtered out; finished in 47.93s
+### 13:12:22 cli workspaces done
+### 13:12:22 network (load average: 17.84, 17.52, 17.48)
+results: /var/tmp/frs3-20261212-d902/results/011-network-20261212T131223Z
+== workspaces (test)-network-1 exit=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 154.49s
+### 13:14:58 network done
+### 13:14:58 rollback (load average: 19.15, 18.18, 17.72)
+results: /var/tmp/frs3-20261212-d902/results/012-rollback-20261212T131458Z
+after S2 (runners on): migration 15, runner tables 6
+previous release started on that database
+== fullrepo_contract_tests (lib)-previous exit=0 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== stats (test)-previous exit=0 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.60s
+== repos (test)-previous exit=0 test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.25s
+== docs (test)-previous exit=0 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.64s
+== audit (test)-previous exit=0 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.34s
+== branches (test)-previous exit=0 test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.82s
+== mcp (test)-previous exit=0 test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.40s
+== tasks (test)-previous exit=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.65s
+== releases (test)-previous exit=0 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.29s
+== automations (test)-previous exit=0 test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.34s
+== diff_history (test)-previous exit=0 test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.73s
+== smart_remote (test)-previous exit=0 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.93s
+== graph (test)-previous exit=0 test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.87s
+== task_tokens (test)-previous exit=0 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.39s
+== regressions (test)-previous exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.11s
+== context (test)-previous exit=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.16s
+== authoring (test)-previous exit=0 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.73s
+== security (test)-previous exit=0 test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.51s
+== findings (test)-previous exit=0 test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.92s
+== browse (test)-previous exit=0 test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.80s
+== auth (test)-previous exit=0 test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.15s
+== rules (test)-previous exit=0 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.03s
+== pulls (test)-previous exit=0 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.55s
+== sync (test)-previous exit=0 test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.16s
+S2 started again on it: 200
+### 13:16:56 rollback done
+ALL-DONE

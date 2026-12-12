@@ -482,6 +482,7 @@ async fn runners(state: &AppState, user: &User, repository: Option<i64>) -> Resu
                 "lastSeenAt":row.last_seen_at.map(api_date::format),
                 "connected":state.runners.online(&row.id),
                 "isolation":isolation(&row.capabilities),
+                "profiles":profiles(&row.capabilities),
                 "keyRotatedAt":row.key_rotated_at.map(api_date::format),
                 "pausedAt":row.paused_at.map(api_date::format)});
             if repository.is_none() {
@@ -1277,7 +1278,8 @@ async fn finish(
     };
     let updated = sqlx::query(
         "UPDATE fullrepo_executions SET status=$3,exit_code=$4,error=$5,duration_ms=$6,
-                log_truncated=log_truncated OR $7,last_seq=coalesce($8,last_seq),finished_at=$9
+                log_truncated=log_truncated OR $7,last_seq=coalesce($8,last_seq),finished_at=$9,
+                network_usage=$10
          WHERE id=$1 AND runner_id=$2 AND status='running'",
     )
     .bind(execution)
@@ -1289,9 +1291,20 @@ async fn finish(
     .bind(output["log_truncated"] == true)
     .bind(seq.and_then(|seq| i64::try_from(seq).ok()))
     .bind(now())
+    .bind(output.get("network").filter(|usage| usage.is_object()))
     .execute(&state.pool)
     .await?;
     Ok(updated.rows_affected() > 0)
+}
+
+/// The execution profiles a runner reported (`profile:python`); empty for runners before S3.
+fn profiles(capabilities: &Value) -> Vec<&str> {
+    capabilities
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.as_str()?.strip_prefix("profile:"))
+        .collect()
 }
 
 // ------------------------------------------------------------------ supervisor

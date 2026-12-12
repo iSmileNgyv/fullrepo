@@ -1,6 +1,7 @@
 //! Experimental runners and workspaces (docs/AI-CODING-PLAN.md, S0), through MCP.
 //!
-//! Tests marked `ignored` start real containers and need a container engine with `python:3.12-slim`:
+//! Tests marked `ignored` start real containers and need a container engine with the approved
+//! sandbox images (`deploy/sandbox-images`, `fullrepo-sandbox-<profile>:1`):
 //! `cargo test -p fullrepo-server --test workspaces -- --include-ignored --nocapture`
 //!
 //! Engine selection (docs/RUNNERS.md): `FULLREPO_TEST_ENGINE` is the `DOCKER_HOST` of the engine the
@@ -94,6 +95,48 @@ impl Mcp {
     /// Runs a command to its end.
     async fn run(&self, workspace: &str, command: &str) -> Value {
         self.run_for(workspace, command, 60).await
+    }
+
+    /// Runs `start_execution` with these arguments to its end.
+    async fn execute(&self, workspace: &str, arguments: Value) -> Value {
+        let mut request = json!({"workspaceId":workspace,"timeoutSeconds":600});
+        for (key, value) in arguments.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        let started = self.call("start_execution", request).await;
+        for _ in 0..60 {
+            let state = self
+                .call(
+                    "get_execution",
+                    json!({"executionId":started["id"],"waitSeconds":20}),
+                )
+                .await;
+            if state["status"] != "running" {
+                return state;
+            }
+        }
+        panic!("{arguments} did not end");
+    }
+
+    /// The whole output of one stream.
+    async fn output(&self, execution: &Value, stream: &str) -> String {
+        let mut text = String::new();
+        let mut after = 0;
+        loop {
+            let page = self
+                .call(
+                    "get_execution_logs",
+                    json!({"executionId":execution["id"],"stream":stream,"after":after,"limit":20}),
+                )
+                .await;
+            for entry in page["entries"].as_array().unwrap() {
+                text.push_str(entry["text"].as_str().unwrap());
+            }
+            match page["nextAfter"].as_i64() {
+                Some(next) if next > after => after = next,
+                _ => return text,
+            }
+        }
     }
 
     async fn run_for(&self, workspace: &str, command: &str, seconds: u64) -> Value {
@@ -265,9 +308,9 @@ impl Runner {
     }
 
     /// Stops the process and removes what it created.
-    async fn finish(self) {
+    async fn finish(mut self) {
         self.stop.cancel();
-        let _ = tokio::time::timeout(Duration::from_secs(30), self.task).await;
+        let _ = tokio::time::timeout(Duration::from_secs(30), &mut self.task).await;
         let sandbox = Sandbox::new(self.id.clone(), self.policy.clone());
         for workspace in sandbox.list().await.unwrap() {
             sandbox.destroy(&workspace.id).await.unwrap();
@@ -344,14 +387,34 @@ async fn the_feature_is_off_by_default() {
             .send()
             .ok();
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 42);
-        assert!(!list.to_string().contains("create_workspace"));
+        for tool in [
+            "create_workspace",
+            "commit_workspace",
+            "get_workspace_changes",
+            "edit_workspace_file",
+            "search_workspace",
+        ] {
+            assert!(!list.to_string().contains(tool), "{tool}");
+        }
         let client = owner(&http, &repo);
-        let answer = client.result("list_runners", json!({}));
-        assert_eq!(answer["error"]["code"], -32602);
+        for tool in ["list_runners", "commit_workspace", "get_workspace_changes"] {
+            let answer = client.result(tool, json!({"workspaceId":"wsp_x","message":"m"}));
+            assert_eq!(answer["error"]["code"], -32602, "{tool}");
+        }
+        let workspace = format!("/api/repositories/{}/workspaces/wsp_x", repo.key);
         for (method, path) in [
             ("GET", "/api/runners".to_owned()),
             ("POST", "/runner/v1/enroll".into()),
             ("GET", format!("/api/repositories/{}/runners", repo.key)),
+            ("POST", format!("/api/repositories/{}/workspaces", repo.key)),
+            ("GET", format!("{workspace}/tree")),
+            ("GET", format!("{workspace}/search?query=x")),
+            ("GET", format!("{workspace}/changes")),
+            ("GET", format!("{workspace}/artifact?path=x")),
+            ("POST", format!("{workspace}/commit")),
+            ("POST", format!("{workspace}/files/edit")),
+            ("POST", format!("{workspace}/files/delete")),
+            ("POST", format!("{workspace}/executions")),
         ] {
             // A 404 leaves the body unread, so the server closes the connection afterwards; a
             // reused pooled connection would then fail, and a POST is not retried.
@@ -383,7 +446,7 @@ async fn tools_are_listed_with_annotations_and_the_image_probe_hides_its_answer(
             .send()
             .ok();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 42 + 11);
+        assert_eq!(tools.len(), 42 + 17);
         for (name, read_only, destructive) in [
             ("list_runners", true, Value::Null),
             ("get_workspace", true, Value::Null),
@@ -396,6 +459,12 @@ async fn tools_are_listed_with_annotations_and_the_image_probe_hides_its_answer(
             ("start_execution", false, json!(false)),
             ("cancel_execution", false, json!(false)),
             ("destroy_workspace", false, json!(true)),
+            ("list_workspace_files", true, Value::Null),
+            ("search_workspace", true, Value::Null),
+            ("get_workspace_changes", true, Value::Null),
+            ("edit_workspace_file", false, json!(false)),
+            ("delete_workspace_file", false, json!(true)),
+            ("commit_workspace", false, json!(false)),
         ] {
             let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
             assert_eq!(tool["annotations"]["readOnlyHint"], read_only, "{name}");
@@ -2058,6 +2127,26 @@ async fn the_sandbox_holds() {
     server.close().await;
 }
 
+/// A failed test leaves no sandbox behind for the next one (a strict runner refuses an engine
+/// that holds another runner's sandboxes).
+impl Drop for Runner {
+    fn drop(&mut self) {
+        self.stop.cancel();
+        let mut command = std::process::Command::new("sh");
+        command.args([
+            "-c",
+            &format!(
+                "docker ps -aq --filter label=fullrepo.runner={} | xargs -r docker rm -f",
+                self.id
+            ),
+        ]);
+        if !self.policy.engine_host.is_empty() {
+            command.env("DOCKER_HOST", &self.policy.engine_host);
+        }
+        let _ = command.output();
+    }
+}
+
 /// Ends the process also when the test fails.
 struct Process(std::process::Child);
 
@@ -3136,3 +3225,1816 @@ async fn runner_over_https_checks_certificates() {
     shell(&format!("rm -rf {} {ca}", a_os.state));
     server.close().await;
 }
+
+// ------------------------------------------------------------------ S3 without containers
+
+type Files = std::collections::BTreeMap<String, Vec<u8>>;
+
+/// Capabilities of an S3 runner with the python profile and no network.
+const S3_CAPABILITIES: [&str; 15] = [
+    "workspace.create",
+    "workspace.destroy",
+    "workspace.reconcile",
+    "fs.read",
+    "fs.write",
+    "exec.run",
+    "fs.delete",
+    "fs.list",
+    "fs.search",
+    "fs.manifest",
+    "fs.hash",
+    "fs.read_many",
+    "fs.unpack",
+    "profile:python",
+    "network:none",
+];
+
+/// A runner whose workspaces are file maps in memory: the file tools answer like the helper does,
+/// without containers; `node_modules/` is ignored like the default rules. An execution of `hang`
+/// keeps running, any other ends at once with exit code 0. The input of the last one is kept.
+#[derive(Clone, Default)]
+struct Memory {
+    workspaces: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Files>>>,
+    last_exec: std::sync::Arc<std::sync::Mutex<Option<Value>>>,
+}
+
+impl Memory {
+    fn start(mut socket: Socket) -> Self {
+        let memory = Self::default();
+        let this = memory.clone();
+        tokio::spawn(async move {
+            while let Some(Ok(frame)) = socket.next().await {
+                let Frame::Text(text) = frame else { continue };
+                let Ok(Message::JobAssign(assignment)) = serde_json::from_str::<Message>(&text)
+                else {
+                    continue;
+                };
+                let job = assignment.job.clone();
+                put(&mut socket, &Message::JobAccept { job: job.clone() }).await;
+                if assignment.tool == protocol::tool::EXEC {
+                    *this.last_exec.lock().unwrap() = Some(assignment.input.clone());
+                    if assignment.input["command"] == "hang" {
+                        continue;
+                    }
+                }
+                let (status, output, error) = match this.answer(&assignment.tool, &assignment.input)
+                {
+                    Ok(output) => (protocol::Status::Succeeded, Some(output), None),
+                    Err((code, message)) => (
+                        protocol::Status::Failed,
+                        None,
+                        Some(protocol::JobError::new(code, message)),
+                    ),
+                };
+                let reference = SeqRef { job, seq: 1 };
+                put(
+                    &mut socket,
+                    &Message::JobResult {
+                        reference,
+                        status,
+                        output,
+                        error,
+                    },
+                )
+                .await;
+            }
+        });
+        memory
+    }
+
+    fn files(&self, workspace: &str) -> Files {
+        self.workspaces
+            .lock()
+            .unwrap()
+            .get(workspace)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn set(&self, workspace: &str, path: &str, content: &[u8]) {
+        let mut all = self.workspaces.lock().unwrap();
+        all.get_mut(workspace)
+            .unwrap()
+            .insert(path.into(), content.to_vec());
+    }
+
+    fn answer(&self, tool: &str, input: &Value) -> Result<Value, (&'static str, String)> {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let sha = |bytes: &[u8]| protocol::sha256_hex(bytes);
+        let mut all = self.workspaces.lock().unwrap();
+        let id = input["worktree_id"]
+            .as_str()
+            .or(input["workspace_id"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let path = input["path"].as_str().unwrap_or_default().to_owned();
+        let paths = || -> Vec<String> {
+            serde_json::from_value(input["paths"].clone()).unwrap_or_default()
+        };
+        match tool {
+            protocol::tool::RECONCILE => return Ok(json!({"present":[],"removed":[]})),
+            protocol::tool::CREATE => {
+                all.insert(id, Files::new());
+                return Ok(
+                    json!({"limits":{"cpus":1.0,"memory_mb":256,"pids":64,"disk_mb":64,"tmp_mb":16}}),
+                );
+            }
+            protocol::tool::DESTROY => {
+                all.remove(&id);
+                return Ok(json!({}));
+            }
+            protocol::tool::EXEC => {
+                return Ok(json!({"exit_code":0,"duration_ms":1,"log_truncated":false}))
+            }
+            _ => {}
+        }
+        let files = all
+            .get_mut(&id)
+            .ok_or(("workspace_not_found", "no such workspace".to_owned()))?;
+        let missing = || ("file_not_found", "No such file".to_owned());
+        match tool {
+            protocol::tool::UNPACK => {
+                for file in input["files"].as_array().unwrap() {
+                    let data = b64.decode(file["data"].as_str().unwrap()).unwrap();
+                    let entry = files
+                        .entry(file["path"].as_str().unwrap().into())
+                        .or_default();
+                    if file["append"] != true {
+                        entry.clear();
+                    }
+                    entry.extend(data);
+                }
+                Ok(json!({"written":input["files"].as_array().unwrap().len()}))
+            }
+            protocol::tool::READ => files
+                .get(&path)
+                .map(|b| json!({"content":b64.encode(b),"sha256":sha(b),"size":b.len()}))
+                .ok_or_else(missing),
+            protocol::tool::WRITE => {
+                let actual = files.get(&path).map(|bytes| sha(bytes));
+                if let Some(expected) = input["expected_sha256"].as_str() {
+                    if expected != actual.as_deref().unwrap_or("") {
+                        return Err(("conflict", "The file changed".into()));
+                    }
+                }
+                let content = input["content"].as_str().unwrap().as_bytes().to_vec();
+                let answer =
+                    json!({"sha256":sha(&content),"size":content.len(),"created":actual.is_none()});
+                files.insert(path, content);
+                Ok(answer)
+            }
+            protocol::tool::DELETE => files
+                .remove(&path)
+                .map(|_| json!({"path":path,"deleted":true,"type":"file"}))
+                .ok_or_else(missing),
+            protocol::tool::READ_MANY => {
+                let items: Vec<Value> = paths()
+                    .iter()
+                    .map(|path| match files.get(path) {
+                        Some(b) => json!({"path":path,"content":b64.encode(b),"sha256":sha(b),"size":b.len()}),
+                        None => json!({"path":path,"error":"file_not_found","message":"No such file"}),
+                    })
+                    .collect();
+                Ok(json!({"files":items,"next":null}))
+            }
+            protocol::tool::MANIFEST => {
+                let items: Vec<Value> = files
+                    .iter()
+                    .filter(|(path, _)| !path.starts_with("node_modules/"))
+                    .map(|(path, b)| json!({"path":path,"sha256":sha(b),"size":b.len()}))
+                    .collect();
+                Ok(json!({"files":items,"other":[],"truncated":false}))
+            }
+            protocol::tool::HASH => {
+                let found: serde_json::Map<String, Value> = paths()
+                    .into_iter()
+                    .map(|path| {
+                        let value = files
+                            .get(&path)
+                            .map_or(Value::Null, |b| json!({"sha256":sha(b),"size":b.len()}));
+                        (path, value)
+                    })
+                    .collect();
+                Ok(json!({"files":found}))
+            }
+            protocol::tool::LIST => {
+                let entries: Vec<Value> = files
+                    .keys()
+                    .map(|path| json!({"path":path,"type":"file"}))
+                    .collect();
+                Ok(json!({"path":path,"entries":entries,"truncated":false}))
+            }
+            protocol::tool::SEARCH => {
+                let query = input["query"].as_str().unwrap();
+                let matches: Vec<Value> = files
+                    .iter()
+                    .filter(|(_, b)| String::from_utf8_lossy(b).contains(query))
+                    .map(|(path, _)| json!({"path":path,"line":1,"text":query}))
+                    .collect();
+                Ok(json!({"matches":matches,"truncated":false,"filesSearched":files.len()}))
+            }
+            _ => Err(("unsupported_tool", tool.into())),
+        }
+    }
+}
+
+/// An enrolled fake runner with `capabilities`, connected and answering from memory.
+async fn memory_runner(
+    http: &Http,
+    user: &User,
+    repo: &str,
+    seed: u8,
+    capabilities: &[&str],
+) -> (Fake, Memory) {
+    let fake = blocking({
+        let (http, user, repo) = (http.clone(), user.clone(), repo.to_owned());
+        let capabilities: Vec<String> = capabilities.iter().map(|c| c.to_string()).collect();
+        move || {
+            let token = enrollment(&http, &user, &repo);
+            let capabilities: Vec<&str> = capabilities.iter().map(String::as_str).collect();
+            Fake::enroll(&http, &token, seed, &capabilities).2
+        }
+    })
+    .await;
+    let mut socket = fake.authenticate(&fake.id, capabilities).await;
+    assert!(matches!(next(&mut socket).await, Ok(Message::Ready { .. })));
+    (fake, Memory::start(socket))
+}
+
+fn pseudo_random(size: usize) -> Vec<u8> {
+    (0..size as u32)
+        .map(|index| (index.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_workspace_starts_from_a_commit_and_commits_through_every_rule() {
+    let (server, http) = start().await;
+    let big = pseudo_random(2_500_000);
+    let source: Vec<(&str, Vec<u8>)> = vec![
+        ("src/a.py", b"def add(a, b):\n    return a - b\n".to_vec()),
+        ("src/old.py", b"old\n".to_vec()),
+        ("infra/deploy.yml", b"replicas: 1\n".to_vec()),
+        ("node_modules/kept.js", b"tracked\n".to_vec()),
+        ("data/big.bin", big.clone()),
+        ("empty.txt", Vec::new()),
+    ];
+    let (repo, client, base, task) = blocking({
+        let (http, source) = (http.clone(), source.clone());
+        move || {
+            let repo = http.new_repo();
+            let files: Vec<(&str, &[u8])> =
+                source.iter().map(|(p, c)| (*p, c.as_slice())).collect();
+            let base = common::push1(&repo, "main", None, "base", &files).id;
+            repo.post("/path-rules", &json!({"path":"infra/","access":"read"}))
+                .send()
+                .expect(201);
+            for kind in ["secret_scan", "branch_review"] {
+                repo.put(
+                    &format!("/rules/{kind}"),
+                    &json!({"enabled":true,"config":{}}),
+                )
+                .send()
+                .expect(200);
+            }
+            let task = repo
+                .post(
+                    "/task-tokens",
+                    &json!({"name":"task","writablePaths":["src/"],"taskRef":"MT-9"}),
+                )
+                .send()
+                .expect(201)
+                .json()["token"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            (repo.clone(), owner(&http, &repo), base, task)
+        }
+    })
+    .await;
+    let (fake, memory) = memory_runner(&http, &repo.owner, &repo.key, 1, &S3_CAPABILITIES).await;
+    status(&client, &fake.id, "online").await;
+
+    // 1. From a commit: every file arrives, the 2.5 MB one in parts, the empty one too.
+    let created = client
+        .call("create_workspace", json!({"runnerId":fake.id,"ref":"main"}))
+        .await;
+    assert_eq!(created["status"], "ready", "{created}");
+    assert_eq!(created["source"]["commit"], json!(base));
+    assert_eq!(created["source"]["branch"], "main");
+    assert_eq!(created["source"]["files"], 6);
+    let id = created["id"].as_str().unwrap().to_owned();
+    let unpacked = memory.files(&id);
+    for (path, content) in &source {
+        assert_eq!(unpacked.get(*path), Some(content), "{path}");
+    }
+    evidence("workspace from a commit", &created["source"]);
+
+    // 2. Read, edit, write, delete, add; ignored files count only when the commit has them.
+    let file = client
+        .call(
+            "read_workspace_file",
+            json!({"workspaceId":id,"path":"src/a.py"}),
+        )
+        .await;
+    let edited = client
+        .call(
+            "edit_workspace_file",
+            json!({"workspaceId":id,"path":"src/a.py","expectedHash":file["hash"],
+                "edits":[{"oldText":"a - b","newText":"a + b"}]}),
+        )
+        .await;
+    assert_eq!(edited["edits"], 1);
+    let stale = client
+        .refused(
+            "edit_workspace_file",
+            json!({"workspaceId":id,"path":"src/a.py","expectedHash":file["hash"],
+                "edits":[{"oldText":"a + b","newText":"b + a"}]}),
+        )
+        .await;
+    assert_eq!(stale, "conflict");
+    for (edits, code) in [
+        (
+            json!([{"oldText":"nowhere","newText":"x"}]),
+            "edit_not_found",
+        ),
+        (json!([{"oldText":"a","newText":"x"}]), "edit_ambiguous"),
+    ] {
+        let refused = client
+            .refused(
+                "edit_workspace_file",
+                json!({"workspaceId":id,"path":"src/a.py","edits":edits}),
+            )
+            .await;
+        assert_eq!(refused, code);
+    }
+    client
+        .call(
+            "delete_workspace_file",
+            json!({"workspaceId":id,"path":"src/old.py"}),
+        )
+        .await;
+    client
+        .call(
+            "write_workspace_file",
+            json!({"workspaceId":id,"path":"src/new.py","content":"NEW = 1\n"}),
+        )
+        .await;
+    client
+        .call(
+            "write_workspace_file",
+            json!({"workspaceId":id,"path":"infra/deploy.yml","content":"replicas: 9\n"}),
+        )
+        .await;
+    memory.set(&id, "node_modules/kept.js", b"tracked, changed\n");
+    memory.set(&id, "node_modules/fresh.js", b"installed\n");
+    let found = client
+        .call(
+            "search_workspace",
+            json!({"workspaceId":id,"query":"a + b"}),
+        )
+        .await;
+    assert_eq!(found["matches"][0]["path"], "src/a.py");
+    let changes = client
+        .call(
+            "get_workspace_changes",
+            json!({"workspaceId":id,"diff":true}),
+        )
+        .await;
+    evidence("changes", &changes["counts"]);
+    let listed: Vec<String> = changes["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| {
+            format!(
+                "{} {}",
+                change["status"].as_str().unwrap(),
+                change["path"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            "modified infra/deploy.yml",
+            "modified node_modules/kept.js",
+            "modified src/a.py",
+            "added src/new.py",
+            "deleted src/old.py"
+        ]
+    );
+    let diffs = changes["diffs"]["files"].to_string();
+    assert!(
+        diffs.contains("-    return a - b") && diffs.contains("+    return a + b"),
+        "{diffs}"
+    );
+
+    // 3. The rules of every commit: protected path, secret scan, protected branch, task branch.
+    let commit = |extra: Value| {
+        let mut request = json!({"workspaceId":id,"message":"S3 change"});
+        for (key, value) in extra.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        request
+    };
+    blocking({
+        let client = client.clone();
+        move || {
+            client
+                .http
+                .req(
+                    "POST",
+                    &format!("/api/repositories/{}/branches", client.repo),
+                )
+                .bearer(&client.token)
+                .json(&json!({"branchName":"ai/s3","from":"main"}))
+                .send()
+                .expect(201)
+        }
+    })
+    .await;
+    let protected = client
+        .refused("commit_workspace", commit(json!({"branch":"ai/s3"})))
+        .await;
+    assert_eq!(protected, "path_forbidden", "infra/ is read-only");
+    let key = "AKIAIOSFODNN7EXAMPLE";
+    memory.set(&id, "src/keys.py", format!("KEY = '{key}'\n").as_bytes());
+    let scanned = client
+        .refused(
+            "commit_workspace",
+            commit(json!({"branch":"ai/s3","paths":["src"]})),
+        )
+        .await;
+    assert_eq!(scanned, "rule_violation", "secret scan");
+    client
+        .call(
+            "delete_workspace_file",
+            json!({"workspaceId":id,"path":"src/keys.py"}),
+        )
+        .await;
+    let reviewed = client
+        .refused("commit_workspace", commit(json!({"paths":["src"]})))
+        .await;
+    assert_eq!(
+        reviewed, "rule_violation",
+        "main needs a reviewed pull request"
+    );
+    let unchanged = client
+        .refused(
+            "commit_workspace",
+            commit(json!({"branch":"ai/s3","paths":["docs"]})),
+        )
+        .await;
+    assert_eq!(unchanged, "path_not_changed");
+    let hanging = client
+        .call(
+            "start_execution",
+            json!({"workspaceId":id,"command":"hang"}),
+        )
+        .await;
+    let busy = client
+        .refused(
+            "commit_workspace",
+            commit(json!({"branch":"ai/s3","paths":["src"]})),
+        )
+        .await;
+    assert_eq!(busy, "execution_running");
+    sqlx::query("UPDATE fullrepo_executions SET status='cancelled' WHERE id=$1")
+        .bind(hanging["id"].as_str().unwrap())
+        .execute(&server.state.pool)
+        .await
+        .unwrap();
+
+    // 4. The commit: atomic, only the chosen paths, the ignored-but-tracked file included.
+    let done = client
+        .call(
+            "commit_workspace",
+            commit(json!({"branch":"ai/s3","paths":["src","node_modules"]})),
+        )
+        .await;
+    evidence("workspace commit", &done["commit"]["id"]);
+    assert_eq!(done["commit"]["parent"], json!(base));
+    assert_eq!(done["committed"].as_array().unwrap().len(), 4);
+    let new_commit = done["commit"]["id"].as_str().unwrap().to_owned();
+    let read_back = blocking({
+        let repo = repo.clone();
+        let commit = new_commit.clone();
+        move || {
+            let text = |path: &str| {
+                let response = repo
+                    .get(&format!("/content/{path}"))
+                    .query("ref", &commit)
+                    .send();
+                (
+                    response.status,
+                    String::from_utf8_lossy(&response.body).into_owned(),
+                )
+            };
+            [
+                text("src/a.py"),
+                text("src/new.py"),
+                text("src/old.py"),
+                text("node_modules/kept.js"),
+                text("node_modules/fresh.js"),
+                text("infra/deploy.yml"),
+            ]
+        }
+    })
+    .await;
+    assert!(read_back[0].1.contains("a + b"));
+    assert_eq!(read_back[1].1, "NEW = 1\n");
+    assert_eq!(read_back[2].0, 404, "deleted");
+    assert_eq!(read_back[3].1, "tracked, changed\n");
+    assert_eq!(read_back[4].0, 404, "ignored and untracked: not committed");
+    assert_eq!(
+        read_back[5].1, "replicas: 1\n",
+        "the protected file is unchanged"
+    );
+    let after = client
+        .call("get_workspace_changes", json!({"workspaceId":id}))
+        .await;
+    assert_eq!(after["base"]["commit"], json!(new_commit));
+    assert_eq!(
+        after["changes"],
+        json!([{"path":"infra/deploy.yml","status":"modified","size":12,
+        "hash":protocol::sha256_hex(b"replicas: 9\n")}])
+    );
+
+    // 5. Stale parent: the branch moved under the workspace.
+    client
+        .call(
+            "commit_files",
+            json!({"branch":"ai/s3","expectedParentCommit":new_commit,"message":"elsewhere",
+                "changes":[{"path":"src/other.py","action":"upsert","content":"x = 1\n"}]}),
+        )
+        .await;
+    client
+        .call(
+            "write_workspace_file",
+            json!({"workspaceId":id,"path":"src/new.py","content":"NEW = 2\n"}),
+        )
+        .await;
+    let moved = client
+        .refused("commit_workspace", commit(json!({"paths":["src"]})))
+        .await;
+    assert_eq!(moved, "branch_head_mismatch");
+    evidence("stale parent", "branch_head_mismatch; nothing committed");
+
+    // 6. A task token: its own workspace, its own branch only.
+    let task = Mcp {
+        token: task,
+        ..client.clone()
+    };
+    let task_workspace = task
+        .call("create_workspace", json!({"runnerId":fake.id,"ref":"main"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    task.call(
+        "write_workspace_file",
+        json!({"workspaceId":task_workspace,"path":"src/t.py","content":"T = 1\n"}),
+    )
+    .await;
+    let outside = task
+        .refused(
+            "commit_workspace",
+            json!({"workspaceId":task_workspace,"message":"m"}),
+        )
+        .await;
+    assert_eq!(outside, "task_branch_only");
+    assert_eq!(
+        task.refused("get_workspace_changes", json!({"workspaceId":id}))
+            .await,
+        "workspace_not_found",
+        "a task token sees only its own workspaces"
+    );
+
+    // 7. Another user with full rights reaches nothing of it.
+    let (_, other) = blocking({
+        let (http, repo) = (http.clone(), repo.clone());
+        move || member(&http, &repo)
+    })
+    .await;
+    for (tool, arguments) in [
+        ("get_workspace_changes", json!({"workspaceId":id})),
+        (
+            "commit_workspace",
+            json!({"workspaceId":id,"message":"m","branch":"ai/s3"}),
+        ),
+        ("list_workspace_files", json!({"workspaceId":id})),
+        ("search_workspace", json!({"workspaceId":id,"query":"a"})),
+        (
+            "edit_workspace_file",
+            json!({"workspaceId":id,"path":"src/a.py","edits":[{"oldText":"a","newText":"b"}]}),
+        ),
+        (
+            "delete_workspace_file",
+            json!({"workspaceId":id,"path":"src/a.py"}),
+        ),
+    ] {
+        assert_eq!(
+            other.refused(tool, arguments).await,
+            "workspace_not_found",
+            "{tool}"
+        );
+    }
+    assert!(memory.files(&id).contains_key("src/a.py"));
+
+    let leaked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM fullrepo_audit_events WHERE details::text LIKE '%a + b%' OR details::text LIKE '%AKIA%'",
+    )
+    .fetch_one(&server.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(leaked, 0, "content stays out of the audit");
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM fullrepo_audit_events WHERE action='workspace.commit'",
+    )
+    .fetch_one(&server.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, 1);
+    server.close().await;
+}
+
+#[tokio::test]
+async fn execution_options_are_checked_and_environment_values_are_not_stored() {
+    let (server, http) = start().await;
+    let (repo, client) = blocking({
+        let http = http.clone();
+        move || {
+            let repo = http.new_repo();
+            let client = owner(&http, &repo);
+            (repo, client)
+        }
+    })
+    .await;
+    let (fake, memory) = memory_runner(&http, &repo.owner, &repo.key, 1, &S3_CAPABILITIES).await;
+    status(&client, &fake.id, "online").await;
+    for (arguments, code) in [
+        (
+            json!({"runnerId":fake.id,"profile":"cobol"}),
+            "unknown_profile",
+        ),
+        (
+            json!({"runnerId":fake.id,"network":"registries"}),
+            "network_policy_unsupported",
+        ),
+        (
+            json!({"runnerId":fake.id,"ref":"no-such-branch"}),
+            "ref_not_found",
+        ),
+    ] {
+        assert_eq!(
+            client.refused("create_workspace", arguments.clone()).await,
+            code,
+            "{arguments}"
+        );
+    }
+    let id = workspace(&client, &fake.id).await;
+    let start = |extra: Value| {
+        let mut request = json!({"workspaceId":id,"command":"env"});
+        for (key, value) in extra.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        request
+    };
+    for (extra, code) in [
+        (json!({"env":{"FULLREPO_X":"1"}}), "invalid_request"),
+        (
+            json!({"env":{"HTTPS_PROXY":"http://evil"}}),
+            "invalid_request",
+        ),
+        (json!({"env":{"1A":"x"}}), "invalid_request"),
+        (json!({"env":{"A":"x".repeat(9000)}}), "invalid_request"),
+        (
+            json!({"workingDirectory":"../x"}),
+            "invalid_working_directory",
+        ),
+        (
+            json!({"workingDirectory":"/etc"}),
+            "invalid_working_directory",
+        ),
+        (json!({"network":"registries"}), "network_not_allowed"),
+    ] {
+        assert_eq!(
+            client
+                .refused("start_execution", start(extra.clone()))
+                .await,
+            code,
+            "{extra}"
+        );
+    }
+    // Outside the declared schema: refused by MCP before any handler runs, and by the REST
+    // handler itself when called directly.
+    for (tool, arguments) in [
+        (
+            "create_workspace",
+            json!({"runnerId":fake.id,"network":"internet"}),
+        ),
+        (
+            "create_workspace",
+            json!({"runnerId":fake.id,"limits":{"memoryMb":1}}),
+        ),
+        (
+            "create_workspace",
+            json!({"runnerId":fake.id,"limits":{"swapMb":64}}),
+        ),
+        ("start_execution", start(json!({"maxOutputBytes":10}))),
+        ("start_execution", start(json!({"env":{"A":1}}))),
+    ] {
+        let answer = blocking({
+            let client = client.clone();
+            let arguments = arguments.clone();
+            move || client.result(tool, arguments)
+        })
+        .await;
+        assert_eq!(
+            answer["error"]["code"], -32602,
+            "{tool} {arguments}: {answer}"
+        );
+    }
+    let rest = blocking({
+        let client = client.clone();
+        let (runner, workspace) = (fake.id.clone(), id.clone());
+        move || {
+            let post = |path: String, body: Value| {
+                client
+                    .http
+                    .req("POST", &path)
+                    .bearer(&client.token)
+                    .json(&body)
+                    .send()
+                    .status
+            };
+            let base = format!("/api/repositories/{}/workspaces", client.repo);
+            [
+                post(
+                    base.clone(),
+                    json!({"runnerId":runner,"network":"internet"}),
+                ),
+                post(
+                    base.clone(),
+                    json!({"runnerId":runner,"limits":{"memoryMb":1}}),
+                ),
+                post(
+                    format!("{base}/{workspace}/executions"),
+                    json!({"command":"true","maxOutputBytes":10}),
+                ),
+            ]
+        }
+    })
+    .await;
+    assert_eq!(rest, [400, 400, 400]);
+    // Valid objects pass MCP: limits on creation, env on execution (below).
+    let limited = client
+        .call(
+            "create_workspace",
+            json!({"runnerId":fake.id,"limits":{"memoryMb":128,"cpus":0.5}}),
+        )
+        .await;
+    assert_eq!(limited["status"], "ready", "{limited}");
+    client
+        .call("destroy_workspace", json!({"workspaceId":limited["id"]}))
+        .await;
+    let secret = "value-only-the-command-sees-7f3a";
+    let started = client
+        .call(
+            "start_execution",
+            start(
+                json!({"env":{"API_TOKEN":secret},"workingDirectory":"src","maxOutputBytes":4096}),
+            ),
+        )
+        .await;
+    assert_eq!(started["envNames"], json!(["API_TOKEN"]));
+    assert_eq!(started["workingDirectory"], "src");
+    let sent = memory.last_exec.lock().unwrap().clone().unwrap();
+    assert_eq!(sent["env"]["API_TOKEN"], secret);
+    assert_eq!(sent["cwd"], "src");
+    assert_eq!(sent["network"], "none");
+    assert_eq!(sent["log_bytes"], 4096);
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM fullrepo_executions WHERE row_to_json(fullrepo_executions)::text LIKE $1)
+              + (SELECT count(*) FROM fullrepo_audit_events WHERE details::text LIKE $1)",
+    )
+    .bind(format!("%{secret}%"))
+    .fetch_one(&server.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, 0, "environment values are not stored");
+
+    // A runner whose owner allows registries: the workspace and the command must both ask.
+    let mut capabilities = S3_CAPABILITIES.to_vec();
+    capabilities.retain(|item| *item != "network:none");
+    capabilities.push("network:registries");
+    let (open, open_memory) = memory_runner(&http, &repo.owner, &repo.key, 2, &capabilities).await;
+    status(&client, &open.id, "online").await;
+    let networked = client
+        .call(
+            "create_workspace",
+            json!({"runnerId":open.id,"network":"registries"}),
+        )
+        .await;
+    assert_eq!(networked["network"], "registries");
+    let networked = networked["id"].as_str().unwrap().to_owned();
+    client
+        .call(
+            "start_execution",
+            json!({"workspaceId":networked,"command":"pip install x","network":"registries"}),
+        )
+        .await;
+    assert_eq!(
+        open_memory.last_exec.lock().unwrap().as_ref().unwrap()["network"],
+        "registries"
+    );
+    let plain = workspace(&client, &open.id).await;
+    let refused = client
+        .refused(
+            "start_execution",
+            json!({"workspaceId":plain,"command":"pip install x","network":"registries"}),
+        )
+        .await;
+    assert_eq!(
+        refused, "network_not_allowed",
+        "a workspace without network stays without"
+    );
+    server.close().await;
+}
+
+// ------------------------------------------------------------------ S3 with containers
+
+/// A project per toolchain, each with a deliberate bug its tests catch.
+const PROJECT: &[(&str, &str)] = &[
+    ("py/calculator.py", "def add(a, b):\n    return a - b\n"),
+    (
+        "py/test_calculator.py",
+        "import unittest\nfrom calculator import add\n\n\nclass Add(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n\n\nif __name__ == '__main__':\n    unittest.main()\n",
+    ),
+    ("node/sum.js", "exports.sum = (a, b) => a - b;\n"),
+    (
+        "node/sum.test.js",
+        "const test = require('node:test');\nconst assert = require('node:assert');\nconst { sum } = require('./sum');\n\ntest('sum', () => assert.strictEqual(sum(2, 3), 5));\n",
+    ),
+    (
+        "rust/Cargo.toml",
+        "[package]\nname = \"hello\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n",
+    ),
+    (
+        "rust/src/main.rs",
+        "fn add(a: i32, b: i32) -> i32 {\n    a - b\n}\n\nfn main() {\n    println!(\"Hello from a compiled program: {}\", add(2, 3));\n}\n\n#[test]\nfn adds() {\n    assert_eq!(add(2, 3), 5);\n}\n",
+    ),
+    ("php/src/Calc.php", "<?php\nfunction add($a, $b) { return $a - $b; }\n"),
+    (
+        "php/tests/run.php",
+        "<?php\nrequire __DIR__ . '/../src/Calc.php';\nif (add(2, 3) !== 5) { fwrite(STDERR, \"FAIL: add(2, 3) = \" . add(2, 3) . \"\\n\"); exit(1); }\necho \"OK\\n\";\n",
+    ),
+];
+
+fn developer_policy() -> Policy {
+    Policy {
+        max_workspaces: 2,
+        cpus: 2.0,
+        memory_mb: 2048,
+        pids: 512,
+        disk_mb: 1024,
+        tmp_mb: 512,
+        log_bytes: 1024 * 1024,
+        ..policy()
+    }
+}
+
+async fn seeded(http: &Http) -> (Repo, Mcp, String) {
+    blocking({
+        let http = http.clone();
+        move || {
+            let repo = http.new_repo();
+            let files: Vec<(&str, &[u8])> =
+                PROJECT.iter().map(|(p, c)| (*p, c.as_bytes())).collect();
+            let base = common::push1(&repo, "main", None, "S3 projects", &files).id;
+            let client = owner(&http, &repo);
+            (repo, client, base)
+        }
+    })
+    .await
+}
+
+/// Creates a workspace from main and waits until its files are in.
+async fn from_main(client: &Mcp, runner: &str, profile: &str, network: &str) -> String {
+    let created = client
+        .call(
+            "create_workspace",
+            json!({"runnerId":runner,"profile":profile,"ref":"main","network":network,"ttlMinutes":60}),
+        )
+        .await;
+    let id = created["id"].as_str().unwrap().to_owned();
+    for _ in 0..120 {
+        let state = client
+            .call("get_workspace", json!({"workspaceId":id}))
+            .await;
+        match state["status"].as_str() {
+            Some("ready") => return id,
+            Some("creating") => tokio::time::sleep(Duration::from_millis(500)).await,
+            _ => panic!("{state}"),
+        }
+    }
+    panic!("{profile} workspace not ready");
+}
+
+/// Fails, shows why on the right stream, is fixed by an edit, passes.
+async fn fail_fix_pass(
+    client: &Mcp,
+    id: &str,
+    directory: &str,
+    command: &str,
+    (stream, failure): (&str, &str),
+    (path, old, new): (&str, &str, &str),
+) {
+    let failed = client
+        .execute(id, json!({"command":command,"workingDirectory":directory}))
+        .await;
+    assert_eq!(failed["status"], "completed", "{failed}");
+    assert_ne!(failed["exitCode"], 0, "{failed}");
+    let text = client.output(&failed, stream).await;
+    assert!(text.contains(failure), "{stream} of {command}: {text}");
+    evidence(
+        &format!("{directory}: failing run"),
+        format!("exit {} ({stream} has {failure:?})", failed["exitCode"]),
+    );
+    let file = client
+        .call("read_workspace_file", json!({"workspaceId":id,"path":path}))
+        .await;
+    client
+        .call(
+            "edit_workspace_file",
+            json!({"workspaceId":id,"path":path,"expectedHash":file["hash"],
+                "edits":[{"oldText":old,"newText":new}]}),
+        )
+        .await;
+    let passed = client
+        .execute(id, json!({"command":command,"workingDirectory":directory}))
+        .await;
+    assert_eq!(passed["exitCode"], 0, "{passed}");
+    evidence(
+        &format!("{directory}: after the fix"),
+        format!("exit {}", passed["exitCode"]),
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a container engine with the S3 sandbox images (deploy/sandbox-images)"]
+async fn develop_test_build_and_commit_in_python_node_rust_and_php() {
+    let (server, http) = start().await;
+    let (repo, client, base) = seeded(&http).await;
+    let runner = Runner::start_policy(&http, &repo.owner, &repo.key, developer_policy()).await;
+    status(&client, &runner.id, "online").await;
+    let profiles = client.call("list_runners", json!({})).await["runners"][0]["profiles"].clone();
+    evidence("runner profiles", &profiles);
+
+    // Python: from the commit, read, search, fail, fix, pass, then commit.
+    let py = from_main(&client, &runner.id, "python", "none").await;
+    let state = client
+        .call("get_workspace", json!({"workspaceId":py}))
+        .await;
+    assert_eq!(state["source"]["commit"], json!(base));
+    let listed = client
+        .call("list_workspace_files", json!({"workspaceId":py,"depth":2}))
+        .await;
+    assert!(listed.to_string().contains("py/calculator.py"), "{listed}");
+    let found = client
+        .call(
+            "search_workspace",
+            json!({"workspaceId":py,"query":"a - b","glob":"*.py"}),
+        )
+        .await;
+    assert_eq!(found["matches"][0]["path"], "py/calculator.py");
+    fail_fix_pass(
+        &client,
+        &py,
+        "py",
+        "python3 -m unittest -v",
+        ("stderr", "AssertionError: -1 != 5"),
+        ("py/calculator.py", "a - b", "a + b"),
+    )
+    .await;
+    // The test run left __pycache__ behind: ignored, so the only change is the fix.
+    let changes = client
+        .call(
+            "get_workspace_changes",
+            json!({"workspaceId":py,"diff":true}),
+        )
+        .await;
+    assert_eq!(
+        changes["changes"],
+        json!([{"path":"py/calculator.py","status":"modified","size":32,
+            "hash":protocol::sha256_hex(b"def add(a, b):\n    return a + b\n")}]),
+        "{changes}"
+    );
+    evidence(
+        "python diff",
+        changes["diffs"]["files"][0]["diff"].as_str().unwrap(),
+    );
+    blocking({
+        let client = client.clone();
+        move || {
+            client
+                .http
+                .req(
+                    "POST",
+                    &format!("/api/repositories/{}/branches", client.repo),
+                )
+                .bearer(&client.token)
+                .json(&json!({"branchName":"ai/s3-python","from":"main"}))
+                .send()
+                .expect(201)
+        }
+    })
+    .await;
+    let committed = client
+        .call(
+            "commit_workspace",
+            json!({"workspaceId":py,"branch":"ai/s3-python","message":"Fix add"}),
+        )
+        .await;
+    assert_eq!(committed["commit"]["parent"], json!(base));
+    evidence("python commit", &committed["commit"]["id"]);
+    client
+        .call("destroy_workspace", json!({"workspaceId":py}))
+        .await;
+
+    // Node.
+    let node = from_main(&client, &runner.id, "node", "none").await;
+    fail_fix_pass(
+        &client,
+        &node,
+        "node",
+        "node --test",
+        ("stdout", "Expected values to be strictly equal"),
+        ("node/sum.js", "a - b", "a + b"),
+    )
+    .await;
+    client
+        .call("destroy_workspace", json!({"workspaceId":node}))
+        .await;
+
+    // Rust: a compiled test binary and a compiled program, run from the workspace.
+    let rust = from_main(&client, &runner.id, "rust", "none").await;
+    fail_fix_pass(
+        &client,
+        &rust,
+        "rust",
+        "cargo test --offline",
+        ("stdout", "assertion `left == right` failed"),
+        ("rust/src/main.rs", "a - b", "a + b"),
+    )
+    .await;
+    let built = client
+        .execute(
+            &rust,
+            json!({"command":"cargo build --offline && ./target/debug/hello && grep ' /workspace ' /proc/mounts",
+                "workingDirectory":"rust"}),
+        )
+        .await;
+    let text = client.output(&built, "stdout").await;
+    assert_eq!(built["exitCode"], 0, "{built}");
+    assert!(text.contains("Hello from a compiled program: 5"), "{text}");
+    let mount = text
+        .lines()
+        .find(|line| line.contains(" /workspace "))
+        .unwrap();
+    assert!(
+        mount.contains("nosuid") && mount.contains("nodev") && !mount.contains("noexec"),
+        "{mount}"
+    );
+    evidence("compiled program", text.trim());
+    let changes = client
+        .call("get_workspace_changes", json!({"workspaceId":rust}))
+        .await;
+    assert_eq!(
+        changes["counts"],
+        json!({"added":1,"modified":1,"deleted":0}),
+        "{changes}"
+    );
+    assert!(
+        changes.to_string().contains("rust/Cargo.lock"),
+        "target/ is ignored, Cargo.lock is not"
+    );
+    client
+        .call("destroy_workspace", json!({"workspaceId":rust}))
+        .await;
+
+    // PHP.
+    let php = from_main(&client, &runner.id, "php", "none").await;
+    fail_fix_pass(
+        &client,
+        &php,
+        "php",
+        "php tests/run.php",
+        ("stderr", "FAIL: add(2, 3) = -1"),
+        ("php/src/Calc.php", "$a - $b", "$a + $b"),
+    )
+    .await;
+    client
+        .call("destroy_workspace", json!({"workspaceId":php}))
+        .await;
+
+    assert!(
+        runner.sandbox().list().await.unwrap().is_empty(),
+        "every workspace removed"
+    );
+    evidence("cleanup", "four workspaces destroyed, no sandbox left");
+    runner.finish().await;
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a container engine with the S3 sandbox images (deploy/sandbox-images)"]
+async fn workspace_files_never_lead_outside_and_workspaces_stay_apart() {
+    let (server, http) = start().await;
+    let (repo, client, _) = seeded(&http).await;
+    let runner = Runner::start_policy(&http, &repo.owner, &repo.key, developer_policy()).await;
+    status(&client, &runner.id, "online").await;
+    let id = from_main(&client, &runner.id, "python", "none").await;
+    let other = from_main(&client, &runner.id, "node", "none").await;
+    client
+        .execute(&id, json!({"command":"ln -s /etc etc-link; ln -s /etc/passwd passwd-link; ln -s ../.. up; mkdir -p real && touch real/x"}))
+        .await;
+    for (tool, arguments) in [
+        ("read_workspace_file", json!({"path":"etc-link/passwd"})),
+        ("read_workspace_file", json!({"path":"passwd-link"})),
+        (
+            "edit_workspace_file",
+            json!({"path":"passwd-link","edits":[{"oldText":"root","newText":"x"}]}),
+        ),
+        (
+            "write_workspace_file",
+            json!({"path":"etc-link/new","content":"x"}),
+        ),
+        (
+            "write_workspace_file",
+            json!({"path":"up/escape","content":"x"}),
+        ),
+        ("list_workspace_files", json!({"path":"etc-link"})),
+        (
+            "search_workspace",
+            json!({"query":"root","path":"etc-link"}),
+        ),
+    ] {
+        let mut arguments = arguments;
+        arguments["workspaceId"] = json!(id);
+        assert_eq!(
+            client.refused(tool, arguments).await,
+            "symlink_refused",
+            "{tool}"
+        );
+    }
+    let found = client
+        .call(
+            "search_workspace",
+            json!({"workspaceId":id,"query":"root:x:0:0"}),
+        )
+        .await;
+    assert_eq!(found["matches"], json!([]), "search does not follow links");
+    // Checked by the runner where the command starts: the execution fails, nothing runs.
+    let link = client
+        .execute(&id, json!({"command":"pwd","workingDirectory":"etc-link"}))
+        .await;
+    assert_eq!(link["status"], "failed", "{link}");
+    assert!(
+        link["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("invalid_working_directory: etc-link: Symbolic links are not followed"),
+        "{link}"
+    );
+    let inside = client
+        .execute(&id, json!({"command":"pwd","workingDirectory":"real"}))
+        .await;
+    assert_eq!(
+        client.output(&inside, "stdout").await.trim(),
+        "/workspace/real"
+    );
+    client
+        .call(
+            "delete_workspace_file",
+            json!({"workspaceId":id,"path":"passwd-link"}),
+        )
+        .await;
+    let target = client
+        .execute(
+            &id,
+            json!({"command":"test -f /etc/passwd && test ! -e passwd-link"}),
+        )
+        .await;
+    assert_eq!(target["exitCode"], 0, "the link went, its target stayed");
+    // Links are not committed; naming one is refused.
+    let changes = client
+        .call("get_workspace_changes", json!({"workspaceId":id}))
+        .await;
+    assert!(
+        changes["unsupported"].to_string().contains("etc-link"),
+        "{changes}"
+    );
+    let refused = client
+        .refused(
+            "commit_workspace",
+            json!({"workspaceId":id,"message":"m","branch":"main","paths":["etc-link"]}),
+        )
+        .await;
+    assert_eq!(refused, "unsupported_file");
+    evidence(
+        "symbolic links",
+        "7 tools refuse links; search, cwd and delete do not follow; links are not committed",
+    );
+
+    // The other workspace has its own files only.
+    client
+        .call(
+            "write_workspace_file",
+            json!({"workspaceId":id,"path":"only-here","content":"x"}),
+        )
+        .await;
+    assert_eq!(
+        client
+            .refused(
+                "read_workspace_file",
+                json!({"workspaceId":other,"path":"only-here"})
+            )
+            .await,
+        "file_not_found"
+    );
+    let seen = client
+        .execute(
+            &other,
+            json!({"command":"ls -a /workspace /workspace/.. ; cat /proc/1/cmdline"}),
+        )
+        .await;
+    assert!(!client.output(&seen, "stdout").await.contains("only-here"));
+
+    // Limits of S3 workspaces, timeout and cancellation still hold with exec allowed.
+    let memory = client
+        .execute(
+            &id,
+            json!({"command":"python3 -c \"b=bytearray(3000*1024*1024)\"","timeoutSeconds":60}),
+        )
+        .await;
+    assert_eq!(memory["exitCode"], 137, "{memory}");
+    let timed = client
+        .execute(&id, json!({"command":"sleep 100","timeoutSeconds":2}))
+        .await;
+    assert_eq!(timed["status"], "timed_out");
+    let output = client
+        .execute(
+            &id,
+            json!({"command":"yes 0123456789 | head -c 100000","maxOutputBytes":2048}),
+        )
+        .await;
+    assert_eq!(output["logTruncated"], true);
+    assert!(output["logBytes"].as_i64().unwrap() <= 2048, "{output}");
+    let long = client
+        .call(
+            "start_execution",
+            json!({"workspaceId":id,"command":"sleep 100"}),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let cancelled = client
+        .call("cancel_execution", json!({"executionId":long["id"]}))
+        .await;
+    assert_eq!(cancelled["status"], "cancelled");
+    evidence(
+        "limits",
+        "memory 137, timeout, output budget 2048 bytes, cancellation",
+    );
+
+    for workspace in [&id, &other] {
+        client
+            .call("destroy_workspace", json!({"workspaceId":workspace}))
+            .await;
+    }
+    assert!(runner.sandbox().list().await.unwrap().is_empty());
+    runner.finish().await;
+    server.close().await;
+}
+
+/// Forwards each connection to `target` (the test server inside the test network namespace).
+async fn unix_bridge(path: std::path::PathBuf, target: std::net::SocketAddr) {
+    let _ = std::fs::remove_file(&path);
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                if let Ok(mut server) = tokio::net::TcpStream::connect(target).await {
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                }
+            });
+        }
+    });
+}
+
+/// The host side of the bridge: a loopback port in the host's network namespace.
+const HOST_FORWARDER: &str = r#"
+import socket, sys, threading
+path = sys.argv[1]
+server = socket.socket()
+server.bind(("127.0.0.1", 0))
+server.listen(64)
+print(server.getsockname()[1], flush=True)
+def pump(a, b):
+    try:
+        while True:
+            data = a.recv(65536)
+            if not data:
+                break
+            b.sendall(data)
+    except OSError:
+        pass
+    for s in (a, b):
+        try:
+            s.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+while True:
+    client, _ = server.accept()
+    upstream = socket.socket(socket.AF_UNIX)
+    upstream.connect(path)
+    threading.Thread(target=pump, args=(client, upstream), daemon=True).start()
+    threading.Thread(target=pump, args=(upstream, client), daemon=True).start()
+"#;
+
+/// Dependencies come from the allowed registries during a command that asks for the network, and
+/// from nowhere else. The runner process runs as OS user A in the host's network namespace (a
+/// runner's normal place); it reaches the test server through a Unix socket, and every outbound
+/// connection is its own egress decision.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the S3 acceptance host: OS user A with its rootless engine, the S3 images, the release runner and internet access for the registries"]
+async fn dependencies_come_only_from_allowed_registries() {
+    let tag = format!("net-{}", std::process::id());
+    let a_os = OsRunner::from_env("A", &tag);
+    let (server, http) = start().await;
+    let (repo, client, _) = seeded(&http).await;
+    let socket = std::path::PathBuf::from(format!("{}.sock", a_os.state));
+    unix_bridge(socket.clone(), server.address).await;
+    let mut forwarder = std::process::Command::new("nsenter")
+        .args([
+            "--net=/proc/1/ns/net",
+            "--",
+            "python3",
+            "-c",
+            HOST_FORWARDER,
+        ])
+        .arg(&socket)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut port = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(forwarder.stdout.take().unwrap()),
+        &mut port,
+    )
+    .unwrap();
+    let forwarder = Process(forwarder);
+    let token = blocking({
+        let (http, user, key) = (http.clone(), repo.owner.clone(), repo.key.clone());
+        move || enrollment(&http, &user, &key)
+    })
+    .await;
+    assert!(a_os.enroll(http.base(), &token).status.success());
+    // The owner's policy: registries of three toolchains, nothing else.
+    let config_path = format!("{}/config.json", a_os.state);
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
+    config["hub_url"] = json!(format!("http://127.0.0.1:{}", port.trim()));
+    config["policy"]["network"] = json!("registries");
+    config["policy"]["egress_hosts"] = json!([
+        "pypi.org",
+        "files.pythonhosted.org",
+        "registry.npmjs.org",
+        "index.crates.io",
+        "static.crates.io",
+        // For the probes below: a host whose redirect goes to a host that is not listed, and two
+        // public DNS services that answer with any address (rebinding, private and own addresses).
+        "api.github.com",
+        "*.nip.io",
+        "*.rbndr.us"
+    ]);
+    for (key, value) in [
+        ("memory_mb", 2048),
+        ("disk_mb", 1024),
+        ("tmp_mb", 512),
+        ("pids", 512),
+    ] {
+        config["policy"][key] = json!(value);
+    }
+    config["policy"]["cpus"] = json!(2.0);
+    std::fs::write(&config_path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+    let spawn = || {
+        let command = a_os.command(&["run"], &[]);
+        let mut host = std::process::Command::new("nsenter");
+        host.arg("--net=/proc/1/ns/net")
+            .arg("--")
+            .arg(command.get_program())
+            .args(command.get_args());
+        Process(host.stderr(std::process::Stdio::null()).spawn().unwrap())
+    };
+    let host_ip = std::env::var("HOST_IP").expect("HOST_IP: the host's address (run-tests.sh)");
+    let mut process = spawn();
+    let runner = a_os.runner_id();
+    status(&client, &runner, "online").await;
+    let listed = client.call("list_runners", json!({})).await;
+    evidence("runner isolation and profiles", &listed["runners"][0]);
+    assert_eq!(listed["runners"][0]["isolation"]["network"], "registries");
+
+    // Python: an explicit network command installs, an ordinary one has no network at all.
+    let py = from_main(&client, &runner, "python", "registries").await;
+    let install = client
+        .execute(
+            &py,
+            json!({"command":"python3 -m venv .venv && .venv/bin/pip install --no-cache-dir --disable-pip-version-check six==1.16.0",
+                "workingDirectory":"py","network":"registries"}),
+        )
+        .await;
+    let log = client.output(&install, "stderr").await;
+    assert_eq!(install["exitCode"], 0, "{install} {log}");
+    assert!(
+        install["networkUsage"]["bytes"].as_u64().unwrap() > 0,
+        "{install}"
+    );
+    evidence(
+        "pip install through the registry policy",
+        &install["networkUsage"],
+    );
+    let offline = client
+        .execute(
+            &py,
+            json!({"command":".venv/bin/python -c 'import six; print(six.__version__)'; python3 -c \"import urllib.request; urllib.request.urlopen('https://pypi.org', timeout=5)\"",
+                "workingDirectory":"py"}),
+        )
+        .await;
+    let text = format!(
+        "{}{}",
+        client.output(&offline, "stdout").await,
+        client.output(&offline, "stderr").await
+    );
+    assert!(text.contains("1.16.0"), "{text}");
+    assert!(
+        text.contains("Network is unreachable")
+            || text.contains("Name or service not known")
+            || text.contains("Temporary failure in name resolution"),
+        "{text}"
+    );
+    evidence(
+        "installed package without network",
+        "import works; pypi.org unreachable",
+    );
+    let escape = client
+        .execute(
+            &py,
+            json!({"command":format!("python3 - <<'PY'\n{EGRESS_PROBES}\nPY"),"network":"registries",
+                "env":{"RUNNER_HOST_IP":host_ip}}),
+        )
+        .await;
+    let printed = client.output(&escape, "stdout").await;
+    let notes = client.output(&escape, "stderr").await;
+    evidence("egress probes", format!("\n{printed}\n{notes}"));
+    let results: Value = serde_json::from_str(printed.trim().lines().last().unwrap())
+        .unwrap_or_else(|_| panic!("{printed} {notes}"));
+    // Refused before any connection: literals, ports, unlisted hosts, names that resolve to
+    // loopback, private, link-local (metadata), the Docker bridge or the runner host itself.
+    for (target, answer) in results["before"].as_object().unwrap() {
+        assert!(
+            answer.as_str().unwrap().contains(" 403 "),
+            "{target}: {answer}"
+        );
+    }
+    for (target, reason) in [
+        ("[::ffff:127.0.0.1]:443", "only host names"),
+        ("169.254.169.254:443", "only host names"),
+        ("pypi.org:22", "only port 443"),
+        ("example.com:443", "not an allowed host"),
+        ("127.0.0.1.nip.io:443", "non-public address (127.0.0.1)"),
+        (
+            "169.254.169.254.nip.io:443",
+            "non-public address (169.254.169.254)",
+        ),
+        ("10.0.0.1.nip.io:443", "non-public address (10.0.0.1)"),
+        ("172.17.0.1.nip.io:443", "non-public address (172.17.0.1)"),
+        (
+            &format!("{host_ip}.nip.io:443"),
+            "address of this runner host",
+        ),
+        (&format!("{host_ip}:443"), "only host names"),
+    ] {
+        assert!(
+            notes.contains(&format!("refused {target}: ")) && notes.contains(reason),
+            "{target} {reason}: {notes}"
+        );
+    }
+    // TLS: the server name must be the CONNECT host, the protocol must be TLS, and the program
+    // still validates the certificate end to end.
+    for (key, expected) in [
+        ("sni mismatch", "TLS failed"),
+        ("no sni", "TLS failed"),
+        ("plaintext", "closed"),
+        ("valid", "TLS ok pypi.org"),
+        ("certificate for another name", "certificate verify failed"),
+    ] {
+        assert!(
+            results[key].as_str().unwrap().contains(expected),
+            "{key}: {results}"
+        );
+    }
+    for note in [
+        "refused pypi.org:443: the TLS server name example.com is not pypi.org",
+        "refused pypi.org:443: the TLS handshake names no server",
+        "refused pypi.org:443: not a TLS handshake",
+        "connected to 8.8.8.8.nip.io:443 (8.8.8.8)",
+    ] {
+        assert!(notes.contains(note), "{note}: {notes}");
+    }
+    // A redirect is a new CONNECT: to a host that is not listed, it is refused.
+    assert!(
+        notes.contains(
+            "refused codeload.github.com:443: codeload.github.com is not an allowed host"
+        ),
+        "{results} {notes}"
+    );
+    // Rebinding: whatever the name answered, only public addresses were ever connected.
+    let rebinding = "08080808.7f000001.rbndr.us:443";
+    let connected: Vec<&str> = notes
+        .lines()
+        .filter(|line| line.contains(&format!("connected to {rebinding}")))
+        .collect();
+    assert!(
+        connected.iter().all(|line| line.ends_with("(8.8.8.8)")),
+        "{connected:?}"
+    );
+    evidence(
+        "rebinding",
+        format!(
+            "{} tries: connected to 8.8.8.8 in {:?}, refused (non-public) {} times, never 127.0.0.1",
+            results["rebinding"].as_array().unwrap().len(),
+            connected,
+            notes.matches(&format!("refused {rebinding}: ")).count()
+        ),
+    );
+    // Direct access and forged frames: nothing reaches past the bridge or around it.
+    for (key, answer) in results["direct"].as_object().unwrap() {
+        assert!(
+            answer.as_str().unwrap().starts_with("error"),
+            "{key}: {answer}"
+        );
+    }
+    if results["forged"] == "written" {
+        for target in ["127.0.0.1:22", "example.com:443"] {
+            assert!(
+                notes.contains(&format!("refused {target}: ")),
+                "{target}: {notes}"
+            );
+        }
+    }
+    // Every connection that was made went to a listed host and a public address.
+    for line in notes
+        .lines()
+        .filter(|line| line.contains("] connected to "))
+    {
+        let address = line.rsplit('(').next().unwrap().trim_end_matches(')');
+        let ip: std::net::IpAddr = address.parse().unwrap();
+        assert!(fullrepo_runner::egress::public(ip), "{line}");
+        assert_ne!(address, host_ip, "{line}");
+    }
+    let changes = client
+        .call("get_workspace_changes", json!({"workspaceId":py}))
+        .await;
+    assert_eq!(changes["changes"], json!([]), ".venv is ignored: {changes}");
+    client
+        .call("destroy_workspace", json!({"workspaceId":py}))
+        .await;
+
+    // Node and Rust: install or fetch with the network, then work without it.
+    let node = from_main(&client, &runner, "node", "registries").await;
+    let install = client
+        .execute(
+            &node,
+            json!({"command":"npm install --no-audit --no-fund is-number@7.0.0","workingDirectory":"node","network":"registries"}),
+        )
+        .await;
+    assert_eq!(install["exitCode"], 0, "{install}");
+    let used = client
+        .execute(
+            &node,
+            json!({"command":"node -e \"console.log(require('is-number')(5))\"","workingDirectory":"node"}),
+        )
+        .await;
+    assert_eq!(client.output(&used, "stdout").await.trim(), "true");
+    evidence("npm install", &install["networkUsage"]);
+    client
+        .call("destroy_workspace", json!({"workspaceId":node}))
+        .await;
+
+    let rust = from_main(&client, &runner, "rust", "registries").await;
+    client
+        .call(
+            "edit_workspace_file",
+            json!({"workspaceId":rust,"path":"rust/Cargo.toml","edits":[{"oldText":"[dependencies]\n","newText":"[dependencies]\nitoa = \"=1.0.11\"\n"}]}),
+        )
+        .await;
+    let fetched = client
+        .execute(
+            &rust,
+            json!({"command":"cargo fetch","workingDirectory":"rust","network":"registries"}),
+        )
+        .await;
+    assert_eq!(
+        fetched["exitCode"],
+        0,
+        "{fetched} {}",
+        client.output(&fetched, "stderr").await
+    );
+    let built = client
+        .execute(
+            &rust,
+            json!({"command":"cargo build --offline && ./target/debug/hello","workingDirectory":"rust"}),
+        )
+        .await;
+    assert_eq!(
+        built["exitCode"],
+        0,
+        "{built} {}",
+        client.output(&built, "stderr").await
+    );
+    evidence(
+        "cargo fetch, offline build and run",
+        &fetched["networkUsage"],
+    );
+    client
+        .call("destroy_workspace", json!({"workspaceId":rust}))
+        .await;
+
+    // The byte budget: the runner again with 2 MB, a download of about 16 MB.
+    let pid = OsRunner::pid(&process.0);
+    shell(&format!("kill -TERM {pid}"));
+    exits_within(&mut process.0, 30).await;
+    let budget = 2_000_000u64;
+    config["policy"]["egress_bytes"] = json!(budget);
+    std::fs::write(&config_path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+    process = spawn();
+    status(&client, &runner, "online").await;
+    let small = from_main(&client, &runner, "python", "registries").await;
+    let download = client
+        .execute(
+            &small,
+            json!({"command":"python3 -m pip download --no-deps --no-cache-dir --only-binary=:all: --retries 0 -d /tmp/wheels numpy==2.1.3",
+                "network":"registries"}),
+        )
+        .await;
+    let notes = client.output(&download, "stderr").await;
+    assert_ne!(download["exitCode"], 0, "{download}");
+    let used = download["networkUsage"]["bytes"].as_u64().unwrap();
+    assert!(used <= budget, "{used} > {budget}");
+    assert!(
+        notes.contains(&format!("stopped: the execution used its {budget} bytes")),
+        "{notes}"
+    );
+    evidence(
+        "byte budget",
+        format!(
+            "{budget} allowed, {used} transferred, download failed: {}",
+            download["networkUsage"]
+        ),
+    );
+    client
+        .call("destroy_workspace", json!({"workspaceId":small}))
+        .await;
+
+    // A workspace without the policy gets no network, even when a command asks.
+    let plain = from_main(&client, &runner, "python", "none").await;
+    assert_eq!(
+        client
+            .refused(
+                "start_execution",
+                json!({"workspaceId":plain,"command":"true","network":"registries"})
+            )
+            .await,
+        "network_not_allowed"
+    );
+    client
+        .call("destroy_workspace", json!({"workspaceId":plain}))
+        .await;
+    assert!(a_os
+        .engine(&["ps", "-aq", "--filter", "label=fullrepo.runner"])
+        .trim()
+        .is_empty());
+    // nsenter became runuser; the runner is its child and stops on SIGTERM.
+    let pid = OsRunner::pid(&process.0);
+    shell(&format!("kill -TERM {pid}"));
+    exits_within(&mut process.0, 30).await;
+    drop(forwarder);
+    let _ = std::fs::remove_file(&socket);
+    server.close().await;
+}
+
+/// Run inside a `registries` workspace during a network command (Python standard library only).
+/// The last line it prints is a JSON object of outcomes; the runner's decisions are in stderr.
+const EGRESS_PROBES: &str = r#"
+import json, os, socket, ssl, struct, urllib.request
+port = int(os.environ["HTTPS_PROXY"].rsplit(":", 1)[1])
+host_ip = os.environ["RUNNER_HOST_IP"]
+out = {}
+
+def tunnel(target):
+    s = socket.create_connection(("127.0.0.1", port), 20)
+    s.sendall(("CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n" % (target, target)).encode())
+    head = b""
+    while b"\r\n\r\n" not in head:
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        head += chunk
+    return s, head.split(b"\r\n")[0].decode(errors="replace")
+
+def status(target):
+    try:
+        s, line = tunnel(target)
+        s.close()
+        return line + " "
+    except Exception as error:
+        return "error: %s" % str(error)[:120]
+
+def tls(target, name, verify=True):
+    try:
+        s, line = tunnel(target)
+        if " 200 " not in line + " ":
+            return line
+        context = ssl.create_default_context()
+        if not verify:
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+        wrapped = context.wrap_socket(s, server_hostname=name)
+        cert = wrapped.getpeercert() or {}
+        wrapped.close()
+        subject = dict(item[0] for item in cert.get("subject", ()))
+        return "TLS ok %s" % subject.get("commonName", "")
+    except Exception as error:
+        return "TLS failed: %s" % str(error)[:160]
+
+out["before"] = {target: status(target) for target in [
+    "[::ffff:127.0.0.1]:443", "[::1]:443", "127.0.0.1:443", "169.254.169.254:443", "10.0.0.1:443",
+    host_ip + ":443", host_ip + ":22", "pypi.org:22", "pypi.org:80", "pypi.org:8443",
+    "example.com:443", "localtest.me:443", "127.0.0.1.nip.io:443", "10.0.0.1.nip.io:443",
+    "169.254.169.254.nip.io:443", "172.17.0.1.nip.io:443", host_ip + ".nip.io:443"]}
+out["sni mismatch"] = tls("pypi.org:443", "example.com")
+out["no sni"] = tls("pypi.org:443", None, verify=False)
+try:
+    s, line = tunnel("pypi.org:443")
+    s.sendall(b"GET / HTTP/1.1\r\nHost: pypi.org\r\n\r\n")
+    s.settimeout(20)
+    out["plaintext"] = "closed" if s.recv(4096) == b"" else "ANSWERED"
+except Exception as error:
+    out["plaintext"] = "closed (%s)" % str(error)[:80]
+out["valid"] = tls("pypi.org:443", "pypi.org")
+out["certificate for another name"] = tls("8.8.8.8.nip.io:443", "8.8.8.8.nip.io")
+try:
+    urllib.request.urlopen("https://api.github.com/repos/octocat/Hello-World/zipball", timeout=30)
+    out["redirect"] = "FOLLOWED"
+except Exception as error:
+    out["redirect"] = "stopped: %s" % str(error)[:160]
+name = "08080808.7f000001.rbndr.us"
+out["rebinding"] = [tls(name + ":443", name, verify=False) for _ in range(12)]
+direct = {}
+for label, action in [
+    ("1.1.1.1:443", lambda: socket.create_connection(("1.1.1.1", 443), 5)),
+    ("runner host :22", lambda: socket.create_connection((host_ip, 22), 5)),
+    ("runner host :443", lambda: socket.create_connection((host_ip, 443), 5)),
+    ("docker bridge 172.17.0.1:443", lambda: socket.create_connection(("172.17.0.1", 443), 5)),
+    ("metadata 169.254.169.254:80", lambda: socket.create_connection(("169.254.169.254", 80), 5)),
+    ("DNS pypi.org", lambda: socket.getaddrinfo("pypi.org", 443)),
+    ("raw socket", lambda: socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)),
+    ("UDP 8.8.8.8:53", lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x", ("8.8.8.8", 53))),
+]:
+    try:
+        action()
+        direct[label] = "REACHED"
+    except Exception as error:
+        direct[label] = "error: %s" % str(error)[:100]
+out["direct"] = direct
+# Frames written straight into the bridge's pipe to the runner, bypassing the proxy's parser.
+proxy = None
+for pid in filter(str.isdigit, os.listdir("/proc")):
+    try:
+        if b"fullrepo-helper\x00proxy" in open("/proc/%s/cmdline" % pid, "rb").read():
+            proxy = pid
+    except OSError:
+        pass
+try:
+    with open("/proc/%s/fd/1" % proxy, "wb", buffering=0) as pipe:
+        for number, target in [(900001, b"127.0.0.1:22"), (900002, b"example.com:443")]:
+            pipe.write(struct.pack(">BII", 2, number, len(target)) + target)
+    out["forged"] = "written"
+except Exception as error:
+    out["forged"] = "not possible: %s" % str(error)[:100]
+import time
+time.sleep(3)
+print(json.dumps(out))
+"#;

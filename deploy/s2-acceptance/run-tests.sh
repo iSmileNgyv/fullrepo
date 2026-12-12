@@ -12,6 +12,9 @@
 #                             (containers, acceptance, https: TIMES=n repeats them, one log each)
 #     acceptance              runner processes of two OS users
 #     https                   runner over HTTPS: certificate validation and rejection
+#     network                 S3: dependencies only from allowed registries (runner process of OS user A
+#                             in the host's network namespace, reaching the test server through a Unix
+#                             socket; needs ../s3-acceptance/images.sh and internet access)
 #     contract                REST contract suite against the release server
 #     rollback                previous release on a database prepared by this one (src-prev)
 set -uo pipefail
@@ -103,7 +106,7 @@ case "$mode" in
   containers) for i in $(seq 1 "${TIMES:-1}"); do
                 DOCKER_HOST="$EA" FULLREPO_TEST_ENGINE="$EA" FULLREPO_TEST_ENGINE_B="$EB" \
                   run_list "$SRC/tests-cli.txt" workspaces "-containers-$i" --ignored --test-threads=1 --nocapture \
-                  --skip linux_acceptance --skip runner_over_https
+                  --skip linux_acceptance --skip runner_over_https --skip dependencies_come_only_from_allowed_registries
               done ;;
   acceptance) os_users
               for i in $(seq 1 "${TIMES:-1}"); do
@@ -112,6 +115,10 @@ case "$mode" in
   https)      os_users
               for i in $(seq 1 "${TIMES:-1}"); do
                 run_list "$SRC/tests-cli.txt" workspaces "-https-$i" --ignored --exact runner_over_https_checks_certificates --nocapture
+              done ;;
+  network)    os_users
+              for i in $(seq 1 "${TIMES:-1}"); do
+                run_list "$SRC/tests-cli.txt" workspaces "-network-$i" --ignored --exact dependencies_come_only_from_allowed_registries --nocapture
               done ;;
   contract)   TMP="$OUT/tmp"; mkdir -p "$TMP/blobs"
               fresh_db fullrepo_contract

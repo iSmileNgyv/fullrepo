@@ -20,7 +20,7 @@ flowchart LR
   Client["AI Client / User"] -->|"HTTPS /mcp (JWT, PAT, task token)"| Server["FullRepo Server (axum + PG 17)"]
   Server -->|"WSS /runner/v1 (signed job.assign)"| Runner["fullrepo-runner (owner host)"]
   Runner -->|"Docker engine (no net, ro root)"| Sandbox["Workspace Container (uid 10001)"]
-  Sandbox -.->|"S3 planned: allowlist proxy"| Proxy["Egress Proxy (planned)"]
+  Sandbox -.->|"S3: CONNECT over docker exec stdio, decided by the runner"| Runner
   Runner -.->|"S4 planned: Chromium context"| Browser["Browser Runner (planned)"]
 ```
 
@@ -29,7 +29,7 @@ Trust boundaries:
 - **MCP to REST** (`existing`): thin in-process adapter; permissions are enforced once in REST.
 - **Server to runner** (`implemented (S0)`): outbound WebSocket `GET /runner/v1`, Ed25519 auth, signed jobs.
 - **Runner host to sandbox** (`implemented (S0)`): Docker container, no network, no mounts, uid `10001`.
-- **Sandbox to external services** (`planned`): egress proxy in S3; same-origin browser-runner in S4.
+- **Sandbox to external services** (`implemented (S3)`): no interface; registry egress only through the runner's per-connection decision ([RUNNERS.md](RUNNERS.md#network-policy-and-dependency-installation)); same-origin browser-runner in S4 (`planned`).
 
 ## Assets
 
@@ -155,7 +155,9 @@ Runners refuse engines without cgroup limits or seccomp, and rootful host engine
 - **Hub signing key compromise**: allows code execution inside active sandboxes (not directly on runner hosts).
 - **Rootless Linux**: tested in S2 on Ubuntu 24.04 with Docker 29.1.3 rootless engines (cgroup v2, delegated
   `cpu memory pids`); Podman and other distributions are not tested.
-- **In-memory `noexec` workspace**: `/workspace` uses memory, is lost on restart, and cannot run compiled binaries.
+- **In-memory workspace** (S3: exec allowed, `nosuid,nodev`): `/workspace` uses memory and is lost when the runner host reboots.
+- **Registry egress** (S3): leaves from the runner host's network to the owner's listed hosts; an allowed registry is trusted
+  as such (the TLS server name check stops other sites behind its address, not a compromised registry).
 - **Running execution on access withdrawal**: since S2 stopped within one supervisor round (about 5 s). A revoked
   ordinary personal token is not tracked per workspace: the person's own access counts (task tokens are tracked).
 - **Single-process gateway state**: runner revoke close frames go through the handling instance;
@@ -184,12 +186,12 @@ Runners refuse engines without cgroup limits or seccomp, and rootful host engine
 - [x] Final review: start/destroy and connect/revoke races closed, exact execution rate, stricter container check,
   runner over HTTPS with certificate validation, both intermittent test failures explained and fixed.
 
-### S3: repository checkout, volumes and controlled egress (`planned`)
-- [ ] Keep all commit, branch, and PR credentials on the server; never mount or inject them into sandboxes.
-- [ ] Enforce path rules, protected paths, secret scan, and merge gates on commits that come from a workspace.
-- [ ] Replace tmpfs `/workspace` with a quota-enforced volume so compiled binaries run without exhausting RAM.
-- [ ] Remove the Python runtime dependency from `file_helper.py` while keeping `O_NOFOLLOW` traversal checks.
-- [ ] Deploy per-workspace egress proxy with explicit allowlist; test blocks on private IPs and metadata endpoints.
+### S3: repository workspaces and controlled egress (`implemented (S3)`, see the [S3 report](AI-CODING-S3-REPORT.md))
+- [x] Commit, branch and PR credentials stay on the server: files are written into the sandbox by the server through the runner protocol; nothing is mounted or injected.
+- [x] Path rules, protected paths and branches, secret scan and the expected parent apply to workspace commits (same function as the commit API; tested).
+- [ ] ~~Quota-enforced volume~~: not done; `/workspace` is an `exec,nosuid,nodev` tmpfs, so compiled binaries run, counted against memory.
+- [x] Python helper replaced by a static `O_NOFOLLOW` helper in the approved images (Python, Node.js, Rust, PHP).
+- [x] Explicit registry allowlist, decided by the runner per connection: names only, port 443, public and non-local addresses, one resolution, TLS server name equal to the host, byte budget; private IPs, metadata, rebinding, redirects and bypass attempts tested.
 - [x] ~~Persist recent job IDs across runner restarts~~: done in S2.
 - [ ] Execution-cost limits (S2 has a per-user count per minute) and multi-instance gateway revocation propagation.
 

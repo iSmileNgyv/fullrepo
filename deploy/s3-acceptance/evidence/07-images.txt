@@ -1,0 +1,40 @@
+#16 exporting manifest sha256:270657bf0c5812c580881038cd124d4a4475879ee99a9d9b4a9ca5e5868d7b3b
+#16 exporting manifest sha256:270657bf0c5812c580881038cd124d4a4475879ee99a9d9b4a9ca5e5868d7b3b 0.2s done
+#16 exporting config sha256:af37c36ac31f627a55b53f5de89e8820d18886f812421eb80bd7e4983d67b3f9
+#16 exporting config sha256:af37c36ac31f627a55b53f5de89e8820d18886f812421eb80bd7e4983d67b3f9 0.0s done
+#16 exporting attestation manifest sha256:db18246590789e0362c1a7326ebfd1265d12b74667fa7a2194475c7874baecd9
+#16 exporting attestation manifest sha256:db18246590789e0362c1a7326ebfd1265d12b74667fa7a2194475c7874baecd9 0.1s done
+#16 exporting manifest list sha256:8241f120ccb2d7b116f1f59c6433b710d1a4477b135575058009c8f006486e60 0.0s done
+#16 naming to docker.io/library/fullrepo-sandbox-php:1
+#16 naming to docker.io/library/fullrepo-sandbox-php:1 0.0s done
+#16 unpacking to docker.io/library/fullrepo-sandbox-php:1
+#16 unpacking to docker.io/library/fullrepo-sandbox-php:1 1.2s done
+#16 DONE 2.9s
+fullrepo-sandbox-php:1 753MB
+fullrepo-sandbox-rust:1 1.26GB
+fullrepo-sandbox-node:1 330MB
+fullrepo-sandbox-python:1 181MB
+Loaded image: fullrepo-sandbox-python:1
+Loaded image: fullrepo-sandbox-node:1
+Loaded image: fullrepo-sandbox-rust:1
+Loaded image: fullrepo-sandbox-php:1
+engine a:
+fullrepo-sandbox-php:1 8241f120ccb2 753MB
+fullrepo-sandbox-rust:1 193ec7961e98 1.26GB
+fullrepo-sandbox-node:1 096ee28457df 330MB
+fullrepo-sandbox-python:1 f1699ac74adb 181MB
+  python helper: fullrepo-helper/1
+  node helper: fullrepo-helper/1
+  rust helper: fullrepo-helper/1
+  php helper: fullrepo-helper/1
+engine b:
+fullrepo-sandbox-php:1 8241f120ccb2 753MB
+fullrepo-sandbox-rust:1 193ec7961e98 1.26GB
+fullrepo-sandbox-node:1 096ee28457df 330MB
+fullrepo-sandbox-python:1 f1699ac74adb 181MB
+  python helper: fullrepo-helper/1
+  node helper: fullrepo-helper/1
+  rust helper: fullrepo-helper/1
+  php helper: fullrepo-helper/1
+images built and loaded in 811 s
+exit=0

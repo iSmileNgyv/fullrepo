@@ -1,5 +1,11 @@
 //! Workspaces and executions as callers see them. A workspace belongs to one user, one repository
 //! and one runner; every request checks all three again. MCP tools go through these handlers.
+//!
+//! S3: a workspace starts from a repository ref (its files written in by the runner), its files can
+//! be listed, searched, edited and deleted, and its changes against that commit are committed back
+//! through the same checks as any commit (`source`).
+
+mod source;
 
 use super::{new_id, offline, supported, LEASE_SECONDS};
 use crate::{
@@ -39,6 +45,13 @@ pub(super) fn routes() -> Router<AppState> {
             &format!("{WORKSPACE}/files"),
             get(read_file).post(write_file),
         )
+        .route(&format!("{WORKSPACE}/files/edit"), post(edit_file))
+        .route(&format!("{WORKSPACE}/files/delete"), post(delete_file))
+        .route(&format!("{WORKSPACE}/tree"), get(tree))
+        .route(&format!("{WORKSPACE}/search"), get(search))
+        .route(&format!("{WORKSPACE}/artifact"), get(artifact))
+        .route(&format!("{WORKSPACE}/changes"), get(source::changes))
+        .route(&format!("{WORKSPACE}/commit"), post(source::commit))
         .route(&format!("{WORKSPACE}/executions"), post(start))
         .route(&format!("{WORKSPACE}/destroy"), post(destroy))
         .route(EXECUTION, get(execution))
@@ -60,11 +73,15 @@ struct Workspace {
     error: Option<String>,
     created_at: NaiveDateTime,
     expires_at: NaiveDateTime,
+    source_ref: Option<String>,
+    branch: Option<String>,
+    base_commit: Option<String>,
+    source: Option<Value>,
 }
 
 /// The caller's own workspaces. A task token reaches only those it created itself.
 const WORKSPACE: &str = "SELECT w.id,w.runner_id,r.name AS runner_name,w.profile,w.network,w.status,w.limits,w.error,
-        w.created_at,w.expires_at,
+        w.created_at,w.expires_at,w.source_ref,w.branch,w.base_commit,w.source,
         (r.revoked_at IS NULL AND r.user_id=w.user_id AND EXISTS (SELECT FROM fullrepo_runner_repositories a
             WHERE a.runner_id=r.id AND a.repository_id=w.repository_id)) AS runner_allowed
      FROM fullrepo_workspaces w JOIN fullrepo_runners r ON r.id=w.runner_id
@@ -128,6 +145,13 @@ fn refusal(error: JobError) -> ApiError {
         "file_not_found" => (404, "file_not_found"),
         "workspace_not_found" => (409, "workspace_lost"),
         "conflict" => (409, "conflict"),
+        "invalid_working_directory" => (400, "invalid_working_directory"),
+        "invalid_query" => (400, "invalid_query"),
+        "invalid_glob" => (400, "invalid_glob"),
+        "invalid_input" => (400, "invalid_input"),
+        "network_not_allowed" => (403, "network_not_allowed"),
+        "network_policy_unsupported" => (409, "network_policy_unsupported"),
+        "image_unsupported" => (409, "image_unsupported"),
         "runner_full" => (409, "runner_full"),
         "runner_offline" => (409, "runner_offline"),
         "no_space" => (409, "no_space"),
@@ -148,6 +172,9 @@ fn view(state: &AppState, workspace: &Workspace) -> Value {
         "runner":{"id":workspace.runner_id,"name":workspace.runner_name,
             "status":if state.runners.online(&workspace.runner_id) {"online"} else {"offline"}},
         "limits":workspace.limits,"error":workspace.error,"network":workspace.network,
+        "source":{"ref":workspace.source_ref,"branch":workspace.branch,"commit":workspace.base_commit,
+            "files":workspace.source.as_ref().map(|source| &source["files"]),
+            "bytes":workspace.source.as_ref().map(|source| &source["bytes"])},
         "createdAt":api_date::format(workspace.created_at),"expiresAt":api_date::format(workspace.expires_at)})
 }
 
@@ -168,8 +195,44 @@ struct Create {
     profile: Option<String>,
     ttl_minutes: Option<i64>,
     idempotency_key: Option<String>,
-    /// Network access of the workspace. `none` is the only policy until the egress proxy (S3).
+    /// `none` (default) or `registries`: executions may then ask for HTTPS to the package
+    /// registries the runner's owner allows.
     network: Option<String>,
+    /// Branch, tag or commit whose files the workspace starts with; default: the default branch.
+    #[serde(rename = "ref")]
+    reference: Option<String>,
+    limits: Option<Wish>,
+}
+
+/// Limits the caller asks for; the runner never gives more than its owner allows.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Wish {
+    cpus: Option<f64>,
+    memory_mb: Option<u64>,
+    pids: Option<u64>,
+    disk_mb: Option<u64>,
+    tmp_mb: Option<u64>,
+}
+
+impl Wish {
+    fn job(&self) -> Result<Value> {
+        let range = |name: &str, value: Option<u64>, low: u64, high: u64| match value {
+            Some(value) if !(low..=high).contains(&value) => Err(ApiError::validation(
+                &format!("limits.{name}"),
+                &format!("Use {low} to {high}"),
+            )),
+            value => Ok(value.unwrap_or(0)),
+        };
+        if self.cpus.is_some_and(|cpus| !(0.1..=64.0).contains(&cpus)) {
+            return Err(ApiError::validation("limits.cpus", "Use 0.1 to 64"));
+        }
+        Ok(json!({"cpus":self.cpus.unwrap_or(0.0),
+            "memory_mb":range("memoryMb", self.memory_mb, 64, 1 << 20)?,
+            "pids":range("pids", self.pids, 16, 1 << 20)?,
+            "disk_mb":range("diskMb", self.disk_mb, 1, 1 << 20)?,
+            "tmp_mb":range("tmpMb", self.tmp_mb, 1, 1 << 20)?}))
+    }
 }
 
 async fn create(
@@ -185,17 +248,22 @@ async fn create(
         return Err(ApiError::validation("profile", "Unknown profile"));
     }
     let network = input.network.unwrap_or_else(|| "none".into());
-    if network != "none" {
+    if !matches!(network.as_str(), "none" | "registries") {
         return Err(ApiError::new(
             400,
             "network_policy_unsupported",
-            "Workspaces have no network access; the only network policy is \"none\"",
+            "Use the network policy \"none\" (default) or \"registries\"",
         ));
     }
     let ttl = input.ttl_minutes.unwrap_or(60);
     if !(1..=MAX_TTL_MINUTES).contains(&ttl) {
         return Err(ApiError::validation("ttlMinutes", "Use 1 to 240 minutes"));
     }
+    let wish = match &input.limits {
+        Some(wish) => wish.job()?,
+        None => json!({}),
+    };
+    let origin = source::resolve(&state, &repo, input.reference.as_deref()).await?;
     let mut tx = state.pool.begin().await?;
     crate::auth::lock_token_owner(&mut tx, user.user_id).await?;
     if let Some(idempotency) = &input.idempotency_key {
@@ -236,6 +304,25 @@ async fn create(
             "This runner has no sandbox; workspaces need one",
         ));
     }
+    let profiles = super::profiles(&capabilities);
+    if !profiles.is_empty() && !profiles.contains(&profile.as_str()) {
+        return Err(ApiError::new(
+            400,
+            "unknown_profile",
+            format!("This runner has the profiles {}", profiles.join(", ")),
+        ));
+    }
+    if network == "registries"
+        && !capabilities
+            .as_array()
+            .is_some_and(|list| list.iter().any(|item| item == "network:registries"))
+    {
+        return Err(ApiError::new(
+            409,
+            "network_policy_unsupported",
+            "The runner's owner does not allow network access for package registries on this runner",
+        ));
+    }
     if paused {
         return Err(ApiError::new(
             409,
@@ -263,8 +350,9 @@ async fn create(
     let id = new_id("wsp");
     sqlx::query(
         "INSERT INTO fullrepo_workspaces
-           (id,repository_id,user_id,task_token_id,runner_id,profile,status,idempotency_key,created_at,expires_at,network)
-         VALUES ($1,$2,$3,$4,$5,$6,'creating',$7,$8,$9,$10)",
+           (id,repository_id,user_id,task_token_id,runner_id,profile,status,idempotency_key,created_at,expires_at,network,
+            source_ref,branch,base_commit)
+         VALUES ($1,$2,$3,$4,$5,$6,'creating',$7,$8,$9,$10,$11,$12,$13)",
     )
     .bind(&id)
     .bind(repo.id)
@@ -276,6 +364,9 @@ async fn create(
     .bind(now())
     .bind(now() + Duration::minutes(ttl))
     .bind(&network)
+    .bind(&origin.reference)
+    .bind(&origin.branch)
+    .bind(&origin.commit)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -285,28 +376,41 @@ async fn create(
         Some(repo.id),
         "workspace.create",
         &id,
-        json!({"workspaceId":id,"runnerId":input.runner_id,"profile":profile}),
+        json!({"workspaceId":id,"runnerId":input.runner_id,"profile":profile,"network":network,
+            "baseCommit":origin.commit}),
     )
     .await;
     // Survives a caller that gives up waiting.
     let creation = tokio::spawn({
-        let (state, id, runner) = (state.clone(), id.clone(), input.runner_id);
+        let (state, id, runner, repository) = (state.clone(), id.clone(), input.runner_id, repo.id);
         async move {
-            let job = json!({"workspace_id":id,"profile":profile,"ttl_s":ttl*60,"limits":{}});
-            let result = state
+            let job = json!({"workspace_id":id,"profile":profile,"ttl_s":ttl*60,"limits":wish,
+                "network":network});
+            let result = match state
                 .runners
                 .call(&runner, &id, tool::CREATE, job, 60)
-                .await;
-            let (status, limits, error) = match result {
-                Ok(value) => ("ready", Some(value["limits"].clone()), None),
+                .await
+            {
+                Ok(created) => {
+                    let limits = created["limits"].clone();
+                    let disk = limits["disk_mb"].as_u64().unwrap_or(0);
+                    source::materialize(&state, &runner, &id, repository, origin.files, disk)
+                        .await
+                        .map(|source| (limits, source))
+                }
+                Err(error) => Err(error),
+            };
+            let (status, limits, source, error) = match result {
+                Ok((limits, source)) => ("ready", Some(limits), Some(source), None),
                 Err(error) => (
                     "failed",
+                    None,
                     None,
                     Some(super::clipped(&error.to_string(), 600)),
                 ),
             };
             let updated = sqlx::query(
-                "UPDATE fullrepo_workspaces SET status=$2,limits=$3,error=$4,
+                "UPDATE fullrepo_workspaces SET status=$2,limits=$3,error=$4,source=$6,
                         finished_at=CASE WHEN $2='failed' THEN $5 END
                  WHERE id=$1 AND status='creating'",
             )
@@ -315,6 +419,7 @@ async fn create(
             .bind(limits)
             .bind(error)
             .bind(now())
+            .bind(source)
             .execute(&state.pool)
             .await;
             // Destroyed, or given up, while it was being created.
@@ -430,7 +535,12 @@ struct ReadFile {
     path: String,
     start_line: Option<usize>,
     end_line: Option<usize>,
+    /// `base64`: binary content too, up to [`BASE64_BYTES`].
+    encoding: Option<String>,
 }
+
+/// Binary files returned in Base64 stay within the MCP response limit.
+const BASE64_BYTES: usize = 128 * 1024;
 
 fn workspace_path(path: &str) -> Result<()> {
     check_path(path).map_err(|error| ApiError::new(400, "invalid_path", error.to_string()))
@@ -464,14 +574,31 @@ async fn read_file(
     // Computed here: the hash always belongs to the content returned.
     let hash = fullrepo_runner::protocol::sha256_hex(&bytes);
     let size = bytes.len();
-    let Some(text) = String::from_utf8(bytes)
+    let base64 = query.encoding.as_deref() == Some("base64");
+    if query
+        .encoding
+        .as_deref()
+        .is_some_and(|encoding| !matches!(encoding, "base64" | "text"))
+    {
+        return Err(ApiError::validation("encoding", "Use text or base64"));
+    }
+    let Some(text) = std::str::from_utf8(&bytes)
         .ok()
         .filter(|text| !text.contains('\0'))
     else {
-        return Ok(Json(
-            json!({"path":query.path,"size":size,"hash":hash,"binary":true,"content":null}),
-        ));
+        let mut value =
+            json!({"path":query.path,"size":size,"hash":hash,"binary":true,"content":null});
+        if base64 && size <= BASE64_BYTES {
+            value["contentBase64"] =
+                json!(base64::engine::general_purpose::STANDARD.encode(&bytes));
+        } else if base64 {
+            value["message"] = json!(format!(
+                "Larger than {BASE64_BYTES} bytes: download it from GET /api/repositories/{key}/workspaces/{id}/artifact?path=..."
+            ));
+        }
+        return Ok(Json(value));
     };
+    let text = text.to_owned();
     let mut value = json!({"path":query.path,"size":size,"hash":hash,"binary":false});
     if query.start_line.is_some() || query.end_line.is_some() {
         let lines: Vec<&str> = text.split_inclusive('\n').collect();
@@ -523,6 +650,256 @@ async fn write_file(
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EditFile {
+    path: String,
+    edits: Vec<Edit>,
+    expected_hash: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Edit {
+    old_text: String,
+    new_text: String,
+}
+
+/// Replaces text that occurs exactly once, edit after edit, then writes the file only if nobody
+/// changed it since it was read: no whole file needs to travel for a small change.
+async fn edit_file(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path((key, id)): Path<(String, String)>,
+    Input(input): Input<EditFile>,
+) -> Result<Json<Value>> {
+    use base64::Engine;
+    workspace_path(&input.path)?;
+    if input.edits.is_empty() || input.edits.len() > 100 {
+        return Err(ApiError::validation("edits", "Use 1 to 100 edits"));
+    }
+    let (_, workspace) = usable(&state, &user, &key, &id, Access::Push).await?;
+    let file = state
+        .runners
+        .call(
+            &workspace.runner_id,
+            &id,
+            tool::READ,
+            json!({"worktree_id":id,"path":input.path}),
+            JOB_SECONDS,
+        )
+        .await
+        .map_err(refusal)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(file["content"].as_str().unwrap_or_default())
+        .map_err(|_| {
+            refusal(JobError::new(
+                "runner_error",
+                "The runner sent an invalid file",
+            ))
+        })?;
+    let hash = fullrepo_runner::protocol::sha256_hex(&bytes);
+    if input
+        .expected_hash
+        .as_deref()
+        .is_some_and(|expected| expected != hash)
+    {
+        return Err(ApiError::new(
+            409,
+            "conflict",
+            format!("The file changed: its hash is {hash}"),
+        ));
+    }
+    let mut text = String::from_utf8(bytes)
+        .ok()
+        .filter(|text| !text.contains('\0'))
+        .ok_or_else(|| ApiError::new(400, "binary_file", "Not a text file"))?;
+    for (number, edit) in input.edits.iter().enumerate() {
+        if edit.old_text.is_empty() {
+            return Err(ApiError::validation("edits.oldText", "Must not be empty"));
+        }
+        match crate::authoring::unique(&text, &edit.old_text) {
+            Ok(at) => text.replace_range(at..at + edit.old_text.len(), &edit.new_text),
+            Err(0) => {
+                return Err(ApiError::new(
+                    400,
+                    "edit_not_found",
+                    format!(
+                    "Edit {}: oldText is not in the file; read it again and copy the text exactly",
+                    number + 1
+                ),
+                ))
+            }
+            Err(_) => {
+                return Err(ApiError::new(
+                    400,
+                    "edit_ambiguous",
+                    format!(
+                        "Edit {}: oldText occurs more than once; add surrounding lines",
+                        number + 1
+                    ),
+                ))
+            }
+        }
+    }
+    if text.len() > MAX_FILE_BYTES {
+        return Err(ApiError::new(
+            400,
+            "file_too_large",
+            format!("A file may have at most {MAX_FILE_BYTES} bytes"),
+        ));
+    }
+    let job = json!({"worktree_id":id,"path":input.path,"content":text,"expected_sha256":hash});
+    let written = state
+        .runners
+        .call(&workspace.runner_id, &id, tool::WRITE, job, JOB_SECONDS)
+        .await
+        .map_err(refusal)?;
+    Ok(Json(
+        json!({"path":input.path,"hash":written["sha256"],"previousHash":hash,"size":text.len(),
+            "edits":input.edits.len()}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteFile {
+    path: String,
+    expected_hash: Option<String>,
+}
+
+async fn delete_file(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path((key, id)): Path<(String, String)>,
+    Input(input): Input<DeleteFile>,
+) -> Result<Json<Value>> {
+    workspace_path(&input.path)?;
+    let (_, workspace) = usable(&state, &user, &key, &id, Access::Push).await?;
+    let job = json!({"worktree_id":id,"path":input.path,"expected_sha256":input.expected_hash});
+    let result = state
+        .runners
+        .call(&workspace.runner_id, &id, tool::DELETE, job, JOB_SECONDS)
+        .await
+        .map_err(refusal)?;
+    Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+struct Tree {
+    path: Option<String>,
+    depth: Option<u64>,
+    limit: Option<u64>,
+}
+
+async fn tree(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path((key, id)): Path<(String, String)>,
+    Params(query): Params<Tree>,
+) -> Result<Json<Value>> {
+    let path = query.path.unwrap_or_default();
+    if !path.is_empty() {
+        workspace_path(&path)?;
+    }
+    if query.depth.is_some_and(|depth| !(1..=20).contains(&depth)) {
+        return Err(ApiError::validation("depth", "Use 1 to 20"));
+    }
+    if query
+        .limit
+        .is_some_and(|limit| !(1..=2000).contains(&limit))
+    {
+        return Err(ApiError::validation("limit", "Use 1 to 2000"));
+    }
+    let (_, workspace) = usable(&state, &user, &key, &id, Access::Read).await?;
+    let job = json!({"worktree_id":id,"path":path,"depth":query.depth.unwrap_or(2),
+        "max_entries":query.limit.unwrap_or(500)});
+    let result = state
+        .runners
+        .call(&workspace.runner_id, &id, tool::LIST, job, JOB_SECONDS)
+        .await
+        .map_err(refusal)?;
+    Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Search {
+    query: String,
+    regex: Option<bool>,
+    ignore_case: Option<bool>,
+    path: Option<String>,
+    glob: Option<String>,
+    limit: Option<u64>,
+}
+
+async fn search(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path((key, id)): Path<(String, String)>,
+    Params(query): Params<Search>,
+) -> Result<Json<Value>> {
+    if query.query.is_empty() || query.query.len() > 1000 {
+        return Err(ApiError::validation("query", "Use 1 to 1000 characters"));
+    }
+    let path = query.path.unwrap_or_default();
+    if !path.is_empty() {
+        workspace_path(&path)?;
+    }
+    if query.limit.is_some_and(|limit| !(1..=500).contains(&limit)) {
+        return Err(ApiError::validation("limit", "Use 1 to 500"));
+    }
+    if query.glob.as_ref().is_some_and(|glob| glob.len() > 200) {
+        return Err(ApiError::validation("glob", "Use at most 200 characters"));
+    }
+    let (_, workspace) = usable(&state, &user, &key, &id, Access::Read).await?;
+    let job = json!({"worktree_id":id,"query":query.query,"regex":query.regex.unwrap_or(false),
+        "ignore_case":query.ignore_case.unwrap_or(false),"path":path,"glob":query.glob,
+        "max_results":query.limit.unwrap_or(100)});
+    let result = state
+        .runners
+        .call(&workspace.runner_id, &id, tool::SEARCH, job, JOB_SECONDS)
+        .await
+        .map_err(refusal)?;
+    Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+struct Artifact {
+    path: String,
+}
+
+/// One workspace file as it is, up to [`BATCH_BYTES`]: build output, reports, images.
+async fn artifact(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path((key, id)): Path<(String, String)>,
+    Params(query): Params<Artifact>,
+) -> Result<axum::response::Response> {
+    use axum::response::IntoResponse;
+    workspace_path(&query.path)?;
+    let (_, workspace) = usable(&state, &user, &key, &id, Access::Read).await?;
+    let (bytes, hash) = source::read_file(&state, &workspace, &id, &query.path).await?;
+    Ok((
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "application/octet-stream".to_owned(),
+            ),
+            (
+                axum::http::header::HeaderName::from_static("x-content-sha256"),
+                hash,
+            ),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                "attachment".to_owned(),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
 // ------------------------------------------------------------------ executions
 
 #[derive(sqlx::FromRow)]
@@ -540,6 +917,10 @@ struct Execution {
     cancel_requested_at: Option<NaiveDateTime>,
     created_at: NaiveDateTime,
     finished_at: Option<NaiveDateTime>,
+    working_directory: Option<String>,
+    network: String,
+    env_names: Option<Vec<String>>,
+    network_usage: Option<Value>,
 }
 
 impl Execution {
@@ -548,6 +929,8 @@ impl Execution {
             "command":self.command.chars().take(500).collect::<String>(),"error":self.error,
             "durationMs":self.duration_ms,"logBytes":self.log_bytes,"logTruncated":self.log_truncated,
             "cancelRequested":self.cancel_requested_at.is_some(),
+            "workingDirectory":self.working_directory,"network":self.network,
+            "envNames":self.env_names,"networkUsage":self.network_usage,
             "createdAt":api_date::format(self.created_at),"finishedAt":self.finished_at.map(api_date::format)})
     }
 }
@@ -558,6 +941,60 @@ struct Start {
     command: String,
     timeout_seconds: Option<i32>,
     idempotency_key: Option<String>,
+    /// Relative to the workspace root.
+    working_directory: Option<String>,
+    /// Extra environment variables; their values are passed to the runner and never stored.
+    env: Option<serde_json::Map<String, Value>>,
+    /// `registries`: HTTPS to the package registries the runner's owner allows, for this command.
+    network: Option<String>,
+    max_output_bytes: Option<i64>,
+}
+
+const MAX_ENV: usize = 64;
+const MAX_ENV_VALUE: usize = 8 * 1024;
+const MAX_ENV_BYTES: usize = 64 * 1024;
+
+/// Names a command may set: not FullRepo's own and not the proxy settings of the network policy.
+fn check_env(env: &serde_json::Map<String, Value>) -> Result<()> {
+    if env.len() > MAX_ENV {
+        return Err(ApiError::validation("env", "Use at most 64 variables"));
+    }
+    let mut total = 0;
+    for (name, value) in env {
+        let valid = (1..=128).contains(&name.len())
+            && name.bytes().enumerate().all(|(index, byte)| {
+                byte == b'_' || byte.is_ascii_alphabetic() || (index > 0 && byte.is_ascii_digit())
+            });
+        if !valid {
+            return Err(ApiError::validation(
+                "env",
+                "Names are letters, digits and underscores, not starting with a digit",
+            ));
+        }
+        if name.to_ascii_uppercase().starts_with("FULLREPO_")
+            || fullrepo_runner::protocol::PROXY_VARIABLES.contains(&name.as_str())
+            || name.eq_ignore_ascii_case("ALL_PROXY")
+        {
+            return Err(ApiError::validation(
+                "env",
+                &format!("{name} is set by FullRepo"),
+            ));
+        }
+        let Some(value) = value.as_str() else {
+            return Err(ApiError::validation("env", "Values are strings"));
+        };
+        if value.len() > MAX_ENV_VALUE || value.contains('\0') {
+            return Err(ApiError::validation(
+                "env",
+                "A value has at most 8192 bytes and no NUL",
+            ));
+        }
+        total += name.len() + value.len();
+    }
+    if total > MAX_ENV_BYTES {
+        return Err(ApiError::validation("env", "At most 64 KiB in total"));
+    }
+    Ok(())
 }
 
 async fn start(
@@ -580,7 +1017,33 @@ async fn start(
             "Use 1 to 600 seconds",
         ));
     }
+    let directory = input.working_directory.unwrap_or_default();
+    if !directory.is_empty() {
+        check_path(&directory)
+            .map_err(|error| ApiError::new(400, "invalid_working_directory", error.to_string()))?;
+    }
+    let env = input.env.unwrap_or_default();
+    check_env(&env)?;
+    let network = input.network.unwrap_or_else(|| "none".into());
+    if !matches!(network.as_str(), "none" | "registries") {
+        return Err(ApiError::validation("network", "Use none or registries"));
+    }
+    let output_bytes = input.max_output_bytes.unwrap_or(1 << 20);
+    if !(1024..=1 << 20).contains(&output_bytes) {
+        return Err(ApiError::validation(
+            "maxOutputBytes",
+            "Use 1024 to 1048576",
+        ));
+    }
     let (repo, workspace) = usable(&state, &user, &key, &id, Access::Push).await?;
+    if network == "registries" && workspace.network != "registries" {
+        return Err(ApiError::new(
+            403,
+            "network_not_allowed",
+            "This workspace was created without network access; create one with network \"registries\"",
+        ));
+    }
+    let env_names: Vec<String> = env.keys().cloned().collect();
     let mut tx = state.pool.begin().await?;
     // One start of this user at a time, so that the rate below is exact under concurrent calls.
     crate::auth::lock_token_owner(&mut tx, user.user_id).await?;
@@ -627,8 +1090,9 @@ async fn start(
     let execution = new_id("job");
     let inserted = sqlx::query(
         "INSERT INTO fullrepo_executions
-           (id,workspace_id,runner_id,command,timeout_seconds,status,idempotency_key,lease_expires_at,created_at)
-         VALUES ($1,$2,$3,$4,$5,'running',$6,$7,$8) ON CONFLICT DO NOTHING",
+           (id,workspace_id,runner_id,command,timeout_seconds,status,idempotency_key,lease_expires_at,created_at,
+            working_directory,network,env_names)
+         VALUES ($1,$2,$3,$4,$5,'running',$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING",
     )
     .bind(&execution)
     .bind(&id)
@@ -640,6 +1104,9 @@ async fn start(
     .bind(&input.idempotency_key)
     .bind(now() + Duration::seconds(LEASE_SECONDS))
     .bind(now())
+    .bind((!directory.is_empty()).then_some(&directory))
+    .bind(&network)
+    .bind(&env_names)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -667,10 +1134,12 @@ async fn start(
         Some(repo.id),
         "execution.start",
         &execution,
-        json!({"workspaceId":id,"executionId":execution,"runnerId":workspace.runner_id}),
+        json!({"workspaceId":id,"executionId":execution,"runnerId":workspace.runner_id,
+            "network":network,"envNames":env_names}),
     )
     .await;
-    let job = json!({"worktree_id":id,"command":input.command,"timeout_s":timeout});
+    let job = json!({"worktree_id":id,"command":input.command,"timeout_s":timeout,"cwd":directory,
+        "env":env,"network":network,"log_bytes":output_bytes});
     if let Err(error) = state.runners.assign(
         &workspace.runner_id,
         &id,

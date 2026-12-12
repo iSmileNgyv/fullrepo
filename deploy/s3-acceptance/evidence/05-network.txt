@@ -1,0 +1,49 @@
+# Network suite (011, code 955bcc9): the runner's decisions and the probes' outcomes
+[evidence] runner isolation and profiles: {"id":"rnr_1DM97GEWZTVKXPFPPCVC488W97","name":"test runner","status":"online","host":{"os":"linux","arch":"x86_64"},"version":"0.1.0","createdAt":"2026-12-12T13:12:29.085Z","lastSeenAt":"2026-12-12T13:12:30.791Z","connected":true,"isolation":{"engine":"rootless","runtime":"runc","network":"registries"},"profiles":["node","php","python","rust"],"keyRotatedAt":null,"pausedAt":null}
+[evidence] pip install through the registry policy: {"bytes":40733,"refused":0,"connections":2}
+[evidence] installed package without network: import works; pypi.org unreachable
+[evidence] egress probes: 
+{"before": {"[::ffff:127.0.0.1]:443": "HTTP/1.1 403 Forbidden ", "[::1]:443": "HTTP/1.1 403 Forbidden ", "127.0.0.1:443": "HTTP/1.1 403 Forbidden ", "169.254.169.254:443": "HTTP/1.1 403 Forbidden ", "10.0.0.1:443": "HTTP/1.1 403 Forbidden ", "178.18.254.121:443": "HTTP/1.1 403 Forbidden ", "178.18.254.121:22": "HTTP/1.1 403 Forbidden ", "pypi.org:22": "HTTP/1.1 403 Forbidden ", "pypi.org:80": "HTTP/1.1 403 Forbidden ", "pypi.org:8443": "HTTP/1.1 403 Forbidden ", "example.com:443": "HTTP/1.1 403 Forbidden ", "localtest.me:443": "HTTP/1.1 403 Forbidden ", "127.0.0.1.nip.io:443": "HTTP/1.1 403 Forbidden ", "10.0.0.1.nip.io:443": "HTTP/1.1 403 Forbidden ", "169.254.169.254.nip.io:443": "HTTP/1.1 403 Forbidden ", "172.17.0.1.nip.io:443": "HTTP/1.1 403 Forbidden ", "178.18.254.121.nip.io:443": "HTTP/1.1 403 Forbidden "}, "sni mismatch": "TLS failed: [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1010)", "no sni": "TLS failed: [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1010)", "plaintext": "closed", "valid": "TLS ok pypi.org", "certificate for another name": "TLS failed: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: Hostname mismatch, certificate is not valid for '8.8.8.8.nip.io'. (_ssl.c:1010)", "redirect": "stopped: <urlopen error Tunnel connection failed: 403 Forbidden>", "rebinding": ["HTTP/1.1 403 Forbidden", "HTTP/1.1 403 Forbidden", "HTTP/1.1 403 Forbidden", "HTTP/1.1 403 Forbidden", "HTTP/1.1 403 Forbidden", "HTTP/1.1 403 Forbidden", "HTTP/1.1 403 Forbidden", "HTTP/1.1 403 Forbidden", "HTTP/1.1 403 Forbidden", "HTTP/1.1 403 Forbidden", "HTTP/1.1 403 Forbidden", "HTTP/1.1 403 Forbidden"], "direct": {"1.1.1.1:443": "error: [Errno 101] Network is unreachable", "runner host :22": "error: [Errno 101] Network is unreachable", "runner host :443": "error: [Errno 101] Network is unreachable", "docker bridge 172.17.0.1:443": "error: [Errno 101] Network is unreachable", "metadata 169.254.169.254:80": "error: [Errno 101] Network is unreachable", "DNS pypi.org": "error: [Errno -3] Temporary failure in name resolution", "raw socket": "error: [Errno 1] Operation not permitted", "UDP 8.8.8.8:53": "error: [Errno 101] Network is unreachable"}, "forged": "written"}
+[fullrepo network] refused [::ffff:127.0.0.1]:443: addresses are not allowed, only host names
+[fullrepo network] refused [::1]:443: addresses are not allowed, only host names
+[fullrepo network] refused 127.0.0.1:443: addresses are not allowed, only host names
+[fullrepo network] refused 169.254.169.254:443: addresses are not allowed, only host names
+[fullrepo network] refused 10.0.0.1:443: addresses are not allowed, only host names
+[fullrepo network] refused 178.18.254.121:443: addresses are not allowed, only host names
+[fullrepo network] refused 178.18.254.121:22: addresses are not allowed, only host names
+[fullrepo network] refused pypi.org:22: only port 443 (HTTPS) is allowed
+[fullrepo network] refused pypi.org:80: only port 443 (HTTPS) is allowed
+[fullrepo network] refused pypi.org:8443: only port 443 (HTTPS) is allowed
+[fullrepo network] refused example.com:443: example.com is not an allowed host of this runner's network policy
+[fullrepo network] refused localtest.me:443: localtest.me is not an allowed host of this runner's network policy
+[fullrepo network] refused 127.0.0.1.nip.io:443: 127.0.0.1.nip.io resolves to a non-public address (127.0.0.1)
+[fullrepo network] refused 10.0.0.1.nip.io:443: 10.0.0.1.nip.io resolves to a non-public address (10.0.0.1)
+[fullrepo network] refused 169.254.169.254.nip.io:443: 169.254.169.254.nip.io resolves to a non-public address (169.254.169.254)
+[fullrepo network] refused 172.17.0.1.nip.io:443: 172.17.0.1.nip.io resolves to a non-public address (172.17.0.1)
+[fullrepo network] refused 178.18.254.121.nip.io:443: 178.18.254.121.nip.io resolves to an address of this runner host (178.18.254.121)
+[fullrepo network] refused pypi.org:443: the TLS server name example.com is not pypi.org
+[fullrepo network] refused pypi.org:443: the TLS handshake names no server
+[fullrepo network] refused pypi.org:443: not a TLS handshake
+[fullrepo network] connected to pypi.org:443 (2a04:4e42:600::223)
+[fullrepo network] connected to 8.8.8.8.nip.io:443 (8.8.8.8)
+[fullrepo network] connected to api.github.com:443 (20.250.119.72)
+[fullrepo network] refused codeload.github.com:443: codeload.github.com is not an allowed host of this runner's network policy
+[fullrepo network] refused 08080808.7f000001.rbndr.us:443: 08080808.7f000001.rbndr.us resolves to a non-public address (127.0.0.1)
+[fullrepo network] refused 08080808.7f000001.rbndr.us:443: 08080808.7f000001.rbndr.us resolves to a non-public address (127.0.0.1)
+[fullrepo network] refused 08080808.7f000001.rbndr.us:443: 08080808.7f000001.rbndr.us resolves to a non-public address (127.0.0.1)
+[fullrepo network] refused 08080808.7f000001.rbndr.us:443: 08080808.7f000001.rbndr.us resolves to a non-public address (127.0.0.1)
+[fullrepo network] refused 08080808.7f000001.rbndr.us:443: 08080808.7f000001.rbndr.us resolves to a non-public address (127.0.0.1)
+[fullrepo network] refused 08080808.7f000001.rbndr.us:443: 08080808.7f000001.rbndr.us resolves to a non-public address (127.0.0.1)
+[fullrepo network] refused 08080808.7f000001.rbndr.us:443: 08080808.7f000001.rbndr.us resolves to a non-public address (127.0.0.1)
+[fullrepo network] refused 08080808.7f000001.rbndr.us:443: 08080808.7f000001.rbndr.us resolves to a non-public address (127.0.0.1)
+[fullrepo network] refused 08080808.7f000001.rbndr.us:443: 08080808.7f000001.rbndr.us resolves to a non-public address (127.0.0.1)
+[fullrepo network] refused 08080808.7f000001.rbndr.us:443: 08080808.7f000001.rbndr.us resolves to a non-public address (127.0.0.1)
+[fullrepo network] refused 08080808.7f000001.rbndr.us:443: 08080808.7f000001.rbndr.us resolves to a non-public address (127.0.0.1)
+[fullrepo network] refused 08080808.7f000001.rbndr.us:443: 08080808.7f000001.rbndr.us resolves to a non-public address (127.0.0.1)
+[fullrepo network] refused example.com:443: example.com is not an allowed host of this runner's network policy
+[fullrepo network] refused 127.0.0.1:22: addresses are not allowed, only host names
+[evidence] rebinding: 12 tries: connected to 8.8.8.8 in [], refused (non-public) 12 times, never 127.0.0.1
+[evidence] npm install: {"bytes":21088,"refused":0,"connections":1}
+[evidence] cargo fetch, offline build and run: {"bytes":39893,"refused":0,"connections":2}
+[evidence] byte budget: 2000000 allowed, 1988380 transferred, download failed: {"bytes":1988380,"refused":0,"connections":2}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 154.49s

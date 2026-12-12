@@ -96,3 +96,13 @@ ALTER TABLE fullrepo_executions ADD COLUMN IF NOT EXISTS accepted_at timestamp;
 ALTER TABLE fullrepo_workspaces ADD COLUMN IF NOT EXISTS network varchar(16) NOT NULL DEFAULT 'none';
 CREATE INDEX IF NOT EXISTS executions_created_idx ON fullrepo_executions (created_at);
 CREATE INDEX IF NOT EXISTS workspaces_finished_idx ON fullrepo_workspaces (finished_at) WHERE finished_at IS NOT NULL;
+
+-- S3: workspaces from a repository commit, execution options. Additive: an older server ignores them.
+ALTER TABLE fullrepo_workspaces ADD COLUMN IF NOT EXISTS source_ref text;
+ALTER TABLE fullrepo_workspaces ADD COLUMN IF NOT EXISTS branch text;          -- where commits go by default
+ALTER TABLE fullrepo_workspaces ADD COLUMN IF NOT EXISTS base_commit varchar(64); -- what changes are compared with
+ALTER TABLE fullrepo_workspaces ADD COLUMN IF NOT EXISTS source jsonb;          -- files and bytes written at creation
+ALTER TABLE fullrepo_executions ADD COLUMN IF NOT EXISTS working_directory text;
+ALTER TABLE fullrepo_executions ADD COLUMN IF NOT EXISTS network varchar(16) NOT NULL DEFAULT 'none';
+ALTER TABLE fullrepo_executions ADD COLUMN IF NOT EXISTS env_names text[];      -- names only, never values
+ALTER TABLE fullrepo_executions ADD COLUMN IF NOT EXISTS network_usage jsonb;

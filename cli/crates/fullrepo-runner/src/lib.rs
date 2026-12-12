@@ -6,6 +6,8 @@
 #[cfg(feature = "agent")]
 pub mod agent;
 #[cfg(feature = "agent")]
+pub mod egress;
+#[cfg(feature = "agent")]
 pub mod identity;
 pub mod protocol;
 #[cfg(feature = "agent")]

@@ -16,7 +16,7 @@ Streamable HTTP (`POST /mcp`, hər sorğuya JSON cavab, sessiya və SSE yoxdur; 
 
 ## Alətlər
 
-Cəmi 42 alət. Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (`list_repositories`, `get_task_scope`,
+Cəmi 42 alət (runner-lər açıq olduqda 59). Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (`list_repositories`, `get_task_scope`,
 `finish_task` istisnadır); `repo` `list_repositories`-dəki `key`-dir. `ref` (və `list_commits`-in `branch`-ı)
 verilməsə repozitoriyanın default branch-ı götürülür. Yazma alətləri `readOnlyHint: false` ilə işarələnir və REST ilə eyni icazə/qayda yoxlamalarından keçir.
 
@@ -26,8 +26,9 @@ məcburi ardıcıllıq yoxdur: AI tapşırığa uyğun aləti özü seçir. Alə
 fərqini ("bütöv simvol üçün `read_files`", "patch üçün `compare`") və məhdudiyyətləri deyir. Səhifələmə kursorları, filtr
 dəyərləri və default-lar parametr təsvirlərindədir. Ayrıca discovery aləti yoxdur: `tools/list` + `instructions` kifayətdir.
 
-**Eksperimental (default söndürülüb).** `FULLREPO_RUNNERS_ENABLED=true` olduqda əlavə 11 alət gəlir (runner, workspace, execution,
-image probe): [AI-CODING-PLAN.md](AI-CODING-PLAN.md#mcp-contracts).
+**Eksperimental (default söndürülüb).** `FULLREPO_RUNNERS_ENABLED=true` olduqda əlavə 17 alət gəlir (runner, workspace, fayl,
+execution, dəyişiklik və commit, image probe): [aşağıda](#workspace-və-icra-s3-eksperimental); tam müqavilə
+[AI-CODING-S3-REPORT.md](AI-CODING-S3-REPORT.md#mcp-tool-contracts). Söndürülmüş halda bu alətlər, route-lar və cədvəllər yoxdur.
 
 ### Repo
 
@@ -55,6 +56,37 @@ image probe): [AI-CODING-PLAN.md](AI-CODING-PLAN.md#mcp-contracts).
 Path qaydaları, repozitoriya qaydaları (secret skanı daxil), task token branch-ı REST ilə eyni kodda yoxlanır. Müqavilə və sınaq:
 [AI-CODING-S1-REPORT.md](AI-CODING-S1-REPORT.md). Yeni alətlər mövcud ChatGPT plugin-ində görünmürsə:
 [yeniləmə proseduru](AI-CODING-MCP-COMPATIBILITY.md#getting-new-tools-into-an-existing-plugin).
+
+### Workspace və icra (S3, eksperimental)
+
+İstifadəçinin öz runner-ində təcrid olunmuş konteyner: repozitoriyanın dəqiq bir commit-indən başlayır, fayllar redaktə
+olunur, əmrlər işlədilir, dəyişikliklər `commit_files` ilə eyni yoxlamalardan keçərək commit olunur. Runner-lər:
+[RUNNERS.md](RUNNERS.md).
+
+| Alət | Arqumentlər | Nə edir |
+|---|---|---|
+| `list_runners` | `repo` | Bu repozitoriya üçün öz runner-ləriniz: `status`, `isolation`, `profiles`. |
+| `create_workspace` | `repo`, `runnerId`, `ref?`, `profile?` (python, node, rust, php), `ttlMinutes?`, `network?` (`none`/`registries`), `limits?`, `idempotencyKey?` | `ref`-in (default: default branch) fayllarını workspace-ə yazır; `source.commit` dəqiq baza commit-dir. `creating` isə `get_workspace` ilə gözləyin. |
+| `get_workspace` | `repo`, `workspaceId` | Status, runner, limitlər, mənbə (`ref`, `branch`, `commit`), son icralar. |
+| `list_workspace_files` | `repo`, `workspaceId`, `path?`, `depth?`, `limit?` | Fayl və qovluqlar; ignore olunan qovluqlar (`node_modules` və s.) `ignored: true`, içinə girilmir. |
+| `search_workspace` | `repo`, `workspaceId`, `query`, `regex?`, `ignoreCase?`, `path?`, `glob?`, `limit?` | Sətir axtarışı (ignore olunan, binar və 1 MiB-dan böyük fayllar xaric). |
+| `read_workspace_file` | `repo`, `workspaceId`, `path`, `startLine?`, `endLine?`, `encoding?` | Mətn (256 KiB-a qədər) və `hash`; binar fayl `encoding: base64` ilə (128 KiB-a qədər). |
+| `edit_workspace_file` | `repo`, `workspaceId`, `path`, `edits` (`oldText` → `newText`, dəqiq bir dəfə), `expectedHash?` | Kiçik dəyişiklik bütöv fayl göndərmədən; fayl arada dəyişibsə `conflict`. |
+| `write_workspace_file` | `repo`, `workspaceId`, `path`, `content`, `expectedHash?` | Faylı yaradır və ya bütöv əvəz edir. |
+| `delete_workspace_file` | `repo`, `workspaceId`, `path`, `expectedHash?` | Bir faylı və ya link-i silir (link-in hədəfini yox); qovluq yox. |
+| `start_execution` | `repo`, `workspaceId`, `command`, `workingDirectory?`, `env?`, `timeoutSeconds?` (1-600), `network?`, `maxOutputBytes?`, `idempotencyKey?` | Əmri asinxron başladır. `env` dəyərləri saxlanmır (yalnız adları). `network: registries` yalnız belə yaradılmış workspace-də, icazəli registry-lərə HTTPS. |
+| `get_execution` | `repo`, `executionId`, `waitSeconds?` (0-20) | Status, `exitCode`, son çıxış, `networkUsage`. |
+| `get_execution_logs` | `repo`, `executionId`, `stream?` (`stdout`/`stderr`), `after?`, `limit?` | Çıxış hissələrlə; `nextAfter` ilə davam. |
+| `cancel_execution` | `repo`, `executionId` | İcranı və başlatdığı bütün prosesləri dayandırır. |
+| `get_workspace_changes` | `repo`, `workspaceId`, `diff?`, `paths?` | Baza commit-ə qarşı `added`/`modified`/`deleted`; `diff: true` unified diff (160 KiB-a qədər); `unsupported` link və s. |
+| `commit_workspace` | `repo`, `workspaceId`, `message`, `branch?`, `expectedParentCommit?`, `paths?` | Dəyişiklikləri bir atomik commit-lə branch-a yazır (task branch, qorunan path və branch, qaydalar, secret skanı). Branch irəliləyibsə `branch_head_mismatch`. Sonra baza yeni commit olur. |
+| `destroy_workspace` | `repo`, `workspaceId` | Konteyneri və bütün faylları silir (`destructiveHint`). |
+| `get_image_probe` | `seed` | Klientin alətdən qayıdan şəkli görüb-görmədiyini yoxlayır. |
+
+Tipik axın: `list_runners` → `create_branch` → `create_workspace {ref}` → `search_workspace`/`read_workspace_file` →
+`start_execution` (testlər) → `get_execution {waitSeconds}` / `get_execution_logs {stream: "stderr"}` →
+`edit_workspace_file` → testlər yenidən → `get_workspace_changes {diff: true}` → `commit_workspace {branch}` →
+`create_pull` → `destroy_workspace`.
 
 ### Findings
 

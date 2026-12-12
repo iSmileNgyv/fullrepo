@@ -40,8 +40,8 @@ allow work to move between AI clients without vendor lock-in (`existing` design 
   (`planned` in S2). Fallback via `400/-32600` is `unverified`.
 - Connector tool mismatch: production ran 31 tools on 3 Dec before 39 tools deployed on 4 Dec. A stored tool list in
   ChatGPT is the likely cause (`unverified`). The server sends every tool with `listChanged: false`.
-- Workspace checkout/commit/PR, egress proxy, persistent quota'd volumes, and long-running services
-  (`planned` in S3).
+- Workspace checkout, commit and registry egress: `implemented (S3)`, not deployed. Persistent quota'd volumes and
+  long-running services: not done.
 - Multi-instance gateway, numbered runner migration, credential rotation, rootless Linux verification, and
   log retention job (`planned` in S2).
 - Browser runner (`planned` in S4), handoff checkpoints (`planned` in S5), and runner/workspace web UI
@@ -232,6 +232,11 @@ REST endpoints (`implemented (S0)` unless marked):
 
 ## MCP contracts
 
+S3 (`implemented (S3)`) adds `list_workspace_files`, `search_workspace`, `edit_workspace_file`, `delete_workspace_file`,
+`get_workspace_changes` and `commit_workspace`, and extends `create_workspace` (`ref`, `network`, `limits`),
+`start_execution` (`workingDirectory`, `env`, `network`, `maxOutputBytes`) and `read_workspace_file` (`encoding`): 17
+workspace tools, 59 in total when enabled. Contracts: [S3 report](AI-CODING-S3-REPORT.md#mcp-tool-contracts).
+
 Existing FullRepo exposes 39 tools (`existing`). S0 adds 11 workspace tools when enabled (`implemented (S0)`
 in [src/mcp/tools/workspace.rs](../cli/crates/fullrepo-server/src/mcp/tools/workspace.rs)):
 
@@ -351,7 +356,13 @@ Handoff mechanics (`planned`):
 - Depends on: S0 (`implemented (S0)`).
 
 ### S3: Repository workspaces and controlled execution
-- Scope (`planned`): trusted server-side or runner-fetched repo checkout into workspace and commit/PR from
+- Status 2026-12-12: `implemented (S3)` on branch `feat/s3-workspaces`, **not deployed**, runners stay off
+  ([S3 report](AI-CODING-S3-REPORT.md)). Done: workspace from an exact commit (server-side materialization over the
+  runner protocol), file list/search/edit/delete, changes and diffs, `commit_workspace` through the S1 commit path,
+  execution working directory, private environment, output budget, exec-capable in-memory workspace, static helper in
+  approved images (Python, Node.js, Rust, PHP), runner-mediated registry egress. Not done: quota'd persistent volume
+  (the workspace stays in memory), long-running services, the `SandboxProvider` trait (one Docker provider).
+- Scope (`planned` before S3): trusted server-side or runner-fetched repo checkout into workspace and commit/PR from
   workspace via FullRepo rules; quota'd exec-capable volume (replacing tmpfs `noexec`); allowlisted egress
   proxy for package installs; background services/long-running processes; static file helper for non-Python
   images; `SandboxProvider` trait.

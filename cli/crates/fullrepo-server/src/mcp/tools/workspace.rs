@@ -6,10 +6,13 @@ use serde_json::{json, Value};
 use std::sync::LazyLock;
 
 pub(in crate::mcp) const INSTRUCTIONS: &str = concat!(
-    "\n- run code (experimental): list_runners, create_workspace, then write_workspace_file, read_workspace_file and ",
-    "start_execution; follow with get_execution (waitSeconds) and get_execution_logs, stop with cancel_execution; ",
-    "get_workspace shows the state, destroy_workspace ends it. A workspace starts empty, has no network, is temporary ",
-    "and is not connected to the repository's branches\n",
+    "\n- run code (experimental): list_runners, then create_workspace from a branch, tag or commit (its files are ",
+    "copied in). Inspect and change files with list_workspace_files, search_workspace, read_workspace_file, ",
+    "edit_workspace_file, write_workspace_file and delete_workspace_file. Run commands with start_execution, then ",
+    "get_execution (waitSeconds) and get_execution_logs; stop with cancel_execution. get_workspace_changes shows the ",
+    "changes against the start commit, commit_workspace commits them to a branch like commit_files. A workspace has no ",
+    "network unless created with network registries and the command asks for it; it is temporary: destroy_workspace ",
+    "ends it\n",
     "- get_image_probe tests whether you can see images returned by tools",
 );
 
@@ -26,7 +29,11 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         json!({"id":string,"status":{"type":"string","enum":["running","completed","failed","timed_out","cancelled","lost"]},
             "logTail":string}),
     );
-    let workspace = (&["id", "status"][..], json!({"id":string,"status":string}));
+    let workspace = (
+        &["id", "status"][..],
+        json!({"id":string,"status":string,"source":{"type":"object"}}),
+    );
+    let file_path = json!({"type":"string","minLength":1,"description":"Relative to the workspace root, e.g. src/app.py."});
     let mut destroy = write(
         read(
             "destroy_workspace",
@@ -42,11 +49,12 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
     destroy.destructive = true;
     let mut file = read(
         "read_workspace_file",
-        "Read one text file of a workspace (up to 256 KiB), whole or a line range. This is the workspace's copy; files of the repository: read_file. Symbolic links are refused.",
-        ("/workspaces/", Some("workspaceId"), &["path", "startLine", "endLine"], Shape::Json),
+        "Read one file of a workspace (up to 256 KiB), whole or a line range, with its hash for edits. This is the workspace's copy; files of the repository: read_file. Symbolic links are refused. A binary file comes back with binary=true; encoding base64 returns it (up to 128 KiB).",
+        ("/workspaces/", Some("workspaceId"), &["path", "startLine", "endLine", "encoding"], Shape::Json),
         (
             &["repo", "workspaceId", "path"],
-            json!({"repo":segment,"workspaceId":segment,"path":segment,"startLine":line,"endLine":line}),
+            json!({"repo":segment,"workspaceId":segment,"path":file_path,"startLine":line,"endLine":line,
+                "encoding":{"type":"string","enum":["text","base64"],"default":"text"}}),
         ),
         (&["path", "hash"], json!({"path":string,"hash":string,"size":integer})),
     );
@@ -68,6 +76,62 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         ),
     );
     logs.rest.suffix = "/logs";
+    let mut tree = read(
+        "list_workspace_files",
+        "List files and folders of a workspace below path (default: the root) to depth levels. Ignored folders such as node_modules are shown with ignored=true and not entered.",
+        ("/workspaces/", Some("workspaceId"), &["path", "depth", "limit"], Shape::Json),
+        (
+            &["repo", "workspaceId"],
+            json!({"repo":segment,"workspaceId":segment,"path":file_path,
+                "depth":{"type":"integer","minimum":1,"maximum":20,"default":2},
+                "limit":{"type":"integer","minimum":1,"maximum":2000,"default":500}}),
+        ),
+        (&["entries"], json!({"path":string,"entries":array,"truncated":{"type":"boolean"}})),
+    );
+    tree.rest.suffix = "/tree";
+    let mut search = read(
+        "search_workspace",
+        "Find lines in the workspace's files: plain text by default, regex=true for a regular expression. Skips ignored folders, binary files and files over 1 MiB. Narrow with path (a folder) and glob (e.g. *.py).",
+        ("/workspaces/", Some("workspaceId"), &["query", "regex", "ignoreCase", "path", "glob", "limit"], Shape::Json),
+        (
+            &["repo", "workspaceId", "query"],
+            json!({"repo":segment,"workspaceId":segment,"query":segment,
+                "regex":{"type":"boolean","default":false},"ignoreCase":{"type":"boolean","default":false},
+                "path":file_path,"glob":{"type":"string","minLength":1},
+                "limit":{"type":"integer","minimum":1,"maximum":500,"default":100}}),
+        ),
+        (&["matches"], json!({"matches":array,"truncated":{"type":"boolean"},"filesSearched":integer})),
+    );
+    search.rest.suffix = "/search";
+    let mut changes = read(
+        "get_workspace_changes",
+        "Files added, modified and deleted in a workspace since its base commit (where it started, or its last commit_workspace). diff=true adds unified diffs of text files up to 160 KiB. Ignored files (node_modules, target, .venv, .gitignore and .fullrepoignore rules) are not changes unless the commit has them. unsupported lists links and other entries that cannot be committed.",
+        ("/workspaces/", Some("workspaceId"), &["diff", "paths"], Shape::Json),
+        (
+            &["repo", "workspaceId"],
+            json!({"repo":segment,"workspaceId":segment,"diff":{"type":"boolean","default":false},
+                "paths":{"type":"array","items":segment,"maxItems":100,"description":"Files or folders to show; default all."}}),
+        ),
+        (&["changes"], json!({"base":{"type":"object"},"counts":{"type":"object"},"changes":array,
+            "unsupported":array,"diffs":{"type":"object"},"truncated":{"type":"boolean"}})),
+    );
+    changes.rest.suffix = "/changes";
+    let mut delete = write(
+        read(
+            "delete_workspace_file",
+            "Delete one file or link of a workspace (never what a link points to). Directories are refused: remove them with a command. expectedHash: only if unchanged.",
+            ("/workspaces/", Some("workspaceId"), &[], Shape::Json),
+            (
+                &["repo", "workspaceId", "path"],
+                json!({"repo":segment,"workspaceId":segment,"path":file_path,"expectedHash":{"type":"string","minLength":1}}),
+            ),
+            (&["path", "deleted"], json!({"path":string,"deleted":{"type":"boolean"},"type":string})),
+        ),
+        Access::Push,
+        "/files/delete",
+        &["path", "expectedHash"],
+    );
+    delete.destructive = true;
     vec![
         read(
             "list_runners",
@@ -79,20 +143,26 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         write(
             read(
                 "create_workspace",
-                "Create an isolated, empty, temporary workspace on one of your online runners. It has no network and is deleted after ttlMinutes. status creating means: ask get_workspace again.",
+                "Create an isolated, temporary workspace on one of your online runners with the files of a branch, tag or commit (default: the default branch); source shows the exact commit. It has no network unless network is registries, and is deleted after ttlMinutes. status creating means: ask get_workspace again.",
                 ("/workspaces", None, &[], Shape::Json),
                 (
                     &["repo", "runnerId"],
                     json!({"repo":segment,"runnerId":segment,
-                        "profile":{"type":"string","minLength":1,"default":"python","description":"Environment; python has Python 3.12 and its standard library."},
+                        "ref":{"type":"string","minLength":1,"description":"Branch, tag or commit ID to start from. Commits go to this branch by default."},
+                        "profile":{"type":"string","minLength":1,"default":"python","description":"Environment: python, node, rust or php, as the runner lists in profiles."},
                         "ttlMinutes":{"type":"integer","minimum":1,"maximum":240,"default":60},
+                        "network":{"type":"string","enum":["none","registries"],"default":"none",
+                            "description":"registries: executions that ask for it may download packages from the registries the runner's owner allows."},
+                        "limits":{"type":"object","additionalProperties":false,"description":"Ask for less or more; the runner's owner sets the maximum.",
+                            "properties":{"cpus":{"type":"number","minimum":0.1,"maximum":64},"memoryMb":{"type":"integer","minimum":64},
+                                "pids":{"type":"integer","minimum":16},"diskMb":{"type":"integer","minimum":1},"tmpMb":{"type":"integer","minimum":1}}},
                         "idempotencyKey":key}),
                 ),
                 workspace.clone(),
             ),
             Access::Push,
             "",
-            &["runnerId", "profile", "ttlMinutes", "idempotencyKey"],
+            &["runnerId", "ref", "profile", "ttlMinutes", "network", "limits", "idempotencyKey"],
         ),
         read(
             "get_workspace",
@@ -102,6 +172,27 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             workspace,
         ),
         file,
+        tree,
+        search,
+        write(
+            read(
+                "edit_workspace_file",
+                "Change a text file of a workspace by replacing oldText, which must occur exactly once, with newText; several edits apply in order. Returns the new hash. Prefer it to write_workspace_file for small changes.",
+                ("/workspaces/", Some("workspaceId"), &[], Shape::Json),
+                (
+                    &["repo", "workspaceId", "path", "edits"],
+                    json!({"repo":segment,"workspaceId":segment,"path":file_path,
+                        "edits":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"object",
+                            "required":["oldText","newText"],"additionalProperties":false,
+                            "properties":{"oldText":{"type":"string","minLength":1},"newText":string}}},
+                        "expectedHash":{"type":"string","description":"Hash from read_workspace_file: conflict when it changed since."}}),
+                ),
+                (&["path", "hash"], json!({"path":string,"hash":string,"size":integer,"edits":integer})),
+            ),
+            Access::Push,
+            "/files/edit",
+            &["path", "edits", "expectedHash"],
+        ),
         write(
             read(
                 "write_workspace_file",
@@ -121,19 +212,24 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         write(
             read(
                 "start_execution",
-                "Start a shell command in a workspace and return at once with its id. One runs at a time; processes it leaves behind are stopped when it ends. Follow it with get_execution.",
+                "Start a shell command in a workspace and return at once with its id. Files persist between commands; one runs at a time and processes it leaves behind are stopped when it ends. network registries (only in a workspace created with it) lets this command download packages from allowed registries over HTTPS. Follow it with get_execution.",
                 ("/workspaces/", Some("workspaceId"), &[], Shape::Json),
                 (
                     &["repo", "workspaceId", "command"],
                     json!({"repo":segment,"workspaceId":segment,"command":segment,
+                        "workingDirectory":{"type":"string","minLength":1,"description":"Folder relative to the workspace root."},
+                        "env":{"type":"object","maxProperties":64,"additionalProperties":{"type":"string"},
+                            "description":"Extra environment variables. Values are not stored, but output that prints them is."},
                         "timeoutSeconds":{"type":"integer","minimum":1,"maximum":600,"default":120},
+                        "network":{"type":"string","enum":["none","registries"],"default":"none"},
+                        "maxOutputBytes":{"type":"integer","minimum":1024,"maximum":1048576,"default":1048576},
                         "idempotencyKey":key}),
                 ),
                 execution.clone(),
             ),
             Access::Push,
             "/executions",
-            &["command", "timeoutSeconds", "idempotencyKey"],
+            &["command", "workingDirectory", "env", "timeoutSeconds", "network", "maxOutputBytes", "idempotencyKey"],
         ),
         read(
             "get_execution",
@@ -158,6 +254,27 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             Access::Push,
             "/cancel",
             &[],
+        ),
+        delete,
+        changes,
+        write(
+            read(
+                "commit_workspace",
+                "Commit the workspace's changes to a branch in one atomic commit, with the same checks as commit_files (task branch, protected paths and branches, repository rules, secret scan). Default branch: the one the workspace started from; default expectedParentCommit: its base commit, so branch_head_mismatch means the branch moved. paths limits it to files or folders. Afterwards the workspace's base is the new commit.",
+                ("/workspaces/", Some("workspaceId"), &[], Shape::Json),
+                (
+                    &["repo", "workspaceId", "message"],
+                    json!({"repo":segment,"workspaceId":segment,"message":segment,
+                        "branch":{"type":"string","minLength":1,"description":"Branch to commit to; create it first with create_branch."},
+                        "expectedParentCommit":{"type":"string","minLength":1,"description":"The branch tip the changes are based on."},
+                        "paths":{"type":"array","items":segment,"minItems":1,"maxItems":100,"description":"Files or folders to commit; default every change."}}),
+                ),
+                (&["commit", "branch"], json!({"commit":{"type":"object"},"branch":string,"baseCommit":string,
+                    "committed":array,"skipped":array})),
+            ),
+            Access::Push,
+            "/commit",
+            &["branch", "message", "expectedParentCommit", "paths"],
         ),
         destroy,
         read(
