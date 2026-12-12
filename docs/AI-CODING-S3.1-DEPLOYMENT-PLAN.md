@@ -1,6 +1,6 @@
 # S3.1 deployment and rollback plan (prepared, not executed)
 
-Status 2026-12-12: **plan only**; S3.1 is accepted on macOS and Linux. Nothing is deployed or merged. Execute only after the owner approves; the next milestone
+Status 2026-12-12: **executed** (record below); S3.1 is accepted on macOS and Linux. Nothing is deployed or merged. Execute only after the owner approves; the next milestone
 is real ChatGPT Plus usage through FullRepo MCP and the native agent on the owner's Mac.
 
 ## What changes in production
@@ -108,3 +108,22 @@ Shared project files are never deleted by any of these steps.
 
 - Linux native acceptance passed on `lifehub` (7/7 and 9/9, [S3.1 report](AI-CODING-S3.1-REPORT.md#linux)).
 - The S3 sandbox container suites should rerun with the next Linux acceptance (S3.1 touched the shared heartbeat code).
+
+## Deployment record (2026-12-12)
+
+| Item | Result |
+| --- | --- |
+| Deployed | `6d087bf` (merge of `feat/s3.1-native-agent` into `main`, pushed `679a38c..6d087bf`, no force; frontend branches `feat/modern-ui`, `feat/workbench-design` not included). Image `fullrepo:6d087bf` = `latest` = `f77448cb0176` |
+| Before | Disk 50 % (195 GB free), 11 GB memory available, load 15 to 53 from other projects' workloads on the host (FullRepo idle). FullRepo healthy; previous backup verified (`sha256sum -c`); rollback images present |
+| Proxy | Caddy v2.7.6 (`reverse_proxy fullrepo-server:8081`, unchanged). After enabling: `/runner/v1` answers `101 Switching Protocols` and the server's protocol 1 challenge |
+| Backup | Online, database first (`pg_dump -Fc`, 45 table sections), then blobs (20,934 files): `backups/fullrepo-20261212T173041Z-pre-6d087bf`, `SHA256SUMS` OK |
+| Configuration | `compose.yaml`: three runner variables with defaults that keep them off; `.env` (0600): enabled, signing key (generated on the host, never shown), native enabled. Copies `compose.yaml.pre-6d087bf`, `.env.pre-6d087bf` |
+| Sequence | Image switch with runners off: S1 behaviour checked (`/healthz`, `/login` 200; anonymous API and MCP 401; runner routes 404; migration 15; no runner tables). Then runners on: six runner tables, status constraint `…_s31`, `/api/runners` 401. Then native on |
+| Downtime | 18.3 s + 17.1 s + 20.2 s = **55.6 s** over three controlled restarts (S1: 3 min 36 s) |
+| After | Healthy, 0 restarts, no error lines (one warning: the first runner schema creation took 1.6 s). All other containers on the host unchanged (name, image, ID, state); only `fullrepo-server` has a new container |
+| MCP | `tools/list` with a temporary AI token: **62 tools**, every native tool present; the token was deleted afterwards |
+| Test project | Repository `native-agent-test` (private, empty); folder `~/FullRepoNativeTest/native-agent-test` (only a README) shared with commands and terminals; nothing else shared |
+| Mac | `fr` release build of `6d087bf` in `~/.local/bin` (old binaries kept as `*.20261202`); device `rnr_0JWRN790J6TEEXB8MWMEW2W7A6` enrolled through the device sign-in, connected, `backend:native`, `restriction:none` |
+| Rollback | Ready: `fullrepo:prev` = `570f5370349f` (`010c3e4`, S1), `fullrepo:ed24115` = `3b7838fa1608`; backup above; flag-off steps in [Rollback](#rollback) |
+
+Next: the owner's ChatGPT Plus acceptance, [AI-CODING-S3.1-CHATGPT-ACCEPTANCE.md](AI-CODING-S3.1-CHATGPT-ACCEPTANCE.md).
