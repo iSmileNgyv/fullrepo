@@ -3843,12 +3843,15 @@ async fn a_workspace_starts_from_a_commit_and_commits_through_every_rule() {
 #[tokio::test]
 async fn execution_options_are_checked_and_environment_values_are_not_stored() {
     let (server, http) = start().await;
-    let repo = blocking({
+    let (repo, client) = blocking({
         let http = http.clone();
-        move || http.new_repo()
+        move || {
+            let repo = http.new_repo();
+            let client = owner(&http, &repo);
+            (repo, client)
+        }
     })
     .await;
-    let client = owner(&http, &repo);
     let (fake, memory) = memory_runner(&http, &repo.owner, &repo.key, 1, &S3_CAPABILITIES).await;
     status(&client, &fake.id, "online").await;
     for (arguments, code) in [
