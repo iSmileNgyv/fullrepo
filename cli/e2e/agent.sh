@@ -4,7 +4,8 @@
 # is simulated with MCP calls over HTTP. Everything lives in a fresh temporary directory, including
 # HOME (so `fr agent autostart` writes there) and the agent's state; nothing else is touched.
 #
-# Usage: cli/e2e/agent.sh     Env: KEEP=1 keeps the temporary directory.
+# Usage: cli/e2e/agent.sh     Env: KEEP=1 keeps the temporary directory; SKIP_BUILD=1;
+#        FULLREPO_TEST_PG_CONTAINER and PSQL for another test PostgreSQL container.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -40,7 +41,8 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 log "build"
-(cd "$CLI_DIR" && cargo build --release -q -p fullrepo-cli -p fullrepo-server)
+# SKIP_BUILD=1: use binaries built beforehand (an isolated test host without network).
+[ -n "${SKIP_BUILD:-}" ] || (cd "$CLI_DIR" && cargo build --release -q -p fullrepo-cli -p fullrepo-server)
 FR="$CLI_DIR/target/release/fr"
 
 log "postgres, identity provider, server"
