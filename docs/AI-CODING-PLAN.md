@@ -356,7 +356,7 @@ Handoff mechanics (`planned`):
 - Depends on: S0 (`implemented (S0)`).
 
 ### S3: Repository workspaces and controlled execution
-- Status 2026-12-12: `implemented (S3)` on branch `feat/s3-workspaces`, **not deployed**, runners stay off
+- Status 2026-12-12: `implemented (S3)`, accepted and merged into `main` (`679a38c`), **not deployed**, runners stay off
   ([S3 report](AI-CODING-S3-REPORT.md)). Done: workspace from an exact commit (server-side materialization over the
   runner protocol), file list/search/edit/delete, changes and diffs, `commit_workspace` through the S1 commit path,
   execution working directory, private environment, output budget, exec-capable in-memory workspace, static helper in
@@ -371,7 +371,21 @@ Handoff mechanics (`planned`):
   and exec tests.
 - Depends on: S1, S2.
 
-### S4: Browser verification and artifacts
+### S3.1: Universal Native Agent
+- Status 2026-12-12: `implemented (S3.1)` on branch `feat/s3.1-native-agent`, **not deployed**
+  ([S3.1 report](AI-CODING-S3.1-REPORT.md), [usage](NATIVE-AGENT.md)). The user's own computer or development server
+  as a second execution backend of the same runner protocol: `fr agent` (setup, share, start, stop, status,
+  end-sessions, autostart) in the Rust CLI; a native workspace is a session on a shared directory; the S2/S3
+  workspace and execution tools, plus terminals with input, output kept on the device and read in ranges, ranged
+  file reads and recovery of commands after an agent restart. Off by default on the server and per project on the
+  device. Sandboxes (S3) unchanged and still available.
+- Depends on: S2, S3.
+
+### S3.2: Release, distribution and deployment metadata
+- Scope (`planned`): versioned agent and server releases, distribution of `fr` binaries, deployment metadata.
+- Depends on: S3.1.
+
+### S4: Browser and visual testing
 - Scope (`planned`): adapt AI Hub Playwright `browser-runner` as a workspace-scoped runner kind; add MCP
   tools for navigate, aria snapshot, console/network errors, and screenshot; add authenticated artifact
   storage and retrieval.
@@ -379,28 +393,28 @@ Handoff mechanics (`planned`):
   returns text snapshots and authenticated screenshots, and denies cross-user artifact access (404).
 - Depends on: S3.
 
-### S5: Checkpoint and cross-client handoff
+### S5: Development continuity and AI handoff
 - Scope (`planned`): implement `fullrepo_checkpoints` table, REST/MCP read/write tools, server-populated
   evidence fields, and retention job.
 - Acceptance criteria: Client A creates workspace, runs tests, writes checkpoint; Client B (same user,
   different token) reads checkpoint, verifies snapshot hash, continues work, and opens PR.
 - Depends on: S3. Must stay inside the owner decision of 2026-12-11.
 
-### S6: Web UI for runners and workspaces
+### S6: Management UI
 - Scope (`planned`): runner enrollment wizard, active runner list and revocation, workspace/execution
   inspector, live log viewer, and artifact viewer in the existing web UI.
 - Acceptance criteria: user enrolls and revokes a runner, inspects executions, and destroys a workspace
   from the browser without using the CLI.
 - Depends on: S2, S3.
 
-### S7: AI Hub interoperability
+### S7: Optional AI Hub integration
 - Scope (`planned`): extract shared `runner-protocol` crate from `cli/crates/fullrepo-runner` and AI Hub
   `runner-sdk`; align signed `job.assign` (including `runner_id` and limits) across both hubs.
 - Acceptance criteria: shared crate passes conformance vectors in both repos; one runner binary enrolls
   against FullRepo or AI Hub with no runtime coupling between servers.
 - Depends on: S2, owner license decision for AI Hub repo.
 
-### S8: Real client acceptance and benchmarks
+### S8: Final acceptance
 - Scope (`planned`): end-to-end tests on ChatGPT, Claude, Codex, Claude Code, and Gemini Enterprise;
   verify image probe stages 3 (user display) and 4 (model vision); run token-efficiency benchmarks.
 - Acceptance criteria: documented pass/fail matrix per client (auth, write confirmation, tool count,

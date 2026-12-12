@@ -1,6 +1,6 @@
 # Shared PostgreSQL setup for the end-to-end runners.
 ensure_test_postgres() {
-  local container=fullrepo-test-pg
+  local container="${FULLREPO_TEST_PG_CONTAINER:-fullrepo-test-pg}"
   if ! docker inspect "$container" >/dev/null 2>&1; then
     docker run -d --name "$container" -p 127.0.0.1:55432:5432 \
       -e POSTGRES_USER=fullrepo_user -e POSTGRES_HOST_AUTH_METHOD=trust \

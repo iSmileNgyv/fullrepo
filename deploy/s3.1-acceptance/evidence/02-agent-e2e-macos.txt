@@ -1,0 +1,41 @@
+fr agent end to end (cli/e2e/agent.sh), real release binaries built from the code of 798e231
+
+
+== build
+
+== postgres, identity provider, server
+ pg_advisory_lock 
+------------------
+ 
+(1 row)
+
+
+== setup, share, start
+  PASS setup through the device sign-in; key 0600 in a 0700 directory
+  PASS share: commands off by default, warning when on, home directory refused
+  PASS start in the background; status
+
+== an AI client uses the device
+  {"status":"completed","exitCode":0,"logTail":"native\nDarwin\n/private/var/folders/tq/fsrzptbn4rxfw60j1lpjh2pm0000gn/T/fullrepo-agent-e2e.VMx5Jo/projects/app\n"}
+  PASS discovery, session on the shared directory, a native command through the real fr binary
+
+== agent killed, started again: the command went on
+  {"status":"completed","exitCode":0,"recovered":true,"logTail":"survived\n"}
+  PASS kill -9 of the agent: command continued, recovered, ran once
+
+== stop interrupts; end-sessions; unshare; autostart
+  PASS stop: the running command is reported interrupted after the next start
+  PASS end-sessions: the command is cancelled on the device
+  PASS unshare: no longer offered; files untouched
+  PASS autostart on/off (in the temporary HOME)
+
+AGENT E2E OK (9)
+  - setup through the device sign-in; key 0600 in a 0700 directory
+  - share: commands off by default, warning when on, home directory refused
+  - start in the background; status
+  - discovery, session on the shared directory, a native command through the real fr binary
+  - kill -9 of the agent: command continued, recovered, ran once
+  - stop: the running command is reported interrupted after the next start
+  - end-sessions: the command is cancelled on the device
+  - unshare: no longer offered; files untouched
+  - autostart on/off (in the temporary HOME)

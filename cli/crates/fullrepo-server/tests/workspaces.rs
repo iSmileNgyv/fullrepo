@@ -283,7 +283,14 @@ impl Runner {
         let state = path.clone();
         let config = blocking(move || {
             let token = enrollment(&http, &user, &repo);
-            identity::enroll(&state, http.base().parse().unwrap(), &token, policy).unwrap()
+            identity::enroll(
+                &state,
+                http.base().parse().unwrap(),
+                &token,
+                policy,
+                identity::SANDBOX,
+            )
+            .unwrap()
         })
         .await;
         (directory, path, config.runner_id)
@@ -446,7 +453,7 @@ async fn tools_are_listed_with_annotations_and_the_image_probe_hides_its_answer(
             .send()
             .ok();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 42 + 17);
+        assert_eq!(tools.len(), 42 + 20);
         for (name, read_only, destructive) in [
             ("list_runners", true, Value::Null),
             ("get_workspace", true, Value::Null),
@@ -465,6 +472,9 @@ async fn tools_are_listed_with_annotations_and_the_image_probe_hides_its_answer(
             ("edit_workspace_file", false, json!(false)),
             ("delete_workspace_file", false, json!(true)),
             ("commit_workspace", false, json!(false)),
+            ("send_execution_input", false, json!(false)),
+            ("read_execution_output", true, Value::Null),
+            ("read_workspace_file_range", true, Value::Null),
         ] {
             let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
             assert_eq!(tool["annotations"]["readOnlyHint"], read_only, "{name}");

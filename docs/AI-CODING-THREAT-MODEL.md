@@ -195,6 +195,24 @@ Runners refuse engines without cgroup limits or seccomp, and rootful host engine
 - [x] ~~Persist recent job IDs across runner restarts~~: done in S2.
 - [ ] Execution-cost limits (S2 has a per-user count per minute) and multi-instance gateway revocation propagation.
 
+### S3.1: native agent (`implemented (S3.1)`, see the [S3.1 report](AI-CODING-S3.1-REPORT.md))
+
+Native execution is a trusted mode, not a sandbox ([NATIVE-AGENT.md](NATIVE-AGENT.md#native-execution-is-not-a-sandbox)):
+a command has every permission of the device's OS account. The controls are authorization and visibility, not isolation:
+
+- Off twice by default: `FULLREPO_RUNNERS_NATIVE_ENABLED` on the server, and per project on the device (`--allow-exec`,
+  `--allow-pty`; file writes can be turned off with `--read-only`). The server checks the project's permissions before it
+  starts a command; the device checks them again before it runs one.
+- A device belongs to one user (enrolled through SSO, by a person, not an AI); a project is reachable only through the
+  repository its owner shared it for, and only while that user may push there (the S2 supervisor round applies).
+- File tools stay inside the shared directory without following links; commands do not and are not claimed to.
+- No OS restriction is enforced or reported as enforced (`restriction:none`). Commands get a minimal environment; no
+  administrator rights, Docker group membership or credentials are granted by FullRepo.
+- Terminal input is audited by size only; logs and output ranges pass the server's credential redaction.
+- Local termination (`fr agent end-sessions`, `unshare`, `stop`) and revocation work without the server's help.
+- Residual risk: a compromised FullRepo server, owner account or AI token with access to a project with `exec` can run
+  anything the device account can. Use a dedicated OS account, VM or development server without production access.
+
 ### S4: browser verification and hardened isolation (`planned`)
 - [ ] Integrate AI Hub Playwright browser-runner with per-run context, sandboxing, and same-origin enforcement.
 - [ ] Verify text fallbacks (aria snapshot, console errors) so workflows do not depend on unverified model vision.

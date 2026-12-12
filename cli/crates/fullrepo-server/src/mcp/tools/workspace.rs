@@ -13,6 +13,15 @@ pub(in crate::mcp) const INSTRUCTIONS: &str = concat!(
     "changes against the start commit, commit_workspace commits them to a branch like commit_files. A workspace has no ",
     "network unless created with network registries and the command asks for it; it is temporary: destroy_workspace ",
     "ends it\n",
+    "- work on a connected device (native, experimental): list_runners shows devices (kind native) and the projects ",
+    "they share. create_workspace with that runnerId and project opens a session on the project directory itself: ",
+    "the same file tools act on the real files and start_execution runs a shell command on the device with its ",
+    "tools (not a sandbox; only where the device's owner allowed commands). Commands may run long: poll ",
+    "get_execution, read output with get_execution_logs or, for large output kept on the device, ",
+    "read_execution_output. pty=true opens a terminal: send_execution_input sends keys or interrupt. Large files: ",
+    "read_workspace_file_range. Process big data on the device (curl | jq, scripts) instead of reading it whole. ",
+    "destroy_workspace ends the session and keeps the files. An interrupted or lost command is never repeated ",
+    "automatically: check the files before running it again\n",
     "- get_image_probe tests whether you can see images returned by tools",
 );
 
@@ -26,8 +35,8 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         "description":"Your own unique text for this request: repeating the call with it returns the first result instead of doing it twice."});
     let execution = (
         &["id", "status"][..],
-        json!({"id":string,"status":{"type":"string","enum":["running","completed","failed","timed_out","cancelled","lost"]},
-            "logTail":string}),
+        json!({"id":string,"status":{"type":"string","enum":["running","completed","failed","timed_out","cancelled","lost","interrupted"]},
+            "logTail":string,"recovered":{"type":"boolean"}}),
     );
     let workspace = (
         &["id", "status"][..],
@@ -37,7 +46,7 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
     let mut destroy = write(
         read(
             "destroy_workspace",
-            "Delete a workspace with all its files and stop what runs in it. Files that exist only there are lost.",
+            "Delete a sandbox workspace with all its files and stop what runs in it; files that exist only there are lost. For a native session: end it and stop what runs in it; the device's files stay.",
             ("/workspaces/", Some("workspaceId"), &[], Shape::Json),
             (&["repo", "workspaceId"], json!({"repo":segment,"workspaceId":segment})),
             workspace.clone(),
@@ -135,7 +144,7 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
     vec![
         read(
             "list_runners",
-            "List your execution runners that may run code of a repository, with status online, offline or unsupported.",
+            "List your execution runners and connected devices that may work for a repository, with status online, offline or unsupported. kind native: a device of yours (fr agent) with the projects it shares and what each allows (write, exec, pty).",
             ("/runners", None, &[], Shape::Json),
             (&["repo"], json!({"repo":segment})),
             (&["runners"], json!({"runners":array})),
@@ -143,14 +152,15 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         write(
             read(
                 "create_workspace",
-                "Create an isolated, temporary workspace on one of your online runners with the files of a branch, tag or commit (default: the default branch); source shows the exact commit. It has no network unless network is registries, and is deleted after ttlMinutes. status creating means: ask get_workspace again.",
+                "Create an isolated, temporary workspace on one of your online runners with the files of a branch, tag or commit (default: the default branch); source shows the exact commit. It has no network unless network is registries, and is deleted after ttlMinutes. status creating means: ask get_workspace again. On a native device pass project instead: the session works on that shared directory itself (nothing copied); its changes are compared with the commit the checkout is on.",
                 ("/workspaces", None, &[], Shape::Json),
                 (
                     &["repo", "runnerId"],
                     json!({"repo":segment,"runnerId":segment,
                         "ref":{"type":"string","minLength":1,"description":"Branch, tag or commit ID to start from. Commits go to this branch by default."},
                         "profile":{"type":"string","minLength":1,"default":"python","description":"Environment: python, node, rust or php, as the runner lists in profiles."},
-                        "ttlMinutes":{"type":"integer","minimum":1,"maximum":240,"default":60},
+                        "project":{"type":"string","minLength":1,"description":"Native devices: a project from list_runners."},
+                        "ttlMinutes":{"type":"integer","minimum":1,"maximum":10080,"description":"Sandbox: up to 240, default 60. Native session: up to 10080, default 480."},
                         "network":{"type":"string","enum":["none","registries"],"default":"none",
                             "description":"registries: executions that ask for it may download packages from the registries the runner's owner allows."},
                         "limits":{"type":"object","additionalProperties":false,"description":"Ask for less or more; the runner's owner sets the maximum.",
@@ -162,7 +172,7 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             ),
             Access::Push,
             "",
-            &["runnerId", "ref", "profile", "ttlMinutes", "network", "limits", "idempotencyKey"],
+            &["runnerId", "ref", "profile", "project", "ttlMinutes", "network", "limits", "idempotencyKey"],
         ),
         read(
             "get_workspace",
@@ -220,7 +230,8 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
                         "workingDirectory":{"type":"string","minLength":1,"description":"Folder relative to the workspace root."},
                         "env":{"type":"object","maxProperties":64,"additionalProperties":{"type":"string"},
                             "description":"Extra environment variables. Values are not stored, but output that prints them is."},
-                        "timeoutSeconds":{"type":"integer","minimum":1,"maximum":600,"default":120},
+                        "timeoutSeconds":{"type":"integer","minimum":1,"maximum":86400,"default":120,"description":"Sandbox: up to 600. Native session: up to 86400."},
+                        "pty":{"type":"boolean","default":false,"description":"Native sessions: run in a terminal that takes input (send_execution_input)."},
                         "network":{"type":"string","enum":["none","registries"],"default":"none"},
                         "maxOutputBytes":{"type":"integer","minimum":1024,"maximum":1048576,"default":1048576},
                         "idempotencyKey":key}),
@@ -229,7 +240,7 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             ),
             Access::Push,
             "/executions",
-            &["command", "workingDirectory", "env", "timeoutSeconds", "network", "maxOutputBytes", "idempotencyKey"],
+            &["command", "workingDirectory", "env", "timeoutSeconds", "network", "maxOutputBytes", "pty", "idempotencyKey"],
         ),
         read(
             "get_execution",
@@ -277,6 +288,57 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             &["branch", "message", "expectedParentCommit", "paths"],
         ),
         destroy,
+        write(
+            read(
+                "send_execution_input",
+                "Native sessions: type data into a command started with pty=true (include \\n for Enter), and/or send a signal: interrupt (Ctrl-C), eof (Ctrl-D, terminals), terminate or kill. Output arrives in get_execution / get_execution_logs.",
+                ("/executions/", Some("executionId"), &[], Shape::Json),
+                (
+                    &["repo", "executionId"],
+                    json!({"repo":segment,"executionId":segment,"data":{"type":"string","maxLength":65536},
+                        "signal":{"type":"string","enum":["interrupt","eof","terminate","kill"]}}),
+                ),
+                (&["executionId"], json!({"executionId":string,"bytes":integer})),
+            ),
+            Access::Push,
+            "/input",
+            &["data", "signal"],
+        ),
+        {
+            let mut output = read(
+                "read_execution_output",
+                "Native sessions: a byte range of an execution's full output as kept on the device (up to 256 MiB per stream, 24 hours), when the 1 MiB log is not enough. Continue at offset+length until eof; size grows while it runs.",
+                ("/executions/", Some("executionId"), &["stream", "offset", "length"], Shape::Json),
+                (
+                    &["repo", "executionId"],
+                    json!({"repo":segment,"executionId":segment,"stream":{"type":"string","enum":["stdout","stderr"],"default":"stdout"},
+                        "offset":{"type":"integer","minimum":0,"default":0},
+                        "length":{"type":"integer","minimum":1,"maximum":131072,"default":65536,"description":"Bytes; at most 128 KiB per call."}}),
+                ),
+                (&["offset", "length", "size"], json!({"offset":integer,"length":integer,"size":integer,
+                    "eof":{"type":"boolean"},"complete":{"type":"boolean"},"text":string,"encoding":string})),
+            );
+            output.rest.suffix = "/output";
+            output
+        },
+        {
+            let mut range = read(
+                "read_workspace_file_range",
+                "Native sessions: a byte range of a file of any size (e.g. a 50 MB response saved by curl), instead of the whole file. wholeHash=true returns the whole file's hash to check that later parts come from the same version.",
+                ("/workspaces/", Some("workspaceId"), &["path", "offset", "length", "wholeHash"], Shape::Json),
+                (
+                    &["repo", "workspaceId", "path"],
+                    json!({"repo":segment,"workspaceId":segment,"path":file_path,
+                        "offset":{"type":"integer","minimum":0,"default":0},
+                        "length":{"type":"integer","minimum":1,"maximum":131072,"default":65536,"description":"Bytes; at most 128 KiB per call."},
+                        "wholeHash":{"type":"boolean","default":false}}),
+                ),
+                (&["path", "offset", "length", "size"], json!({"path":string,"offset":integer,"length":integer,
+                    "size":integer,"eof":{"type":"boolean"},"sha256":string,"text":string,"encoding":string})),
+            );
+            range.rest.suffix = "/files/range";
+            range
+        },
         read(
             "get_image_probe",
             "Test whether you can see images returned by tools: returns a picture that depends on seed. Describe only what you see in it; if you cannot see a picture, say so and do not guess.",

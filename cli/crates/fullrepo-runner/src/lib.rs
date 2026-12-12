@@ -9,6 +9,8 @@ pub mod agent;
 pub mod egress;
 #[cfg(feature = "agent")]
 pub mod identity;
+#[cfg(all(feature = "agent", unix))]
+pub mod native;
 pub mod protocol;
 #[cfg(feature = "agent")]
 pub mod sandbox;

@@ -5,6 +5,7 @@
 //! be listed, searched, edited and deleted, and its changes against that commit are committed back
 //! through the same checks as any commit (`source`).
 
+mod native;
 mod source;
 
 use super::{new_id, offline, supported, LEASE_SECONDS};
@@ -57,6 +58,9 @@ pub(super) fn routes() -> Router<AppState> {
         .route(EXECUTION, get(execution))
         .route(&format!("{EXECUTION}/logs"), get(logs))
         .route(&format!("{EXECUTION}/cancel"), post(cancel))
+        .route(&format!("{EXECUTION}/input"), post(native::input))
+        .route(&format!("{EXECUTION}/output"), get(native::output))
+        .route(&format!("{WORKSPACE}/files/range"), get(native::file_range))
         .route("/api/image-probe/{seed}", get(image_probe_answer))
 }
 
@@ -77,11 +81,12 @@ struct Workspace {
     branch: Option<String>,
     base_commit: Option<String>,
     source: Option<Value>,
+    project: Option<String>,
 }
 
 /// The caller's own workspaces. A task token reaches only those it created itself.
 const WORKSPACE: &str = "SELECT w.id,w.runner_id,r.name AS runner_name,w.profile,w.network,w.status,w.limits,w.error,
-        w.created_at,w.expires_at,w.source_ref,w.branch,w.base_commit,w.source,
+        w.created_at,w.expires_at,w.source_ref,w.branch,w.base_commit,w.source,w.project,
         (r.revoked_at IS NULL AND r.user_id=w.user_id AND EXISTS (SELECT FROM fullrepo_runner_repositories a
             WHERE a.runner_id=r.id AND a.repository_id=w.repository_id)) AS runner_allowed
      FROM fullrepo_workspaces w JOIN fullrepo_runners r ON r.id=w.runner_id
@@ -162,13 +167,23 @@ fn refusal(error: JobError) -> ApiError {
         "runner_timeout" => (504, "runner_timeout"),
         "isolation_failed" => (502, "isolation_failed"),
         "image_missing" => (409, "image_missing"),
+        // Native sessions (S3.1).
+        "not_authorized" => (403, "not_authorized"),
+        "unknown_project" => (404, "project_not_found"),
+        "workspace_missing" => (409, "project_missing"),
+        "not_running" => (409, "not_running"),
+        "no_terminal" => (409, "no_terminal"),
+        "output_not_found" => (404, "output_not_found"),
+        "workspace_busy" => (409, "execution_running"),
         _ => (502, "runner_error"),
     };
     ApiError::new(status, code, super::clipped(&error.message, 500))
 }
 
 fn view(state: &AppState, workspace: &Workspace) -> Value {
+    let native = workspace.profile == native::PROFILE;
     json!({"id":workspace.id,"status":current_status(workspace),"profile":workspace.profile,
+        "backend":if native {"native"} else {"sandbox"},"project":workspace.project,
         "runner":{"id":workspace.runner_id,"name":workspace.runner_name,
             "status":if state.runners.online(&workspace.runner_id) {"online"} else {"offline"}},
         "limits":workspace.limits,"error":workspace.error,"network":workspace.network,
@@ -202,6 +217,8 @@ struct Create {
     #[serde(rename = "ref")]
     reference: Option<String>,
     limits: Option<Wish>,
+    /// Native runners (S3.1): the shared directory the session works in.
+    project: Option<String>,
 }
 
 /// Limits the caller asks for; the runner never gives more than its owner allows.
@@ -243,6 +260,19 @@ async fn create(
 ) -> Result<(StatusCode, Json<Value>)> {
     let repo = authorized(&state.pool, &user, &key, Access::Push).await?;
     check_key(input.idempotency_key.as_deref())?;
+    let runner_capabilities: Option<Value> = sqlx::query_scalar(
+        "SELECT capabilities FROM fullrepo_runners WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL",
+    )
+    .bind(&input.runner_id)
+    .bind(user.user_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    if input.project.is_some()
+        || input.profile.as_deref() == Some(native::PROFILE)
+        || runner_capabilities.as_ref().is_some_and(super::native)
+    {
+        return native::create(state, user, repo, input).await;
+    }
     let profile = input.profile.unwrap_or_else(|| "python".into());
     if profile.is_empty() || profile.len() > 50 || profile.contains('\0') {
         return Err(ApiError::validation("profile", "Unknown profile"));
@@ -334,7 +364,8 @@ async fn create(
         return Err(refusal(offline()));
     }
     let open: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM fullrepo_workspaces WHERE user_id=$1 AND status IN ('creating','ready')",
+        "SELECT count(*) FROM fullrepo_workspaces WHERE user_id=$1 AND status IN ('creating','ready')
+           AND profile<>'native'",
     )
     .bind(user.user_id)
     .fetch_one(&mut *tx)
@@ -921,6 +952,9 @@ struct Execution {
     network: String,
     env_names: Option<Vec<String>>,
     network_usage: Option<Value>,
+    pty: bool,
+    recovered_at: Option<NaiveDateTime>,
+    output: Option<Value>,
 }
 
 impl Execution {
@@ -931,6 +965,7 @@ impl Execution {
             "cancelRequested":self.cancel_requested_at.is_some(),
             "workingDirectory":self.working_directory,"network":self.network,
             "envNames":self.env_names,"networkUsage":self.network_usage,
+            "pty":self.pty,"recovered":self.recovered_at.is_some(),"outputOnDevice":self.output,
             "createdAt":api_date::format(self.created_at),"finishedAt":self.finished_at.map(api_date::format)})
     }
 }
@@ -948,6 +983,8 @@ struct Start {
     /// `registries`: HTTPS to the package registries the runner's owner allows, for this command.
     network: Option<String>,
     max_output_bytes: Option<i64>,
+    /// Native sessions: run in a terminal that takes input (`send_execution_input`).
+    pty: Option<bool>,
 }
 
 const MAX_ENV: usize = 64;
@@ -1011,10 +1048,10 @@ async fn start(
         return Err(ApiError::validation("command", "Use 1 to 16384 bytes"));
     }
     let timeout = input.timeout_seconds.unwrap_or(120);
-    if !(1..=MAX_TIMEOUT_SECONDS).contains(&timeout) {
+    if !(1..=native::MAX_TIMEOUT_SECONDS).contains(&timeout) {
         return Err(ApiError::validation(
             "timeoutSeconds",
-            "Use 1 to 600 seconds",
+            "Use 1 to 600 seconds (86400 in a native session)",
         ));
     }
     let directory = input.working_directory.unwrap_or_default();
@@ -1036,6 +1073,29 @@ async fn start(
         ));
     }
     let (repo, workspace) = usable(&state, &user, &key, &id, Access::Push).await?;
+    let pty = input.pty == Some(true);
+    if workspace.profile == native::PROFILE {
+        native::check_exec(&state, &workspace, pty).await?;
+        if network != "none" {
+            return Err(ApiError::validation(
+                "network",
+                "A native session uses the device's own network; leave network out",
+            ));
+        }
+    } else {
+        if timeout > MAX_TIMEOUT_SECONDS {
+            return Err(ApiError::validation(
+                "timeoutSeconds",
+                "Use 1 to 600 seconds",
+            ));
+        }
+        if pty {
+            return Err(ApiError::validation(
+                "pty",
+                "Terminals exist only in native sessions",
+            ));
+        }
+    }
     if network == "registries" && workspace.network != "registries" {
         return Err(ApiError::new(
             403,
@@ -1091,8 +1151,8 @@ async fn start(
     let inserted = sqlx::query(
         "INSERT INTO fullrepo_executions
            (id,workspace_id,runner_id,command,timeout_seconds,status,idempotency_key,lease_expires_at,created_at,
-            working_directory,network,env_names)
-         VALUES ($1,$2,$3,$4,$5,'running',$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING",
+            working_directory,network,env_names,pty)
+         VALUES ($1,$2,$3,$4,$5,'running',$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING",
     )
     .bind(&execution)
     .bind(&id)
@@ -1107,6 +1167,7 @@ async fn start(
     .bind((!directory.is_empty()).then_some(&directory))
     .bind(&network)
     .bind(&env_names)
+    .bind(pty)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -1135,11 +1196,11 @@ async fn start(
         "execution.start",
         &execution,
         json!({"workspaceId":id,"executionId":execution,"runnerId":workspace.runner_id,
-            "network":network,"envNames":env_names}),
+            "network":network,"envNames":env_names,"pty":pty}),
     )
     .await;
     let job = json!({"worktree_id":id,"command":input.command,"timeout_s":timeout,"cwd":directory,
-        "env":env,"network":network,"log_bytes":output_bytes});
+        "env":env,"network":network,"log_bytes":output_bytes,"pty":pty});
     if let Err(error) = state.runners.assign(
         &workspace.runner_id,
         &id,

@@ -483,6 +483,10 @@ async fn runners(state: &AppState, user: &User, repository: Option<i64>) -> Resu
                 "connected":state.runners.online(&row.id),
                 "isolation":isolation(&row.capabilities),
                 "profiles":profiles(&row.capabilities),
+                "kind":if native(&row.capabilities) {"native"} else {"sandbox"},
+                "projects":projects(&row.capabilities).iter().map(|project| json!({"name":project.name,
+                    "repository":project.repository,"write":project.write,"exec":project.exec,"pty":project.pty}))
+                    .collect::<Vec<_>>(),
                 "keyRotatedAt":row.key_rotated_at.map(api_date::format),
                 "pausedAt":row.paused_at.map(api_date::format)});
             if repository.is_none() {
@@ -1064,17 +1068,49 @@ async fn receive(
                 return Err(protocol::CLOSE_REVOKED);
             }
             let jobs: Vec<String> = jobs.into_iter().flatten().map(|job| job.job_id).collect();
+            // A native runner's command outlives a disconnection longer than the lease: while
+            // its session is still open and nothing else runs there, it is taken back as recovered
+            // instead of staying lost (S3.1). Never after its time limit.
+            sqlx::query(
+                "UPDATE fullrepo_executions e SET status='running',error=NULL,finished_at=NULL,recovered_at=$3
+                 FROM fullrepo_workspaces w
+                 WHERE e.runner_id=$1 AND e.id=ANY($2) AND e.status='lost' AND w.id=e.workspace_id
+                   AND w.profile='native' AND w.status='ready' AND w.expires_at>$3
+                   AND e.created_at + (e.timeout_seconds+120)*interval '1 second' > $3
+                   AND NOT EXISTS (SELECT FROM fullrepo_executions o WHERE o.workspace_id=e.workspace_id
+                                   AND o.status='running')",
+            )
+            .bind(runner)
+            .bind(&jobs)
+            .bind(now())
+            .execute(&state.pool)
+            .await
+            .map_err(failed)?;
             // A job the runner reports holding was accepted, even if its acceptance got lost.
             sqlx::query(
                 "UPDATE fullrepo_executions SET lease_expires_at=$3,accepted_at=coalesce(accepted_at,now() AT TIME ZONE 'UTC')
                  WHERE runner_id=$1 AND id=ANY($2) AND status='running'",
             )
             .bind(runner)
-            .bind(jobs)
+            .bind(&jobs)
             .bind(lease)
             .execute(&state.pool)
             .await
             .map_err(failed)?;
+            // Anything else it holds is over for the server: it must stop on the runner.
+            let ended: Vec<String> = sqlx::query_scalar(
+                "SELECT id FROM fullrepo_executions WHERE runner_id=$1 AND id=ANY($2) AND status<>'running'",
+            )
+            .bind(runner)
+            .bind(&jobs)
+            .fetch_all(&state.pool)
+            .await
+            .map_err(failed)?;
+            for job_id in ended {
+                let _ = state
+                    .runners
+                    .send(runner, Message::JobRevoked(JobRef { job_id, attempt: 1 }));
+            }
             Ok(Some(Message::Pong))
         }
         Message::JobAccept { job } => {
@@ -1274,12 +1310,16 @@ async fn finish(
         Status::Succeeded if exit_code.is_some() => "completed",
         Status::Cancelled => "cancelled",
         _ if code == Some("timeout") => "timed_out",
+        // Native runners (S3.1): stopped on the device, or ended without a recorded exit.
+        _ if code == Some("interrupted") => "interrupted",
+        _ if code == Some("lost") => "lost",
         _ => "failed",
     };
     let updated = sqlx::query(
         "UPDATE fullrepo_executions SET status=$3,exit_code=$4,error=$5,duration_ms=$6,
                 log_truncated=log_truncated OR $7,last_seq=coalesce($8,last_seq),finished_at=$9,
-                network_usage=$10
+                network_usage=$10,output=$11,
+                recovered_at=CASE WHEN $12 THEN coalesce(recovered_at,$9) ELSE recovered_at END
          WHERE id=$1 AND runner_id=$2 AND status='running'",
     )
     .bind(execution)
@@ -1292,9 +1332,28 @@ async fn finish(
     .bind(seq.and_then(|seq| i64::try_from(seq).ok()))
     .bind(now())
     .bind(output.get("network").filter(|usage| usage.is_object()))
+    .bind(output.get("output").filter(|kept| kept.is_object()))
+    .bind(output["recovered"] == true)
     .execute(&state.pool)
     .await?;
     Ok(updated.rows_affected() > 0)
+}
+
+/// A native runner (S3.1): sessions on its owner's directories, not sandboxes.
+fn native(capabilities: &Value) -> bool {
+    capabilities
+        .as_array()
+        .is_some_and(|list| list.iter().any(|item| item == protocol::NATIVE_BACKEND))
+}
+
+/// The directories a native runner shares.
+fn projects(capabilities: &Value) -> Vec<protocol::ProjectCapability> {
+    capabilities
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| protocol::ProjectCapability::parse(item.as_str()?))
+        .collect()
 }
 
 /// The execution profiles a runner reported (`profile:python`); empty for runners before S3.

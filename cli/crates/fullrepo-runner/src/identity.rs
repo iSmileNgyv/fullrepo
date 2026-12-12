@@ -116,9 +116,41 @@ impl Policy {
     }
 }
 
+/// A directory a native runner shares (S3.1). Native execution is off unless `exec` is set by the
+/// device's owner (`fr agent share --allow-exec`).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct Project {
+    pub path: std::path::PathBuf,
+    /// The repository key whose authorization covers this directory.
+    pub repository: String,
+    #[serde(default = "yes")]
+    pub write: bool,
+    #[serde(default)]
+    pub exec: bool,
+    #[serde(default)]
+    pub pty: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+pub const SANDBOX: &str = "sandbox";
+pub const NATIVE: &str = "native";
+
+fn sandbox_kind() -> String {
+    SANDBOX.into()
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Config {
     pub runner_id: String,
+    /// `sandbox` (containers, S2/S3) or `native` (this machine's own environment, S3.1).
+    #[serde(default = "sandbox_kind")]
+    pub kind: String,
+    /// Native runners: shared directories by name.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub projects: std::collections::BTreeMap<String, Project>,
     /// The owner the server enrolled this runner for. Assignments for anyone else are refused.
     #[serde(default)]
     pub tenant_id: String,
@@ -217,7 +249,9 @@ pub fn load(directory: &Path) -> Result<(Config, SigningKey)> {
     let mut config: Config = serde_json::from_slice(&std::fs::read(directory.join("config.json"))?)
         .context("Invalid config.json")?;
     public_key(&config.hub_signing_key)?;
-    config.policy.check()?;
+    if config.kind == SANDBOX {
+        config.policy.check()?;
+    }
     config.state_dir = Some(directory.to_owned());
     Ok((config, key))
 }
@@ -279,7 +313,13 @@ pub fn commit_rotation(directory: &Path, confirmed: &SigningKey) -> Result<()> {
 }
 
 /// Exchanges a one-time token for an identity. The private key never leaves the state directory.
-pub fn enroll(directory: &Path, hub: Url, token: &str, policy: Policy) -> Result<Config> {
+pub fn enroll(
+    directory: &Path,
+    hub: Url,
+    token: &str,
+    policy: Policy,
+    kind: &str,
+) -> Result<Config> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -301,7 +341,7 @@ pub fn enroll(directory: &Path, hub: Url, token: &str, policy: Policy) -> Result
         .send_json(EnrollRequest {
             enroll_token: token.into(),
             public_key: encode_public(&key),
-            kind: "sandbox".into(),
+            kind: kind.into(),
             version: env!("CARGO_PKG_VERSION").into(),
             capabilities: tool::ALL.map(String::from).to_vec(),
             host: json!({"os":std::env::consts::OS,"arch":std::env::consts::ARCH}),
@@ -318,6 +358,8 @@ pub fn enroll(directory: &Path, hub: Url, token: &str, policy: Policy) -> Result
     public_key(&response.hub_signing_key)?;
     let config = Config {
         runner_id: response.runner_id,
+        kind: kind.into(),
+        projects: Default::default(),
         tenant_id: response.tenant_id,
         hub_url: hub,
         hub_signing_key: response.hub_signing_key,
