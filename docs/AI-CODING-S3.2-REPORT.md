@@ -168,7 +168,7 @@ migration; added columns and table are ignored by the S3.1 image). Withdraw a ba
 | `79b4456` | Release notes for 0.2.0 (the `dist/0.2.0` binaries were built from this commit) |
 | `76cd328` | README, `deploy/README.md`, roadmap |
 | `af6241d` | `build.sh` resolves `--notes` before changing directory (`dist/0.2.0-beta.1` built from this commit) |
-| last commit on the branch | Publish fixes, `status` message, acceptance script, evidence, RELEASES.md and this report |
+| `c4ac739` | Publish fixes, `status` message, acceptance script, evidence, RELEASES.md and this report |
 
 ## Resuming (for another session)
 
