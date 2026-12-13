@@ -213,14 +213,24 @@ async fn uncommitted_native_changes_are_handed_over_and_conflicts_refused() {
     assert_eq!(second["verified"]["workspace"]["changes"]["count"], 2);
 
     // A, still at version 1, saves too: refused, nothing overwritten.
-    let conflict = a
-        .refused(
-            "save_checkpoint",
-            json!({"taskRef":"S5-1","expectedVersion":1,"workspaceId":session,
-                "summary":summary("stale")}),
-        )
-        .await;
-    assert_eq!(conflict, "checkpoint_conflict");
+    let conflict = {
+        let (a, session) = (a.clone(), session.clone());
+        blocking(move || {
+            a.result(
+                "save_checkpoint",
+                json!({"taskRef":"S5-1","expectedVersion":1,"workspaceId":session,
+                    "summary":summary("stale")}),
+            )
+        })
+        .await
+    };
+    let refused = &conflict["result"]["structuredContent"];
+    assert_eq!(refused["error"], "checkpoint_conflict", "{conflict}");
+    assert_eq!(refused["currentVersion"], 2);
+    assert!(conflict["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("by Claude Code"));
 
     // A save that names the changes hash it saw is refused once the files moved on.
     let seen = second["verified"]["workspace"]["changes"]["hash"]

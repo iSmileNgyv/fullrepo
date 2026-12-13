@@ -44,7 +44,7 @@ allow work to move between AI clients without vendor lock-in (`existing` design 
   long-running services: not done.
 - Multi-instance gateway, numbered runner migration, credential rotation, rootless Linux verification, and
   log retention job (`planned` in S2).
-- Browser runner (`planned` in S4), handoff checkpoints (`planned` in S5), and runner/workspace web UI
+- Browser runner (`implemented (S4)`), handoff checkpoints (`implemented (S5)`, branch `feat/s5-handoff`, not deployed), and runner/workspace web UI
   (`planned` in S6).
 - Client verification: ChatGPT Plus connects and uses the read tools (confirmed by the owner). Write tools, remote
   execution and image-to-model vision in ChatGPT are `unverified`; Claude OAuth flow and Gemini personal/Enterprise flows are `unverified`.
@@ -208,7 +208,7 @@ when runners are enabled; becomes numbered migration `0016` in S2, `planned`; no
 | `fullrepo_execution_logs` | `implemented (S0)` | `execution_id`, `seq`, `stream`, `text` (capped at runner limit; retention job `planned` S2). |
 | `fullrepo_audit_events` | `existing` + S0 | Records enrollment, create, start, destroy, and `mcp.call` IDs; never stores commands or file content. |
 | `fullrepo_runner_grants` | `planned` | Repository and user grant bindings for shared runners (requires stronger isolation). |
-| `fullrepo_checkpoints` | `planned` (S5) | Workspace-bound handoff document (pending owner decision). |
+| `fullrepo_checkpoints` | `implemented (S5)` | Immutable numbered handoff state per (repository, user, taskRef): server-verified branch/workspace/executions plus bounded AI summary ([S5 report](AI-CODING-S5-REPORT.md)). |
 
 ## API contracts
 
@@ -272,7 +272,9 @@ deployed: [S4 report](AI-CODING-S4-REPORT.md). A browser for sandbox workspaces 
 
 ## Checkpoint and handoff
 
-All items in this section are `planned` (S5).
+`implemented (S5)` on branch `feat/s5-handoff`, not deployed: [S5 report](AI-CODING-S5-REPORT.md). The design below was the
+plan; the report lists where the implementation differs (references and hashes instead of content snapshots, no editing
+lease, no snapshot before TTL).
 
 Owner decision (2026-12-11), which narrows decision 7 of [AI-NATIVE-MN-PLAN.md](AI-NATIVE-MN-PLAN.md): FullRepo builds no
 general AI memory and no conversation history. It may store only the technical state that workspace persistence and a
@@ -401,6 +403,9 @@ Handoff mechanics (`planned`):
 - Depends on: S3.
 
 ### S5: Development continuity and AI handoff
+- Status 2026-12-13: `implemented (S5)` on `feat/s5-handoff`, **not merged, not deployed**
+  ([S5 report](AI-CODING-S5-REPORT.md)). Three MCP tools (`save_checkpoint`, `get_checkpoint` with live freshness,
+  `list_checkpoints`), REST under `/api/repositories/{key}/checkpoints`, idempotent schema, 90-day retention.
 - Scope (`planned`): implement `fullrepo_checkpoints` table, REST/MCP read/write tools, server-populated
   evidence fields, and retention job.
 - Acceptance criteria: Client A creates workspace, runs tests, writes checkpoint; Client B (same user,

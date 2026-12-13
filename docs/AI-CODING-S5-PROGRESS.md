@@ -35,16 +35,17 @@ New:
 ## Status
 
 - [x] Survey of existing infrastructure, branch created.
-- [ ] Schema + `src/checkpoints.rs` (save, list, read with freshness).
-- [ ] Workspace/execution helpers in `src/runners/workspaces.rs` (`handoff_*`).
-- [ ] MCP tools + instructions + schema test cases.
-- [ ] Focused tests `tests/checkpoints.rs` (harness = false, native agent in process like `tests/native.rs`).
-- [ ] Docs: MCP.md, AI-CODING-PLAN.md S5 section, S5 report, S4 report acceptance evidence, cross-client scenario.
+- [x] Schema + `src/checkpoints.rs` (save, list, read with freshness).
+- [x] Workspace/execution helpers in `src/runners/workspaces.rs` (`handoff_*`).
+- [x] MCP tools + instructions + schema test cases (tools/list guard 56 000 → 60 000 bytes).
+- [x] Focused tests `tests/handoff.rs` (harness = false); native harness moved to `tests/native_support/`. 6/6 pass.
+- [x] Docs: MCP.md, AI-CODING-PLAN.md S5 section, S5 report, S4 report acceptance evidence, cross-client scenario.
+- [ ] Owner review; then merge, deploy (server image only) and the cross-client acceptance. Not started by design.
 
 ## How to run the focused tests
 
 Postgres test container `fullrepo-test-pg` on port 55432 must be running. Disk: `CARGO_INCREMENTAL=0`, watch `df -h /`.
 
 ```
-cd cli && CARGO_INCREMENTAL=0 cargo test -p fullrepo-server --test checkpoints
+cd cli && CARGO_INCREMENTAL=0 cargo test -p fullrepo-server --test handoff
 ```

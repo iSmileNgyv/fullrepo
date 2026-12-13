@@ -447,7 +447,7 @@ async fn save(
             None => format!("{task_ref} has no checkpoint yet: save with expectedVersion 0"),
         };
         return Err(ApiError::new(409, "checkpoint_conflict", message)
-            .with_extra(json!({"latestVersion":latest_version})));
+            .with_extra(json!({"currentVersion":latest_version})));
     }
 
     // The branch: named, the workspace's, the task token's, or the one the task used before.
