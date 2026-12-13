@@ -1,5 +1,8 @@
 // Local contract fixture for the browser suite. The application never imports it.
 import { createServer } from 'node:http'
+import { readFileSync } from 'node:fs'
+
+const browserShot = readFileSync(new URL('./assets/browser-shot.png', import.meta.url)).toString('base64')
 
 const date = '2026-11-29T14:30:00Z'
 const repoKey = 'orbit-api'
@@ -438,6 +441,29 @@ async function handle(req, res) {
     if (workspaceMatch[2]) return send({ workspaceId: found.id, base: { commit: head, branch: found.source.branch }, counts: { added: 1, modified: 2, deleted: 0 },
       changes: [{ path: 'src/dispatch.ts', status: 'modified' }, { path: 'src/transport.ts', status: 'modified' }, { path: 'test/retry.test.ts', status: 'added' }], truncated: false, unsupported: [] })
     return send({ ...found, executions: executions.filter((item) => item.workspaceId === found.id) })
+  }
+  const browserMatch = /^\/workspaces\/([^/]+)\/browser\/([a-z]+)$/.exec(key)
+  if (browserMatch && req.method === 'POST') {
+    const input = await body()
+    const op = browserMatch[2]
+    if (op === 'navigate' && input.url && !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(input.url)) {
+      return send({ error: 'origin_not_allowed', message: 'Only loopback addresses (localhost, 127.0.0.1, [::1]) and origins the device owner allowed (fr agent share --browser-origin) can be opened' }, 403)
+    }
+    const page = { url: input.url ?? 'http://localhost:3000/retries', title: 'Orbit Console · Delivery retries', engine: 'chromium',
+      viewport: { name: input.viewport ?? 'desktop', width: 960, height: 600, mobile: false } }
+    if (op === 'navigate' || op === 'screenshot') return send({ ...page, status: 200, errors: 1, failed: 1,
+      screenshot: { format: 'image/png', imageBytes: 33674, image: { mimeType: 'image/png', data: browserShot } } })
+    if (op === 'console') return send({ ...page, entries: [
+      { seq: 3, at: date, level: 'info', text: '[vite] connected.' },
+      { seq: 7, at: date, level: 'error', text: 'Failed to load resource: the server responded with a status of 502 (Bad Gateway)', source: 'http://localhost:3000/api/retries:1' },
+    ], more: false, nextAfter: 7 })
+    if (op === 'network') return send({ ...page, entries: [
+      { seq: 1, at: date, method: 'GET', url: 'http://localhost:3000/retries', type: 'document', status: 200, mimeType: 'text/html', ms: 38 },
+      { seq: 4, at: date, method: 'GET', url: 'http://localhost:3000/assets/index-4f2a.js', type: 'script', status: 200, mimeType: 'text/javascript', ms: 12 },
+      { seq: 6, at: date, method: 'GET', url: 'http://localhost:3000/api/retries?window=1h', type: 'fetch', status: 502, mimeType: 'application/json', ms: 211 },
+    ], more: false, nextAfter: 6 })
+    if (op === 'inspect') return send({ ...page, mode: 'aria', truncated: false, text: '- banner:\n  - text: Orbit Console\n- main:\n  - heading "Delivery retries" [level=1]\n  - table:\n    - row "evt_66c4 user.updated 4 failed"' })
+    if (op === 'close') return send({ closed: true })
   }
   const ptyMatch = /^\/executions\/([^/]+)\/(input|output)$/.exec(key)
   if (ptyMatch) {

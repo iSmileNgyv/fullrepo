@@ -3,13 +3,13 @@
 import Link from 'next/link'
 import { useParams } from 'next/navigation'
 import { useQuery } from '@tanstack/react-query'
-import { Box as BoxIcon, FileDiff, SquareTerminal } from 'lucide-react'
+import { Box as BoxIcon, FileDiff, Globe2, SquareTerminal } from 'lucide-react'
 import { api, ApiError } from '../../lib/api'
 import { fullDate, shortId, timeAgo } from '../../lib/format'
 import { commitUrl, treeUrl } from '../../lib/refs'
 import { useRepoCtx } from '../../components/RepoLayout'
 import { ErrorBox, PageHeader, Skeleton } from '../../components/ui'
-import { Collapsible, ExecutionState, WorkspaceState, duration, executionUrl, workspaceTitle } from '../../components/runtimeParts'
+import { Collapsible, ExecutionState, WorkspaceState, duration, executionUrl, workspaceTitle, workspaceUrl } from '../../components/runtimeParts'
 
 const changeTone: Record<string, string> = { added: 'chip--good', modified: 'chip--accent', deleted: 'chip--bad' }
 
@@ -36,7 +36,10 @@ export default function WorkspacePage() {
         eyebrow={<><Link className="link-quiet" href={`/${encodeURIComponent(repo)}/workspaces`}>Workspaces</Link><span className="text-hint">/</span><span className="mono">{w.id}</span></>}
         title={workspaceTitle(w)}
         subtitle={<span className="flex flex-wrap items-center gap-3"><WorkspaceState workspace={w} /><span className="chip">{w.backend === 'native' ? 'Native' : 'Sandbox'}</span><span className="text-muted">on {w.runner.name}</span></span>}
-        actions={<Link className="button" href={`/${encodeURIComponent(repo)}/executions?workspace=${encodeURIComponent(w.id)}`}><SquareTerminal size={15} aria-hidden /> All executions</Link>}
+        actions={<>
+          {w.backend === 'native' && <Link className="button" href={`${workspaceUrl(repo, w.id)}/browser`}><Globe2 size={15} aria-hidden /> Browser Studio</Link>}
+          <Link className="button" href={`/${encodeURIComponent(repo)}/executions?workspace=${encodeURIComponent(w.id)}`}><SquareTerminal size={15} aria-hidden /> All executions</Link>
+        </>}
       />
       <div className="split">
         <div className="stack">

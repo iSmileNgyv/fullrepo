@@ -1033,6 +1033,27 @@ export interface ExecutionOutput {
   status: ExecutionStatus
 }
 
+export type BrowserOp = 'navigate' | 'screenshot' | 'inspect' | 'interact' | 'console' | 'network' | 'close'
+
+export interface BrowserState {
+  url: string | null
+  title: string | null
+  engine: string | null
+  viewport: { name: string; width: number; height: number; mobile: boolean } | null
+  status?: number | null
+  screenshot?: { image?: { mimeType: string; data: string }; format?: string; imageBytes?: number; width?: number; height?: number; note?: string; path?: string }
+  entries?: BrowserConsoleEntry[] | BrowserNetworkEntry[]
+  more?: boolean
+  nextAfter?: number
+  mode?: string
+  text?: string
+  truncated?: boolean
+  [key: string]: unknown
+}
+
+export interface BrowserConsoleEntry { seq: number; at: string; level: string; text: string; source?: string }
+export interface BrowserNetworkEntry { seq: number; at: string; method: string; url: string; type: string; status: number | null; mimeType?: string; ms?: number; failure?: string; pending?: boolean }
+
 export interface WorkspaceQuery { status?: string; runnerId?: string; before?: string; limit?: number }
 export interface ExecutionQuery { status?: string; workspaceId?: string; before?: string; limit?: number }
 
@@ -1637,6 +1658,8 @@ export const api = {
     json<ExecutionOutput>(`${repoBase(key)}/executions/${encodeURIComponent(id)}/output${qs({ ...q })}`),
   sendExecutionInput: (key: string, id: string, body: { data?: string; signal?: 'interrupt' | 'eof' | 'terminate' | 'kill' }) =>
     post<unknown>(`${repoBase(key)}/executions/${encodeURIComponent(id)}/input`, body),
+  browser: (key: string, workspaceId: string, op: BrowserOp, body: Record<string, unknown> = {}) =>
+    post<BrowserState>(`${repoBase(key)}/workspaces/${encodeURIComponent(workspaceId)}/browser/${op}`, body),
   revokeRunner: (id: string) => del(`/api/runners/${encodeURIComponent(id)}`),
   workspaces: (q: WorkspaceQuery = {}) => json<{ workspaces: Workspace[]; nextBefore: string | null }>(`/api/workspaces${qs({ ...q })}`),
   executions: (q: ExecutionQuery = {}) => json<{ executions: Execution[]; nextBefore: string | null }>(`/api/executions${qs({ ...q })}`),

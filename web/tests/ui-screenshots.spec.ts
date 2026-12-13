@@ -19,6 +19,9 @@ const screens = [
   { name: '12-task-checkpoint-detail', path: '/orbit-api/tasks/ORB-142', ready: 'text=Continue in another AI client' },
   { name: '13-code-explorer', path: '/orbit-api/blob/main/src/dispatch.ts', ready: 'table.code .tok' },
   { name: '14-pull-request-files', path: '/orbit-api/pulls/17', ready: 'text=Ready to merge' },
+  { name: '16-device-detail', path: '/devices/rnr_mac', ready: 'text=Shared projects' },
+  { name: '17-browser-studio', path: '/orbit-api/workspaces/wsp_2b81d0e4/browser', ready: 'text=Browser Studio', act: 'open' },
+  { name: '18-terminal-session', path: '/orbit-api/executions/exe_pty1', ready: 'text=npm run dev' },
   { name: '15-pull-request-overview', path: '/orbit-api/pulls/17?tab=overview', ready: 'text=Merge pull request', indexing: true },
 ]
 const viewports = [
@@ -40,6 +43,12 @@ for (const viewport of viewports) {
         for (const screen of screens) {
           await page.goto(screen.path)
           await expect(page.locator(screen.ready).first()).toBeVisible()
+          if ('act' in screen) {
+            await page.getByRole('button', { name: 'Open', exact: true }).click()
+            await expect(page.getByRole('img', { name: /Orbit Console/ })).toBeVisible()
+            await page.getByRole('tab', { name: 'Network' }).click()
+            await expect(page.getByRole('cell', { name: '502' })).toBeVisible()
+          }
           // The fixture answers the impact graph with 202 (still indexing): that status stays on the pull page.
           if (!('indexing' in screen)) await expect(page.locator('[role="status"]:visible:not(.review-bar)')).toHaveCount(0)
           else await page.waitForLoadState('networkidle')
