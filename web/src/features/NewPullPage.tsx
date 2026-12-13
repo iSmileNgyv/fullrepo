@@ -8,7 +8,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import { pullsUrl } from '../lib/refs'
 import { useRepoCtx } from '../components/RepoLayout'
-import { Box, btn, btnPrimary, Empty, ErrorBox, input, Spinner } from '../components/ui'
+import { Box, btn, btnPrimary, Empty, ErrorBox, input, Spinner, PageHeader } from '../components/ui'
 
 const Markdown = lazy(() => import('../components/Markdown'))
 
@@ -49,7 +49,7 @@ export default function NewPullPage() {
 
   return (
     <form onSubmit={submit} className="max-w-3xl space-y-4">
-      <h1 className="page-title">New pull request</h1>
+      <PageHeader title="New pull request" subtitle="Propose merging one branch into another" />
       <Box>
         <div className="space-y-3 p-3">
           <div className="grid gap-3 sm:grid-cols-2">

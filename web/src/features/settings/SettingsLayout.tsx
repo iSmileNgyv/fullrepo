@@ -36,17 +36,13 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
   ]
   return (
     <div className="grid gap-6 lg:grid-cols-[190px_minmax(0,1fr)]">
-      <nav aria-label="Settings" className="flex gap-1 overflow-x-auto lg:flex-col">
+      <nav aria-label="Settings" className="settings-nav">
         {items.map(({ to, label, icon: Icon, end }: { to: string; label: string; icon: typeof Bot; end?: boolean }) => (
           <Link
             key={to}
             href={to}
             aria-current={(end ? pathname === to : pathname.startsWith(to)) ? 'page' : undefined}
-            className={
-              `flex shrink-0 items-center gap-2 rounded-md px-3 py-1.5 text-sm hover:bg-inset hover:no-underline ${
-                (end ? pathname === to : pathname.startsWith(to)) ? 'bg-accent-soft font-semibold text-fg' : 'text-muted'
-              }`
-            }
+            className="settings-link"
           >
             <Icon className="h-4 w-4" aria-hidden />
             {label}

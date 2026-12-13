@@ -113,7 +113,7 @@ export function CopyButton({ text, label = 'Copy' }: { text: string; label?: str
   return (
     <button
       type="button"
-      className="rounded p-1 text-muted hover:bg-inset hover:text-fg"
+      className="inline-grid min-h-7 min-w-7 place-items-center rounded p-1.5 text-muted hover:bg-inset hover:text-fg"
       title={label}
       aria-label={label}
       onClick={async () => {

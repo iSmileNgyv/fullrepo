@@ -4,7 +4,7 @@ import { lazy, Suspense } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import Link from 'next/link'
 import { useRepoCtx } from '../../components/RepoLayout'
-import { Badge, Box, btn, ErrorBox, Spinner } from '../../components/ui'
+import { Badge, Box, btn, ErrorBox, Spinner, PageHeader } from '../../components/ui'
 import { api } from '../../lib/api'
 import { timeAgo } from '../../lib/format'
 import { docsUrl } from '../../lib/refs'
@@ -18,10 +18,7 @@ export default function ContextPage() {
 
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="page-title">Project context</h1>
-        <p className="text-sm text-muted">Short, factual notes that humans and AI agents read first.</p>
-      </div>
+      <PageHeader title="Project context" subtitle="Short, factual notes that humans and AI agents read first." />
       {context.isPending ? <Spinner /> : context.isError ? <ErrorBox error={context.error} /> : context.data.sections.map((s) => (
         <Box
           key={s.kind}

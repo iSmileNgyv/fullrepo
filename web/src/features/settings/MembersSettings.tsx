@@ -108,7 +108,7 @@ function MemberRow({ repo, member }: { repo: string; member: Member }) {
         ) : (
           <>
             <select
-              className={`${input} !w-auto`}
+              className={`${input} !w-auto max-w-full`}
               aria-label={`Role of ${member.userEmail}`}
               value={role ?? 'custom'}
               disabled={save.isPending}
@@ -216,7 +216,7 @@ export default function MembersSettings() {
                 required
               />
               <select
-                className={`${input} !w-auto`}
+                className={`${input} !w-auto max-w-full`}
                 aria-label="Role"
                 value={role}
                 disabled={advanced}

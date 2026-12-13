@@ -30,6 +30,13 @@ export function enc(path: string): string {
 
 export const repoPath = (repo: string) => `/${encodeURIComponent(repo)}`
 
+/** Keys that are also top-level pages (the server refuses them for new repositories since 0.5.0). An older
+ *  repository with such a key keeps every page except its overview URL, so links open its code instead. */
+export const PAGE_KEYS = new Set(['api', 'auth', 'mcp', 'runner', 'healthz', 'login', 'connect', 'devices', 'workspaces', 'executions', 'tasks', 'checkpoints', 'downloads', 'settings'])
+
+/** Where a link to a repository goes. */
+export const repoHome = (repo: string) => PAGE_KEYS.has(repo) ? `${repoPath(repo)}/tree` : repoPath(repo)
+
 export function findingsUrl(repo: string, id?: number): string {
   const base = `${repoPath(repo)}/findings`
   return id === undefined ? base : `${base}/${id}`

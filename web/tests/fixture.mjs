@@ -108,6 +108,7 @@ const workspaceRow = (id, repo, status, backend, runnerName, runnerId, branch, c
 const workspaces = [
   workspaceRow('wsp_7f3a91c2', repoKey, 'ready', 'sandbox', 'build-linux-01', 'rnr_build', 'ai/ORB-142', hoursAgo(1.2)),
   workspaceRow('wsp_2b81d0e4', repoKey, 'ready', 'native', 'sam-macbook', 'rnr_mac', 'ai/ORB-139', hoursAgo(20)),
+  workspaceRow('wsp_5e17ab90', repoKey, 'ready', 'native', 'old-laptop', 'rnr_old', 'ai/ORB-150', hoursAgo(30), { runner: { id: 'rnr_old', name: 'old-laptop', status: 'offline' } }),
   workspaceRow('wsp_c90e55a1', 'console', 'destroyed', 'sandbox', 'build-linux-01', 'rnr_build', 'ai/CON-12', hoursAgo(50), { finishedAt: hoursAgo(48) }),
 ]
 const executionRow = (id, workspaceId, repo, command, status, exitCode, durationMs, created, extra = {}) => ({
@@ -121,6 +122,7 @@ const executions = [
   executionRow('exe_51d2', 'wsp_7f3a91c2', repoKey, 'npm test -- test/retry.test.ts', 'completed', 0, 8421, hoursAgo(0.7)),
   executionRow('exe_44a0', 'wsp_7f3a91c2', repoKey, 'npm run lint', 'completed', 1, 3120, hoursAgo(0.9)),
   executionRow('exe_pty1', 'wsp_2b81d0e4', repoKey, 'npm run dev', 'running', null, null, hoursAgo(0.02), { pty: true, backend: 'native', outputOnDevice: { stdout: true, stderr: true } }),
+  executionRow('exe_lost', 'wsp_2b81d0e4', repoKey, 'npm run watch', 'lost', null, 600000, hoursAgo(5), { pty: true, backend: 'native', error: 'The device disconnected and the command could not be recovered' }),
   executionRow('exe_3e7b', 'wsp_2b81d0e4', repoKey, 'cargo build --release', 'failed', null, 61200, hoursAgo(19), { error: 'The device went offline during the command' }),
 ]
 const logEntries = [
@@ -463,6 +465,9 @@ async function handle(req, res) {
   if (browserMatch && req.method === 'POST') {
     const input = await body()
     const op = browserMatch[2]
+    if (op === 'navigate' && String(input.url ?? '').includes('/offline')) {
+      return send({ error: 'runner_offline', message: 'The runner is not connected' }, 409)
+    }
     if (op === 'navigate' && input.url && !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(input.url)) {
       return send({ error: 'origin_not_allowed', message: 'Only loopback addresses (localhost, 127.0.0.1, [::1]) and origins the device owner allowed (fr agent share --browser-origin) can be opened' }, 403)
     }

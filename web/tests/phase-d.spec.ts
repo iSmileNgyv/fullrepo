@@ -17,7 +17,7 @@ test('browser studio opens a page, shows the screenshot and diagnostics, and rep
   await expect(page.getByText('heading "Delivery retries"')).toBeVisible()
   await page.getByLabel('Address').fill('https://example.com/')
   await page.getByRole('button', { name: 'Open', exact: true }).click()
-  await expect(page.getByRole('alert').filter({ hasText: 'Only loopback addresses' })).toBeVisible()
+  await expect(page.getByRole('alert').filter({ hasText: 'This address is not allowed' })).toBeVisible()
 })
 
 test('sandbox workspaces explain that they have no browser', async ({ page }) => {

@@ -5,7 +5,7 @@ import type { ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronLeft, File as FileIcon, Folder, FolderOpen } from 'lucide-react'
 import { api, ApiError } from '../../lib/api'
-import { btn, Empty, ErrorBox, Spinner } from '../../components/ui'
+import { btn, Empty, ErrorBox, Spinner, PageHeader } from '../../components/ui'
 
 export function Field({
   label,
@@ -51,10 +51,7 @@ export function Check({
 
 export function PageTitle({ title, children }: { title: string; children?: ReactNode }) {
   return (
-    <div className="mb-3">
-      <h1 className="page-title">{title}</h1>
-      {children && <p className="text-sm text-muted">{children}</p>}
-    </div>
+    <PageHeader title={title} subtitle={children} />
   )
 }
 

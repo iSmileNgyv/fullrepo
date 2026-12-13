@@ -7,7 +7,7 @@ import { Activity, ArrowRight, Box as BoxIcon, BookMarked, Cpu, GitBranch, GitPu
 import { api } from '../lib/api'
 import type { CheckpointBrief, Execution, RepositoryInfo } from '../lib/api'
 import { fullDate, timeAgo } from '../lib/format'
-import { tasksUrl } from '../lib/refs'
+import { tasksUrl, repoHome } from '../lib/refs'
 import { ErrorBox, PageHeader, Skeleton, Stat, StatusDot } from '../components/ui'
 import { Collapsible, ExecutionState, RuntimeOff, WorkspaceState, duration, executionUrl, runnerTones, runtimeUnavailable, workspaceTitle, workspaceUrl } from '../components/runtimeParts'
 import { NewRepositoryDialog } from './NewRepositoryDialog'
@@ -101,7 +101,7 @@ export default function Dashboard() {
         </>}
       />
 
-      <div className="stat-strip" aria-label="Summary">
+      <div className="stat-strip stat-strip--swipe" aria-label="Summary">
         <Stat icon={BookMarked} label="Repositories" value={repos.data ? total : undefined}
           meta={repos.data && `${privateCount} private · ${total - privateCount} public`} />
         <Stat icon={GitPullRequest} label="Open pull requests" value={pullsReady ? openPullTotal : undefined}
@@ -137,11 +137,7 @@ export default function Dashboard() {
                 </ul>
               )}
           </section>
-          <section className="panel" aria-labelledby="workspaces-title">
-            <header className="panel-header">
-              <h2 id="workspaces-title" className="panel-title"><BoxIcon size={15} aria-hidden /> Open workspaces</h2>
-              <Link className="link-quiet" href="/workspaces">All <ArrowRight size={13} aria-hidden /></Link>
-            </header>
+          <Collapsible title={<><BoxIcon size={15} aria-hidden /> Open workspaces</>} meta={<Link className="link-quiet" href="/workspaces">All <ArrowRight size={13} aria-hidden /></Link>}>
             {openWorkspaces.isPending ? <div className="panel-body"><Skeleton label="Loading workspaces" /></div> : openWorkspaces.isError ? <p className="empty-note">{(openWorkspaces.error as Error).message}</p>
               : openWorkspaces.data.workspaces.length === 0 ? <p className="empty-note">No open workspaces. AI clients create them on your devices.</p> : (
                 <ul className="row-list">
@@ -158,7 +154,7 @@ export default function Dashboard() {
                   ))}
                 </ul>
               )}
-          </section>
+          </Collapsible>
         </div>
       )}
 
@@ -207,7 +203,7 @@ export default function Dashboard() {
                       return (
                         <tr key={repo.id}>
                           <td className="fill">
-                            <Link className="dt-primary" href={`/${encodeURIComponent(repo.key)}`} prefetch={false}>
+                            <Link className="dt-primary" href={repoHome(repo.key)} prefetch={false}>
                               <span className="mark">{initials(repo.name)}</span>
                               <span className="min-w-0">
                                 <strong>{repo.name}</strong>
@@ -239,10 +235,7 @@ export default function Dashboard() {
         </section>
 
         <div className="stack">
-          <section className="panel" aria-labelledby="activity-title">
-            <header className="panel-header">
-              <h2 id="activity-title" className="panel-title"><Activity size={15} aria-hidden /> Recent development activity</h2>
-            </header>
+          <Collapsible title={<><Activity size={15} aria-hidden /> Recent development activity</>}>
             {!activityReady ? <div className="panel-body"><Skeleton label="Loading activity" /></div> : activity.length === 0 ? (
               <p className="empty-note"><strong>No activity yet</strong>Finished commands and saved checkpoints appear here.</p>
             ) : (
@@ -272,7 +265,7 @@ export default function Dashboard() {
               </ul>
             )}
             {activityReady && <footer className="panel-footer">Your commands, and your checkpoints {scope}</footer>}
-          </section>
+          </Collapsible>
 
           <Collapsible title={<><Cpu size={15} aria-hidden /> Devices</>} meta={devices.length > 0 && `${online} online`}>
             {runners.isPending ? <div className="panel-body"><Skeleton label="Loading devices" /></div> : runners.isError ? (

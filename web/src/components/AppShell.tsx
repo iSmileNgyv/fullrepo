@@ -1,5 +1,6 @@
 'use client'
 
+import { repoHome } from '../lib/refs'
 import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import Image from 'next/image'
@@ -50,7 +51,10 @@ export function WorkspaceFrame({ children, groups, repository, bleed = false }: 
   const pathname = usePathname()
   const [collapsed, setCollapsed] = useState(false)
   useEffect(() => {
-    try { setCollapsed(localStorage.getItem('fullrepo-sidebar') === 'collapsed') } catch { /* storage unavailable */ }
+    // A stored choice wins; otherwise tablets start with the icon rail so content keeps its width.
+    let stored: string | null = null
+    try { stored = localStorage.getItem('fullrepo-sidebar') } catch { /* storage unavailable */ }
+    setCollapsed(stored ? stored === 'collapsed' : window.matchMedia('(min-width: 768px) and (max-width: 1279px)').matches)
   }, [])
   const [mobileOpen, setMobileOpen] = useState(false)
   const name = self.data?.displayName || self.data?.email
@@ -69,7 +73,7 @@ export function WorkspaceFrame({ children, groups, repository, bleed = false }: 
           <div key={group.label} className="sidebar-group">
             <div className="sidebar-label">{group.label}</div>
             {group.items.map(({ label, to, icon: Icon, on }) => (
-              <Link key={label} href={to} prefetch={false} title={label} aria-current={on ? 'page' : undefined} className="sidebar-link" onClick={() => setMobileOpen(false)}>
+              <Link key={label} href={to} prefetch={false} title={label} aria-label={label} aria-current={on ? 'page' : undefined} className="sidebar-link" onClick={() => setMobileOpen(false)}>
                 <Icon size={16} aria-hidden />
                 <span>{label}</span>
               </Link>
@@ -119,7 +123,7 @@ export function WorkspaceFrame({ children, groups, repository, bleed = false }: 
               <>
                 <Link href="/" className="hidden text-muted sm:inline">Dashboard</Link>
                 <ChevronRight size={14} className="hidden text-muted sm:inline" aria-hidden />
-                <Link href={`/${encodeURIComponent(repository.key)}`} className="truncate font-medium text-fg">{repository.name}</Link>
+                <Link href={repoHome(repository.key)} className="truncate font-medium text-fg">{repository.name}</Link>
                 {current && <><ChevronRight size={14} className="text-muted" aria-hidden /><span className="truncate text-muted">{current.label}</span></>}
               </>
             ) : <span>{current?.label ?? 'Dashboard'}</span>}

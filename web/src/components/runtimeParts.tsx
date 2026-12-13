@@ -1,5 +1,6 @@
 'use client'
 
+import { repoHome } from '../lib/refs'
 import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import Link from 'next/link'
@@ -92,7 +93,7 @@ export function useRepoNames() {
 }
 
 export function RepoLink({ repo, name }: { repo: string; name?: string }) {
-  return <Link href={`/${encodeURIComponent(repo)}`} title={repo}>{name ?? repo}</Link>
+  return <Link href={repoHome(repo)} title={repo}>{name ?? repo}</Link>
 }
 
 /** A workspace in words: its project or branch, then the repository, before its identifier. */

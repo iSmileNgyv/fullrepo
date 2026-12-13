@@ -1,5 +1,6 @@
 'use client'
 
+import { repoHome } from '../../lib/refs'
 import { useState } from 'react'
 import Link from 'next/link'
 import { useParams } from 'next/navigation'
@@ -64,7 +65,7 @@ function Repositories({ runner }: { runner: Runner }) {
       ) : current.length === 0 ? <p className="empty-note">No repositories.</p> : (
         <ul className="row-list">
           {current.map((key) => (
-            <li key={key}><Link className="row-item" href={`/${encodeURIComponent(key)}`}><div className="grow"><div className="row-title"><span>{name(key)}</span></div><div className="row-meta"><span className="mono">{key}</span></div></div></Link></li>
+            <li key={key}><Link className="row-item" href={repoHome(key)}><div className="grow"><div className="row-title"><span>{name(key)}</span></div><div className="row-meta"><span className="mono">{key}</span></div></div></Link></li>
           ))}
         </ul>
       )}
@@ -117,7 +118,7 @@ export default function DevicePage() {
                       {runner.projects.map((project) => (
                         <tr key={project.name}>
                           <td><strong>{project.name}</strong></td>
-                          <td>{project.repository ? <Link href={`/${encodeURIComponent(project.repository)}`}>{name(project.repository)}</Link> : <span className="text-hint">—</span>}</td>
+                          <td>{project.repository ? <Link href={repoHome(project.repository)}>{name(project.repository)}</Link> : <span className="text-hint">—</span>}</td>
                           <td>
                             <span className="flex flex-wrap gap-1.5">
                               <Capability on label="Read files" />

@@ -68,7 +68,7 @@ test('switch pull request filters, render a diff, and close the request', async 
 
 test('rules show rejection and successful persistence, with read-only settings gated', async ({ page }) => {
   await session(page, 'rules', '/orbit-api/settings/rules')
-  const branches = page.getByLabel('Branches', { exact: false })
+  const branches = page.getByRole('textbox', { name: /Branches/ })
   await branches.fill('')
   await page.getByRole('button', { name: 'Save rule' }).click()
   await expect(page.getByRole('alert').filter({ hasText: 'Choose at least one branch' })).toBeVisible()

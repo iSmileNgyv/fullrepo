@@ -7,7 +7,7 @@ import {
   findingCategories, findingSeverities, findingStatuses,
 } from '../components/findingParts'
 import { useRepoCtx } from '../components/RepoLayout'
-import { Box, btn, btnPrimary, Empty, ErrorBox, input, Spinner } from '../components/ui'
+import { Box, btn, btnPrimary, Empty, ErrorBox, input, Spinner, PageHeader } from '../components/ui'
 import { api } from '../lib/api'
 import type { FindingsQuery } from '../lib/api'
 import { useFindings } from '../lib/queries'
@@ -81,7 +81,7 @@ export default function FindingsPage() {
 
   return (
     <div className="space-y-4">
-      <h1 className="page-title">Findings</h1>
+      <PageHeader title="Findings" subtitle="Review issues reported on this code by people and AI reviewers" />
       <Box title="Filters">
         <form
           className="space-y-3 p-3"

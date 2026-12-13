@@ -10,7 +10,7 @@ import { fullDate, timeAgo } from '../lib/format'
 import { pullsUrl } from '../lib/refs'
 import { BranchFlow, PullStatusBadge } from '../components/pullParts'
 import { useRepoCtx } from '../components/RepoLayout'
-import { Box, btnPrimary, Empty, ErrorBox, Spinner } from '../components/ui'
+import { Box, Empty, ErrorBox, Spinner, PageHeader } from '../components/ui'
 
 const tabs: { key: string; label: string; status?: PullStatus }[] = [
   { key: 'open', label: 'Open', status: 'OPEN' },
@@ -30,17 +30,15 @@ export default function PullsPage() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="page-title">Pull requests</h1>
-        {perms?.permissions.canPush && (
-          <Link href={pullsUrl(key, 'new')} className={`${btnPrimary} hover:no-underline`}>
-            <Plus className="h-4 w-4" aria-hidden /> New pull request
+      <PageHeader title="Pull requests" subtitle="Changes proposed for review, checks and merge"
+        actions={perms?.permissions.canPush && (
+          <Link href={pullsUrl(key, 'new')} className="button button--primary">
+            <Plus size={15} aria-hidden /> New pull request
           </Link>
-        )}
-      </div>
+        )} />
       <Box
         title={
-          <div className="flex gap-1 overflow-x-auto" role="tablist" aria-label="Status">
+          <div className="tabs tabs--inline" role="tablist" aria-label="Status">
             {tabs.map((t) => (
               <button
                 key={t.key}
@@ -48,7 +46,6 @@ export default function PullsPage() {
                 role="tab"
                 aria-selected={t.key === tab.key}
                 onClick={() => setParams(t.key === 'open' ? {} : { status: t.key })}
-                className={`rounded px-2 py-0.5 text-sm ${t.key === tab.key ? 'bg-inset font-semibold' : 'font-normal text-muted hover:bg-inset'}`}
               >
                 {t.label}
               </button>

@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRouter } from 'next/navigation'
 import { useRepoCtx } from '../../components/RepoLayout'
-import { btn, btnPrimary, Empty, ErrorBox, input, Spinner } from '../../components/ui'
+import { btn, btnPrimary, Empty, ErrorBox, input, Spinner, PageHeader } from '../../components/ui'
 import { api } from '../../lib/api'
 import { docsUrl } from '../../lib/refs'
 import { StatsCard } from './StatsCard'
@@ -67,7 +67,7 @@ export default function NewReport() {
         if (validRange && commentary.trim() && !save.isPending) save.mutate()
       }}
     >
-      <h1 className="page-title">New report</h1>
+      <PageHeader title="New report" subtitle="A dated report built from repository numbers" />
       <div className="space-y-2">
         <div className="text-sm font-medium">Period (UTC days, inclusive)</div>
         <div className="flex flex-wrap gap-2">

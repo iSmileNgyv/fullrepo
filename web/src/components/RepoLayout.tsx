@@ -23,7 +23,7 @@ import {
 } from 'lucide-react'
 import type { EffectivePermission, Refs, RepositoryInfo } from '../lib/api'
 import { usePermissions, useRefs, useRepo } from '../lib/queries'
-import { commitsUrl, findingsUrl, repoPath, searchUrl, tasksUrl } from '../lib/refs'
+import { commitsUrl, findingsUrl, repoPath, searchUrl, tasksUrl, PAGE_KEYS } from '../lib/refs'
 import { WorkspaceFrame } from './AppShell'
 import { ErrorBox, Skeleton } from './ui'
 
@@ -60,7 +60,7 @@ export function RepoLayout({ children }: { children: ReactNode }) {
 
   const canManage = perms.data?.permissions.canManageRepo === true
   const tabs = [
-    { to: base, label: 'Overview', icon: LayoutGrid, on: section === '' },
+    ...(PAGE_KEYS.has(repo) ? [] : [{ to: base, label: 'Overview', icon: LayoutGrid, on: section === '' }]),
     { to: `${base}/tree`, label: 'Code', icon: Code2, on: isSource },
     { to: `${base}/pulls`, label: 'Pull requests', icon: GitPullRequest, on: section === 'pulls' },
     ...(perms.data?.permissions.canRead

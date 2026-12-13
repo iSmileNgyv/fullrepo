@@ -6,7 +6,7 @@ import Link from 'next/link'
 import { runName, RunCard } from '../components/automationRuns'
 import { runStatuses } from '../components/automationParts'
 import { useRepoCtx } from '../components/RepoLayout'
-import { Box, btn, Empty, ErrorBox, input, Spinner } from '../components/ui'
+import { Box, btn, Empty, ErrorBox, input, Spinner, PageHeader } from '../components/ui'
 import { api } from '../lib/api'
 import type { AutomationRunStatus } from '../lib/api'
 import { repoPath } from '../lib/refs'
@@ -38,12 +38,8 @@ export default function AutomationsPage() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <h1 className="page-title">Automations</h1>
-        <span className="flex-1" />
-        {canManage && <Link href={`${repoPath(key)}/settings/automations`} className={btn + ' hover:no-underline'}>Manage automations</Link>}
-      </div>
-      <p className="text-sm text-muted">Run history. Runs are executed by external agents that claim them through MCP or a webhook; see docs/AUTOMATION.md.</p>
+      <PageHeader title="Automations" subtitle="Run history. Runs are executed by external agents that claim them through MCP or a webhook; see docs/AUTOMATION.md."
+        actions={canManage && <Link href={`${repoPath(key)}/settings/automations`} className="button">Manage automations</Link>} />
       <Box title="Filters">
         <div className="grid gap-3 p-3 sm:grid-cols-2">
           <label className="min-w-0 text-sm font-medium">

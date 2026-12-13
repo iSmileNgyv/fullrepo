@@ -1,5 +1,6 @@
 'use client'
 
+import { repoHome } from '../../lib/refs'
 import { useState } from 'react'
 import Link from 'next/link'
 import * as Dialog from '@radix-ui/react-dialog'
@@ -176,7 +177,7 @@ export default function DevicesPage() {
                         <td className="hide-sm hide-md">
                           <span className="flex flex-wrap gap-1">
                             {(runner.repositories ?? []).slice(0, 4).map((repo) => (
-                              <Link key={repo} className="chip chip--mono" href={`/${encodeURIComponent(repo)}`}>{repo}</Link>
+                              <Link key={repo} className="chip chip--mono" href={repoHome(repo)}>{repo}</Link>
                             ))}
                             {(runner.repositories?.length ?? 0) > 4 && <span className="chip">+{runner.repositories!.length - 4}</span>}
                           </span>

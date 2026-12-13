@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import Link from 'next/link'
 import { useQuery } from '@tanstack/react-query'
 import { Cpu, Download, Puzzle, Server, Terminal } from 'lucide-react'
 import { api, ApiError } from '../../lib/api'
@@ -82,6 +83,7 @@ function Release({ release, latest }: { release: DownloadManifest; latest: boole
 
 export default function DownloadsPage() {
   const version = useQuery({ queryKey: ['version'], queryFn: api.version })
+  const repositories = useQuery({ queryKey: ['repositories'], queryFn: api.repositories, retry: false })
   const downloads = useQuery({ queryKey: ['downloads'], queryFn: api.downloads, retry: false })
   const [channel, setChannel] = useState<'stable' | 'beta'>('stable')
   const origin = typeof window === 'undefined' ? '' : window.location.origin
@@ -111,7 +113,7 @@ export default function DownloadsPage() {
           <code className="mono grow truncate rounded-md bg-inset px-3 py-2" title={install}>{install}</code>
           <CopyButton text={install} label="Copy install command" />
         </div>
-        <footer className="panel-footer">Then <code className="mono">fr login</code> and, to run workspaces on this computer, <code className="mono">fr agent setup</code>.</footer>
+        <footer className="panel-footer">{repositories.data?.some((repo) => repo.key === 'downloads') && <><Link href="/downloads/tree">Open the release repository</Link> · </>}Then <code className="mono">fr login</code> and, to run workspaces on this computer, <code className="mono">fr agent setup</code>.</footer>
       </section>}
 
       <section className="section" aria-label="Releases">

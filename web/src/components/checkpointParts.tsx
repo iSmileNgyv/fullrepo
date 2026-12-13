@@ -1,6 +1,7 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import Link from 'next/link'
 import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, CheckCircle2, CircleDashed, GitBranch, GitCompare, History, Info, MessageSquareText, ShieldCheck, SquareTerminal } from 'lucide-react'
@@ -166,6 +167,18 @@ function FreshnessDetails({ repo, freshness, version }: { repo: string; freshnes
 }
 
 /** The handoff a new client would read: what the AI wrote, and what the server verified and checked now. */
+/** Server-verified facts: beside the summary on wide screens, a closed section below it on phones. */
+function MobileFacts({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDetailsElement>(null)
+  useEffect(() => { if (ref.current && window.matchMedia('(max-width: 767px)').matches) ref.current.open = false }, [])
+  return (
+    <details ref={ref} className="checkpoint-facts" open aria-label="Checkpoint facts">
+      <summary className="checkpoint-facts-summary">Server-verified facts: branch, head, workspace, device</summary>
+      {children}
+    </details>
+  )
+}
+
 export function CheckpointPanel({ repo, taskRef, latestVersion }: { repo: string; taskRef: string; latestVersion: number }) {
   const [version, setVersion] = useState(latestVersion)
   const [compareWith, setCompareWith] = useState<number | null>(latestVersion > 1 ? latestVersion - 1 : null)
@@ -255,7 +268,7 @@ export function CheckpointPanel({ repo, taskRef, latestVersion }: { repo: string
                 </div>
               </details>
             </div>
-            <aside className="checkpoint-facts" aria-label="Checkpoint facts">
+            <MobileFacts>
               <dl className="kv">
                 <dt>Saved</dt><dd><time dateTime={c.createdAt} title={fullDate(c.createdAt)}>{timeAgo(c.createdAt)}</time></dd>
                 <dt>By</dt><dd>{authorLabel(c.author)}</dd>
@@ -271,7 +284,7 @@ export function CheckpointPanel({ repo, taskRef, latestVersion }: { repo: string
                 The summary was written by the AI client and checked only for size and secrets. Branch, head, workspace, executions
                 and freshness come from the server.
               </p>
-            </aside>
+            </MobileFacts>
           </div>
         )}
       </section>

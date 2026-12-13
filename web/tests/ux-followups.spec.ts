@@ -27,7 +27,7 @@ test('workspace lists lead with project, branch and repository names, not identi
 
 test('execution log opens full screen, closes with Escape, and a terminal session takes input', async ({ page }) => {
   await page.goto('/auth/callback?fixture=log&return=%2Forbit-api%2Fexecutions%2Fexe_51d2')
-  await expect(page.getByText('ℹ pass 3')).toBeVisible()
+  await expect(page.locator('.xterm-rows')).toContainText('pass 3')
   await page.getByRole('button', { name: 'Show output full screen' }).click()
   const dialog = page.getByRole('dialog')
   await expect(dialog).toBeVisible()
@@ -37,7 +37,7 @@ test('execution log opens full screen, closes with Escape, and a terminal sessio
   await expect(page.getByRole('dialog')).toHaveCount(0)
 
   await page.goto('/orbit-api/executions/exe_pty1')
-  const input = page.getByRole('textbox', { name: 'Terminal input' })
+  const input = page.getByRole('textbox', { name: 'Type a line' })
   await input.fill('rs')
   const sent = page.waitForRequest((request) => request.url().endsWith('/executions/exe_pty1/input') && request.method() === 'POST')
   await input.press('Enter')
@@ -45,7 +45,7 @@ test('execution log opens full screen, closes with Escape, and a terminal sessio
   await expect(input).toHaveValue('')
   await page.getByRole('button', { name: 'On device' }).click()
   await page.getByRole('button', { name: 'Read from device' }).click()
-  await expect(page.getByLabel('Output on the device')).toContainText('ready in 412 ms')
+  await expect(page.locator('.xterm-rows')).toContainText('ready in 412 ms')
 })
 
 test('pull request tabs scroll sideways on a phone without widening the page', async ({ page }) => {

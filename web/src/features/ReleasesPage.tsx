@@ -7,7 +7,7 @@ import { api } from '../lib/api'
 import { fullDate, shortId, timeAgo } from '../lib/format'
 import { commitUrl } from '../lib/refs'
 import { useRepoCtx } from '../components/RepoLayout'
-import { Badge, Box, Empty, ErrorBox, Spinner } from '../components/ui'
+import { Badge, Box, Empty, ErrorBox, Spinner, PageHeader } from '../components/ui'
 
 export default function ReleasesPage() {
   const { key, info } = useRepoCtx()
@@ -16,7 +16,7 @@ export default function ReleasesPage() {
   if (q.isError) return <ErrorBox error={q.error} />
   return (
     <div>
-      <h1 className="mb-3 page-title">Releases</h1>
+      <PageHeader title="Releases" subtitle="Published versions of this repository and their assets" />
       {q.data.length === 0 ? (
         <Box>
           <Empty>{info.releaseEnabled ? 'No releases yet.' : 'Release mode is not enabled for this repository.'}</Empty>
