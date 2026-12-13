@@ -50,6 +50,23 @@ pub enum AgentCmd {
         #[arg(value_parser = ["on", "off"])]
         state: String,
     },
+    /// The browser AI clients may use (S4): install Playwright's Chromium for the agent, or check it
+    Browser {
+        #[command(subcommand)]
+        action: BrowserCmd,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BrowserCmd {
+    /// Install Playwright and a browser engine for the agent (needs Node.js 18 or later and npm)
+    Install {
+        /// chromium (default), firefox or webkit; repeat for several
+        #[arg(long = "engine", value_parser = ["chromium", "firefox", "webkit"])]
+        engines: Vec<String>,
+    },
+    /// Show whether Node.js, Playwright and Chromium are ready
+    Status,
 }
 
 #[derive(Debug, Args)]
@@ -87,6 +104,13 @@ pub struct ShareArgs {
     /// Also allow interactive terminals (implies --allow-exec)
     #[arg(long)]
     pub allow_pty: bool,
+    /// Allow a browser on this device for AI clients (local addresses only, unless --browser-origin)
+    #[arg(long)]
+    pub allow_browser: bool,
+    /// An origin the browser may open besides loopback, such as https://staging.example.com (repeat;
+    /// implies --allow-browser; * allows any)
+    #[arg(long = "browser-origin")]
+    pub browser_origins: Vec<String>,
 }
 
 /// Where the agent keeps its key, configuration, sessions and command output.
@@ -133,6 +157,7 @@ pub fn run(out: &mut impl Write, cmd: AgentCmd) -> anyhow::Result<i32> {
             }
             Ok(0)
         }
+        AgentCmd::Browser { action } => browser_command(out, &dir, action),
         AgentCmd::Autostart { state } => {
             let message = if state == "on" {
                 load(&dir)?;
@@ -381,6 +406,16 @@ fn share(out: &mut impl Write, dir: &Path, args: ShareArgs) -> anyhow::Result<i3
         bail!("{} is already shared as {other}", path.display());
     }
     let exec = args.allow_exec || args.allow_pty;
+    let mut browser_origins = Vec::new();
+    for origin in &args.browser_origins {
+        let Some(origin) = fullrepo_runner::browser::normalize_origin(origin) else {
+            bail!("--browser-origin {origin:?}: use scheme://host[:port], such as https://staging.example.com, or *");
+        };
+        if !browser_origins.contains(&origin) {
+            browser_origins.push(origin);
+        }
+    }
+    let browser = args.allow_browser || !browser_origins.is_empty();
     config.projects.insert(
         name.clone(),
         Project {
@@ -389,6 +424,8 @@ fn share(out: &mut impl Write, dir: &Path, args: ShareArgs) -> anyhow::Result<i3
             write: !args.read_only,
             exec,
             pty: args.allow_pty,
+            browser,
+            browser_origins: browser_origins.clone(),
         },
     );
     save(&config)?;
@@ -408,6 +445,26 @@ fn share(out: &mut impl Write, dir: &Path, args: ShareArgs) -> anyhow::Result<i3
         if exec { "allowed" } else { "off" },
         if args.allow_pty { "allowed" } else { "off" }
     )?;
+    if browser {
+        writeln!(
+            out,
+            "  browser: allowed for loopback addresses{} (its own profile in the agent's directory)",
+            if browser_origins.is_empty() {
+                String::new()
+            } else {
+                format!(" and {}", browser_origins.join(", "))
+            }
+        )?;
+        if fullrepo_runner::browser::node_binary().is_none()
+            || !dir.join("browser/node_modules/playwright").exists()
+                && std::env::var_os("FULLREPO_AGENT_BROWSER_DIR").is_none()
+        {
+            writeln!(
+                out,
+                "  The browser is not installed yet: fr agent browser install"
+            )?;
+        }
+    }
     if exec {
         writeln!(
             out,
@@ -574,8 +631,14 @@ fn restart(out: &mut impl Write, dir: &Path) -> anyhow::Result<i32> {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        ensure!(stopped, "The agent (process {pid}) did not leave within 10 seconds");
-        writeln!(out, "The agent (process {pid}) left; its running commands continue.")?;
+        ensure!(
+            stopped,
+            "The agent (process {pid}) did not leave within 10 seconds"
+        );
+        writeln!(
+            out,
+            "The agent (process {pid}) left; its running commands continue."
+        )?;
     }
     start(out, dir)
 }
@@ -609,7 +672,8 @@ fn status(out: &mut impl Write, dir: &Path, as_json: bool) -> anyhow::Result<i32
         .iter()
         .map(|(name, project)| {
             json!({"name":name,"path":project.path,"repository":project.repository,
-                "write":project.write,"exec":project.exec,"pty":project.exec && project.pty})
+                "write":project.write,"exec":project.exec,"pty":project.exec && project.pty,
+                "browser":project.browser,"browserOrigins":project.browser_origins})
         })
         .collect();
     let installed = fullrepo_remote::release::VERSION;
@@ -650,7 +714,7 @@ fn status(out: &mut impl Write, dir: &Path, as_json: bool) -> anyhow::Result<i32
     for (name, project) in &config.projects {
         writeln!(
             out,
-            "Project  : {name} → {} [{}] files {}, commands {}, terminals {}",
+            "Project  : {name} → {} [{}] files {}, commands {}, terminals {}, browser {}",
             project.path.display(),
             project.repository,
             if project.write { "rw" } else { "ro" },
@@ -659,8 +723,146 @@ fn status(out: &mut impl Write, dir: &Path, as_json: bool) -> anyhow::Result<i32
                 "on"
             } else {
                 "off"
+            },
+            match (project.browser, project.browser_origins.is_empty()) {
+                (false, _) => "off".to_owned(),
+                (true, true) => "on (loopback)".to_owned(),
+                (true, false) => format!("on (loopback, {})", project.browser_origins.join(", ")),
             }
         )?;
     }
     Ok(0)
+}
+
+/// `fr agent browser install|status`: Playwright and its Chromium in the agent's own directory
+/// (`browser/`), never in a project. Chromium itself goes to Playwright's shared download cache.
+fn browser_command(out: &mut impl Write, dir: &Path, action: BrowserCmd) -> anyhow::Result<i32> {
+    use fullrepo_runner::browser::{modules_dir, node_binary, ENGINES, PLAYWRIGHT_VERSION};
+    let modules = modules_dir(dir);
+    let node = node_binary();
+    let installed = || {
+        std::fs::read_to_string(modules.join("node_modules/playwright/package.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|value| value["version"].as_str().map(str::to_owned))
+    };
+    match action {
+        BrowserCmd::Status => {
+            let node_version = node.as_ref().and_then(|node| {
+                std::process::Command::new(node)
+                    .arg("--version")
+                    .output()
+                    .ok()
+                    .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            });
+            writeln!(
+                out,
+                "Node.js    : {}",
+                match (&node, &node_version) {
+                    (Some(path), Some(version)) => format!("{version} ({})", path.display()),
+                    _ => "missing (install Node.js 18 or later, or set FULLREPO_AGENT_NODE)".into(),
+                }
+            )?;
+            writeln!(
+                out,
+                "Playwright : {} in {}",
+                installed().unwrap_or_else(|| "missing: fr agent browser install".into()),
+                modules.display()
+            )?;
+            let ready = node.is_some() && installed().is_some();
+            if ready {
+                let probe = std::process::Command::new(node.as_ref().unwrap())
+                    .current_dir(&modules)
+                    .args([
+                        "-e",
+                        "const fs=require('fs');const p=require('playwright');for(const e of ['chromium','firefox','webkit']){const x=p[e].executablePath();console.log(e+' '+(fs.existsSync(x)?x:''))}",
+                    ])
+                    .output();
+                let text = probe
+                    .ok()
+                    .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+                    .unwrap_or_default();
+                let mut chromium = false;
+                for engine in ENGINES {
+                    let path = text
+                        .lines()
+                        .find_map(|line| line.strip_prefix(&format!("{engine} ")))
+                        .unwrap_or_default()
+                        .trim();
+                    chromium |= engine == "chromium" && !path.is_empty();
+                    let label = format!("{}{}", engine[..1].to_uppercase(), &engine[1..]);
+                    let state = if !path.is_empty() {
+                        path.to_owned()
+                    } else if engine == "chromium" {
+                        "missing: fr agent browser install".to_owned()
+                    } else {
+                        format!(
+                            "not installed (optional: fr agent browser install --engine {engine})"
+                        )
+                    };
+                    writeln!(out, "{label:<11}: {state}")?;
+                }
+                return Ok(if chromium { 0 } else { 1 });
+            }
+            Ok(1)
+        }
+        BrowserCmd::Install { mut engines } => {
+            if engines.is_empty() {
+                engines.push("chromium".into());
+            }
+            let node =
+                node.context("Node.js is missing: install Node.js 18 or later (and npm) first")?;
+            let npm = node.with_file_name("npm");
+            let npm = if npm.is_file() {
+                npm
+            } else {
+                PathBuf::from("npm")
+            };
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true);
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            builder.create(&modules)?;
+            let package = modules.join("package.json");
+            if !package.exists() {
+                std::fs::write(
+                    &package,
+                    "{\"name\":\"fullrepo-agent-browser\",\"private\":true}\n",
+                )?;
+            }
+            writeln!(
+                out,
+                "Installing Playwright {PLAYWRIGHT_VERSION} in {} ...",
+                modules.display()
+            )?;
+            let status = std::process::Command::new(&npm)
+                .current_dir(&modules)
+                .args(["install", "--no-audit", "--no-fund", "--save-exact"])
+                .arg(format!("playwright@{PLAYWRIGHT_VERSION}"))
+                .status()
+                .with_context(|| format!("Could not run {}", npm.display()))?;
+            ensure!(status.success(), "npm install failed");
+            for engine in &engines {
+                writeln!(out, "Installing {engine} for Playwright ...")?;
+                let status = std::process::Command::new(&node)
+                    .current_dir(&modules)
+                    .args(["node_modules/playwright/cli.js", "install", engine])
+                    .status()?;
+                ensure!(status.success(), "playwright install {engine} failed");
+            }
+            if cfg!(target_os = "linux") {
+                writeln!(
+                    out,
+                    "On Linux the engines need system libraries; if one does not start, run as administrator: \
+                     {}/node_modules/.bin/playwright install-deps {}",
+                    modules.display(),
+                    engines.join(" ")
+                )?;
+            }
+            writeln!(
+                out,
+                "Browser ready. Allow it per project: fr agent share --allow-browser"
+            )?;
+            Ok(0)
+        }
+    }
 }

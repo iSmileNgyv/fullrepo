@@ -76,11 +76,15 @@ pub mod tool {
     /// S3.1, native runners only: a byte range of an execution's full output, kept on the device
     /// (`execution_id`, `stream`, `offset`, `length`).
     pub const OUTPUT: &str = "exec.output";
-    pub const NATIVE: [&str; 3] = [INPUT, READ_RANGE, OUTPUT];
+    /// S4, native runners only: one browser operation in the session's browser (`action` and its
+    /// arguments, see `native::browser`).
+    pub const BROWSER: &str = "browser.op";
+    pub const NATIVE: [&str; 4] = [INPUT, READ_RANGE, OUTPUT, BROWSER];
 }
 
 /// Capabilities of a native runner (S3.1): `backend:native` and one `project:` entry per shared
-/// directory, `project:<name>:<flags>:<repository key>` with flags from `read`, `write`, `exec`, `pty`.
+/// directory, `project:<name>:<flags>:<repository key>` with flags from `read`, `write`, `exec`, `pty`
+/// and (S4) `browser`.
 pub const NATIVE_BACKEND: &str = "backend:native";
 
 /// A project name: what a device calls a shared directory.
@@ -100,6 +104,8 @@ pub struct ProjectCapability {
     pub write: bool,
     pub exec: bool,
     pub pty: bool,
+    /// S4: AI clients may drive a browser on the device for this project.
+    pub browser: bool,
 }
 
 impl ProjectCapability {
@@ -113,6 +119,9 @@ impl ProjectCapability {
         }
         if self.pty {
             flags.push("pty");
+        }
+        if self.browser {
+            flags.push("browser");
         }
         format!(
             "project:{}:{}:{}",
@@ -136,6 +145,7 @@ impl ProjectCapability {
             write: flags.contains(&"write"),
             exec: flags.contains(&"exec"),
             pty: flags.contains(&"pty"),
+            browser: flags.contains(&"browser"),
         })
     }
 }
@@ -511,8 +521,12 @@ mod tests {
             write: true,
             exec: true,
             pty: false,
+            browser: true,
         };
-        assert_eq!(project.encode(), "project:web-app:read,write,exec:team:app");
+        assert_eq!(
+            project.encode(),
+            "project:web-app:read,write,exec,browser:team:app"
+        );
         assert_eq!(ProjectCapability::parse(&project.encode()), Some(project));
         assert!(ProjectCapability::parse("project:.hidden:read:x").is_none());
         assert!(ProjectCapability::parse("project:a:read:").is_none());

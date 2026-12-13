@@ -108,6 +108,29 @@ Böyük datanı cihazda emal edin (`curl ... | jq`, skript) və yalnız nəticə
 cihazda dayandırıldı və ya terminal agent-in yenidən başlamasından sağ çıxmadı), `lost` (cihaz söndü), `recovered: true`
 (agent yenidən başladıqdan sonra davam edən əmrin nəticəsi). Kəsilmiş əmr heç vaxt avtomatik təkrarlanmır.
 
+### Brauzer (S4, native, eksperimental)
+
+Sahibi layihəni `fr agent share --allow-browser` ilə paylaşıbsa, AI sessiyanın brauzerində (cihazda Playwright Chromium)
+lokal veb tətbiqi açır, ona **baxır** və işlədir. Yalnız loopback ünvanları (`localhost`, `127.0.0.1`, `[::1]`) və
+sahibin `--browser-origin` ilə icazə verdiyi origin-lər açılır; bu, yönləndirmələr, şəkillər, skriptlər, frame-lər və
+WebSocket-lər daxil olmaqla hər sorğuya aiddir. Bütün alətlər `canPush` tələb edir; nəticə yalnız
+`content`-dir (mətn + şəkil; `outputSchema` və `structuredContent` yoxdur, S4.0-da ChatGPT-nin modelə göstərdiyi forma).
+Tam ekran görüntüləri cihazda qalır. Ətraflı: [NATIVE-AGENT.md](NATIVE-AGENT.md#browser).
+
+| Alət | Arqumentlər | Nə edir |
+|---|---|---|
+| `browser_navigate` | `repo`, `workspaceId`, `url?` \| `reload?` \| `back?` \| `forward?`, `viewport?`, `engine?` (`chromium` default, `firefox`, `webkit`), `waitUntil?`, `screenshot?`, `fullPage?` | Səhifəni açır və ya yeniləyir (kod dəyişikliyindən sonra `reload: true`); HTTP status, yeni konsol xətaları və uğursuz sorğular, istəsəniz şəkil. |
+| `browser_screenshot` | `repo`, `workspaceId`, `viewport?` (`desktop`, `tablet`, `mobile`, `WxH`), `fullPage?`, `format?`, hədəf (`selector`, `role`+`name`, `text`...) | Modelin gördüyü şəkil (PNG, böyükdürsə JPEG) və cihazdakı tam faylın yolu. |
+| `browser_inspect` | `repo`, `workspaceId`, `mode` (`aria`, `text`, `html`, `layout`), `selector?`, `limit?`, `maxBytes?` | Accessibility ağacı, mətn, HTML və ya layout: qutu, görünmə, başqa elementin altında qalma, daşma, əsas stillər (rəng, fon, şrift), səhifənin üfüqi daşması. |
+| `browser_interact` | `repo`, `workspaceId`, `action` (`click`, `fill`, `type`, `press`, `select`, `check`, `scroll`, `wait`...), hədəf, `value?`, `key?`, `screenshot?` | İstifadəçi kimi əməliyyat; yazılan mətn audit-ə yalnız ölçüsü ilə düşür. |
+| `browser_console` | `repo`, `workspaceId`, `after?`, `levels?`, `limit?` | Konsol mesajları, tutulmamış xətalar (`pageerror`) və bloklanan keçidlər (`blocked`). |
+| `browser_network` | `repo`, `workspaceId`, `after?`, `failedOnly?`, `urlContains?`, `types?`, `headers?`, `bodyOf?`, `maxBytes?` | Sorğular (status, vaxt, xəta); gizli görünən header və query dəyərləri gizlədilir; `bodyOf` bir cavabın mətnini qaytarır. |
+| `browser_close` | `repo`, `workspaceId` | Brauzeri bağlayır (sessiya bitəndə və 30 dəqiqə boş qalanda da bağlanır). |
+
+Tipik axın: `start_execution` (dev server) → `browser_navigate {url, screenshot: true}` → `browser_screenshot
+{viewport: "mobile"}` → `browser_inspect {mode: "layout"}` / `browser_console` / `browser_network {failedOnly: true}` →
+`edit_workspace_file` → `browser_navigate {reload: true, screenshot: true}` → yeni şəkillə yoxlama.
+
 ### Findings
 
 | Alət | Arqumentlər | Nə edir |

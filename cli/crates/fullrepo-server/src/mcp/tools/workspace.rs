@@ -22,6 +22,13 @@ pub(in crate::mcp) const INSTRUCTIONS: &str = concat!(
     "read_workspace_file_range. Process big data on the device (curl | jq, scripts) instead of reading it whole. ",
     "destroy_workspace ends the session and keeps the files. An interrupted or lost command is never repeated ",
     "automatically: check the files before running it again\n",
+    "- browser (native sessions where the device's owner allowed it): browser_navigate opens a local app (loopback ",
+    "addresses, e.g. a dev server you started with start_execution) in a browser on the device; browser_screenshot ",
+    "returns a picture of it (viewport desktop, tablet, mobile or WIDTHxHEIGHT). If a returned image is not visible to ",
+    "you, forward it to your visual context. browser_inspect gives the accessibility tree, text, HTML or layout ",
+    "(boxes, styles, covered, overflowing), browser_interact clicks and types, browser_console and browser_network ",
+    "show errors and requests. After editing files, browser_navigate reload=true and take a new screenshot to verify. ",
+    "Full screenshots stay on the device\n",
     "- get_image_probe tests whether you can see images returned by tools",
 );
 
@@ -43,6 +50,14 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         json!({"id":string,"status":string,"source":{"type":"object"}}),
     );
     let file_path = json!({"type":"string","minLength":1,"description":"Relative to the workspace root, e.g. src/app.py."});
+    let viewport = json!({"type":"string","pattern":"^(desktop|tablet|mobile|[0-9]{3,4}x[0-9]{3,4})$",
+        "description":"desktop (1280x800), tablet (820x1180, touch), mobile (390x844, touch) or WIDTHxHEIGHT. Stays until changed."});
+    let target = json!({"selector":{"type":"string","maxLength":1000,"description":"CSS or Playwright selector."},
+        "role":{"type":"string","maxLength":50,"description":"ARIA role, e.g. button, link, textbox; with name."},
+        "name":{"type":"string","maxLength":1000},"label":{"type":"string","maxLength":1000},
+        "placeholder":{"type":"string","maxLength":1000},"testId":{"type":"string","maxLength":200},
+        "text":{"type":"string","maxLength":1000},"exact":{"type":"boolean","default":false},
+        "index":{"type":"integer","minimum":0,"description":"Which match, when several elements match."}});
     let mut destroy = write(
         read(
             "destroy_workspace",
@@ -339,22 +354,209 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             range.rest.suffix = "/files/range";
             range
         },
+        browser(
+            "browser_navigate",
+            "Native sessions: open a URL in the session's browser on the device (loopback addresses such as http://localhost:5173/, and origins the device's owner allowed), or reload=true (after code changes), back or forward. viewport switches device size, engine the browser (chromium by default, firefox, webkit). Returns url, title, HTTP status and new console errors and failed requests; screenshot=true adds a picture.",
+            "/browser/navigate",
+            &["url", "reload", "back", "forward", "viewport", "engine", "waitUntil", "screenshot", "fullPage"],
+            json!({"url":{"type":"string","maxLength":4096},"reload":{"type":"boolean"},"back":{"type":"boolean"},
+                "forward":{"type":"boolean"},"viewport":viewport.clone(),
+                "engine":{"type":"string","enum":["chromium","firefox","webkit"],"description":"Browser engine; default chromium. Switching reopens the page in that engine (one the device's owner installed). Stays until changed."},
+                "waitUntil":{"type":"string","enum":["load","domcontentloaded","networkidle","commit"],"default":"load"},
+                "screenshot":{"type":"boolean","default":false},"fullPage":{"type":"boolean","default":false}}),
+        ),
+        browser(
+            "browser_screenshot",
+            "Native sessions: a picture of the current page (PNG, or JPEG when large) that you can look at, plus where the full-size file is kept on the device. fullPage for the whole page (up to 8000 px), a target (selector, role+name, text...) for one element, viewport for another device size.",
+            "/browser/screenshot",
+            &["viewport", "fullPage", "format", "selector", "role", "name", "label", "placeholder", "testId", "text", "exact", "index"],
+            {
+                let mut properties = target.clone();
+                properties["viewport"] = viewport.clone();
+                properties["fullPage"] = json!({"type":"boolean","default":false});
+                properties["format"] = json!({"type":"string","enum":["auto","png","jpeg"],"default":"auto"});
+                properties
+            },
+        ),
+        browser(
+            "browser_inspect",
+            "Native sessions: the current page as text. mode aria: accessibility tree (roles, names, states); text: visible text; html: outerHTML; layout: per element its box, visibility, whether it is covered by another element or overflowing, and key styles (colors, font, display), plus page overflow. selector narrows it (CSS or Playwright selector).",
+            "/browser/inspect",
+            &["mode", "selector", "limit", "maxBytes"],
+            json!({"mode":{"type":"string","enum":["aria","text","html","layout"],"default":"aria"},
+                "selector":{"type":"string","maxLength":1000},
+                "limit":{"type":"integer","minimum":1,"maximum":100,"default":20,"description":"layout: elements returned."},
+                "maxBytes":{"type":"integer","minimum":1024,"maximum":131072,"default":32768}}),
+        ),
+        browser(
+            "browser_interact",
+            "Native sessions: act on the page like a user. action click, hover, focus, fill (value), type (value, key by key), clear, press (key, e.g. Enter), select (value/values), check, uncheck, scroll (target, or x/y), wait (target state, or ms). Target an element by selector, role+name, label, placeholder, testId or text. Returns new console errors and failed requests; screenshot=true adds a picture.",
+            "/browser/interact",
+            &["action", "selector", "role", "name", "label", "placeholder", "testId", "text", "exact", "index",
+              "value", "values", "key", "x", "y", "ms", "state", "clickCount", "button", "screenshot"],
+            {
+                let mut properties = target.clone();
+                for (name, schema) in [
+                    ("action", json!({"type":"string","enum":["click","hover","focus","fill","type","clear","press","select","check","uncheck","scroll","wait"]})),
+                    ("value", json!({"type":"string","maxLength":65536})),
+                    ("values", json!({"type":"array","items":{"type":"string"},"maxItems":100})),
+                    ("key", json!({"type":"string","maxLength":64,"description":"Playwright key name: Enter, Tab, Escape, ArrowDown, Control+A..."})),
+                    ("x", json!({"type":"number"})),
+                    ("y", json!({"type":"number","description":"scroll: pixels to scroll down."})),
+                    ("ms", json!({"type":"integer","minimum":0,"maximum":15000})),
+                    ("state", json!({"type":"string","enum":["visible","hidden","attached","detached"]})),
+                    ("clickCount", json!({"type":"integer","minimum":1,"maximum":3})),
+                    ("button", json!({"type":"string","enum":["left","right","middle"]})),
+                    ("screenshot", json!({"type":"boolean","default":false})),
+                ] {
+                    properties[name] = schema;
+                }
+                properties
+            },
+        ),
+        browser(
+            "browser_console",
+            "Native sessions: console messages and uncaught page errors (level pageerror) of the session's browser, oldest first, and navigations it blocked. Pass nextAfter as after to get only newer ones.",
+            "/browser/console",
+            &["after", "levels", "limit"],
+            json!({"after":{"type":"integer","minimum":0},
+                "levels":{"type":"array","items":{"type":"string","enum":["log","debug","info","error","warning","pageerror","blocked"]}},
+                "limit":{"type":"integer","minimum":1,"maximum":200,"default":50}}),
+        ),
+        browser(
+            "browser_network",
+            "Native sessions: requests of the session's browser with method, URL, type, status, time and failure, oldest first (secret-looking headers and query values redacted). failedOnly for errors, headers=true for headers, bodyOf=<seq> for one response body (text, bounded). Pass nextAfter as after for newer ones.",
+            "/browser/network",
+            &["after", "failedOnly", "urlContains", "types", "limit", "headers", "bodyOf", "maxBytes"],
+            json!({"after":{"type":"integer","minimum":0},"failedOnly":{"type":"boolean","default":false},
+                "urlContains":{"type":"string","maxLength":500},
+                "types":{"type":"array","items":{"type":"string","enum":["document","stylesheet","image","media","font","script","xhr","fetch","websocket","manifest","other"]}},
+                "limit":{"type":"integer","minimum":1,"maximum":200,"default":50},"headers":{"type":"boolean","default":false},
+                "bodyOf":{"type":"integer","minimum":1},"maxBytes":{"type":"integer","minimum":1024,"maximum":131072,"default":32768}}),
+        ),
+        browser(
+            "browser_close",
+            "Native sessions: close the session's browser (it also closes when the session ends, or after 30 idle minutes). Its profile, with cookies, stays on the device for the next time.",
+            "/browser/close",
+            &[],
+            json!({}),
+        ),
         read(
             "get_image_probe",
             "Test whether you can see images returned by tools: returns a picture that depends on seed. Describe only what you see in it; if you cannot see a picture, say so and do not guess.",
             ("", None, &[], Shape::ImageProbe),
-            (&["seed"], json!({"seed":{"type":"string","minLength":1,"description":"Any short text."}})),
+            (&["seed"], json!({"seed":{"type":"string","minLength":1,"description":"Any short text."},
+                "size":{"type":"string","enum":["small","screenshot"],"default":"small",
+                    "description":"small: 480x320, about 1 KB. screenshot: 1280x800, about 150 KB, like a page screenshot."},
+                "variant":{"type":"string","enum":["standard","content","image","resource"],"default":"standard",
+                    "description":"How the result is shaped, to find which shape you can see: standard: text, image and structuredContent; content: text and image; image: the image alone; resource: text and an embedded PNG resource."}})),
             (&["seed", "mimeType", "sha256"], json!({"seed":string,"mimeType":string,"sha256":string})),
         ),
     ]
 });
 
+/// A browser tool (S4): POST to the session's browser endpoint, `push` access, content-only result.
+fn browser(
+    name: &'static str,
+    description: &'static str,
+    suffix: &'static str,
+    body: &'static [&'static str],
+    mut properties: Value,
+) -> Tool {
+    properties["repo"] = json!({"type":"string","minLength":1});
+    properties["workspaceId"] = json!({"type":"string","minLength":1});
+    let mut tool = write(
+        read(
+            name,
+            description,
+            ("/workspaces/", Some("workspaceId"), &[], Shape::Browser),
+            (&["repo", "workspaceId"], properties),
+            (&["url"], json!({"url":{"type":"string"}})),
+        ),
+        Access::Push,
+        suffix,
+        body,
+    );
+    tool.destructive = false;
+    // They only look (the app's state stays as it is): no confirmation needed in clients. The
+    // REST handler still requires push access, like every browser operation.
+    tool.read_only = matches!(
+        suffix,
+        "/browser/screenshot" | "/browser/inspect" | "/browser/console" | "/browser/network"
+    );
+    tool
+}
+
+/// A browser answer as MCP content: the JSON as text and, when it holds a screenshot, the picture
+/// as an image block after it. No structuredContent: ChatGPT then shows the model only that
+/// (S4.0). A picture that does not fit next to the text is left out, with a note.
+pub(super) fn browser_result(mut value: Value, limit: usize) -> Value {
+    let image = value
+        .get_mut("screenshot")
+        .and_then(Value::as_object_mut)
+        .and_then(|shot| shot.remove("image"));
+    let data_len = image
+        .as_ref()
+        .and_then(|image| image["data"].as_str())
+        .map_or(0, str::len);
+    let fits = data_len + 1024 < limit;
+    if image.is_some() && !fits {
+        value["screenshot"]["inline"] = json!(false);
+        value["screenshot"]["note"] = json!(
+            "Too large for one answer; kept on the device. Use a selector or a smaller viewport."
+        );
+    }
+    let room = if fits {
+        limit - data_len - 1024
+    } else {
+        limit - 1024
+    };
+    let mut text = value.to_string();
+    if text.len() > room {
+        let mut end = room.saturating_sub(120);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push_str(" … [truncated: ask for less, e.g. a selector, limit or maxBytes]");
+    }
+    let mut content = vec![json!({"type":"text","text":text})];
+    if let (Some(image), true) = (image, fits) {
+        content.push(json!({"type":"image","data":image["data"],"mimeType":image["mimeType"]}));
+    }
+    json!({"content":content,"isError":false})
+}
+
 /// The text says nothing about the picture's content, so a right description proves it was seen.
-pub(super) fn image_result(seed: &str) -> Value {
-    let png = crate::image_probe::png(&crate::image_probe::probe(seed));
-    let value = json!({"seed":seed,"mimeType":"image/png","width":crate::image_probe::WIDTH,
-        "height":crate::image_probe::HEIGHT,"size":png.len(),"sha256":fullrepo_runner::protocol::sha256_hex(&png)});
-    json!({"content":[{"type":"text","text":value.to_string()},
-            {"type":"image","data":STANDARD.encode(&png),"mimeType":"image/png"}],
-        "structuredContent":value,"isError":false})
+/// Each channel is labelled (`channel`), so a model quoting what it received shows which parts reached it.
+/// The tool declares no outputSchema: only `standard` carries structuredContent.
+pub(super) fn image_result(seed: &str, screenshot: bool, variant: &str) -> Value {
+    use crate::image_probe::{
+        png, probe, screenshot_png, HEIGHT, SCREENSHOT_HEIGHT, SCREENSHOT_WIDTH, WIDTH,
+    };
+    let probe = probe(seed);
+    let (png, width, height) = if screenshot {
+        (screenshot_png(&probe), SCREENSHOT_WIDTH, SCREENSHOT_HEIGHT)
+    } else {
+        (png(&probe), WIDTH, HEIGHT)
+    };
+    let sha256 = fullrepo_runner::protocol::sha256_hex(&png);
+    let value = |channel: &str| {
+        json!({"channel":channel,"variant":variant,"seed":seed,"mimeType":"image/png","width":width,
+            "height":height,"size":png.len(),"sha256":sha256})
+    };
+    let text = json!({"type":"text","text":value("content.text").to_string()});
+    let data = STANDARD.encode(&png);
+    let image = json!({"type":"image","data":data,"mimeType":"image/png"});
+    let content = match variant {
+        "image" => json!([image]),
+        "resource" => json!([text, {"type":"resource","resource":{
+            "uri":format!("fullrepo://image-probe/{sha256}.png"),"mimeType":"image/png","blob":data}}]),
+        _ => json!([text, image]),
+    };
+    let mut result = json!({"content":content,"isError":false});
+    if variant == "standard" {
+        result["structuredContent"] = value("structuredContent");
+    }
+    result
 }

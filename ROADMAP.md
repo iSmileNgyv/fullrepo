@@ -14,7 +14,7 @@ Prioritet: 🔴 vacib · 🟡 orta · 🟢 sonra
 - [x] S3 — Repository workspace-ləri və nəzarətli icra (sandbox)
 - [x] S3.1 — Universal Native Agent (`fr agent`: istifadəçinin öz kompüteri; deploy edilib, ChatGPT Plus ilə qəbul olunub)
 - [x] S3.2 — Release, paylama və deployment metadata (`install.sh`, `fr self-update`, kanallar, Homebrew, VSIX; `docs/RELEASES.md`; deploy edilib 2026-12-13, 0.2.0 dərc olunub)
-- [ ] S4 — Brauzer və vizual test
+- [ ] S4 — Brauzer və vizual test (S4.0 qəbul olunub: ChatGPT alət şəkillərini görür; brauzer `feat/s4-browser` budağında hazırdır, ChatGPT qəbulu gözlənilir; `docs/AI-CODING-S4-REPORT.md`)
 - [ ] S5 — İnkişafın davamlılığı və AI handoff
 - [ ] S6 — İdarəetmə UI
 - [ ] S7 — İstəyə bağlı AI Hub inteqrasiyası

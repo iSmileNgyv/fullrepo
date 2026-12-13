@@ -129,6 +129,13 @@ pub struct Project {
     pub exec: bool,
     #[serde(default)]
     pub pty: bool,
+    /// S4: a browser on this device for AI clients (`fr agent share --allow-browser`).
+    #[serde(default)]
+    pub browser: bool,
+    /// Origins the browser may open besides loopback ones (`http://localhost:*` and the like), as
+    /// `scheme://host[:port]`, or `*` for any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub browser_origins: Vec<String>,
 }
 
 fn yes() -> bool {

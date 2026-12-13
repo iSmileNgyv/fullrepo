@@ -11,6 +11,7 @@
 //! the agent itself and end with it. Nothing is ever started again after an interruption.
 
 use crate::{
+    browser::Browsers,
     identity::{self, Config, Project},
     protocol::{
         tool, JobError, ProjectCapability, BATCH_BYTES, LOG_CHUNK_BYTES, MANIFEST_BYTES,
@@ -140,6 +141,8 @@ pub struct Native {
     projects: Mutex<BTreeMap<String, Project>>,
     sessions: Mutex<BTreeMap<String, Session>>,
     live: Mutex<HashMap<String, Arc<Live>>>,
+    /// S4: the sessions' browsers.
+    browsers: Browsers,
     boot: String,
     /// Set when the agent stops: results produced from then on cannot be delivered, so they stay
     /// unreported for the next agent process.
@@ -206,6 +209,7 @@ impl Native {
         builder.create(&runs)?;
         let sessions = read_json(&state.join(SESSIONS_FILE)).unwrap_or_default();
         Ok(Self {
+            browsers: Browsers::new(&state),
             state,
             projects: Mutex::new(config.projects.clone()),
             sessions: Mutex::new(sessions),
@@ -232,6 +236,7 @@ impl Native {
                     write: project.write,
                     exec: project.exec,
                     pty: project.exec && project.pty,
+                    browser: project.browser,
                 }
                 .encode(),
             );
@@ -296,8 +301,9 @@ impl Native {
         Ok((session, project))
     }
 
-    /// Kills what runs in a session and forgets it. Its files stay.
+    /// Kills what runs in a session, closes its browser and forgets it. Its files stay.
     pub fn end_session(&self, id: &str) {
+        self.browsers.close(id);
         let runs: Vec<Arc<Live>> = lock(&self.live)
             .values()
             .filter(|live| live.workspace == id)
@@ -338,6 +344,7 @@ impl Native {
             self.end_session(&id);
         }
         self.prune_runs();
+        self.browsers.reap();
         let request = self.state.join(TERMINATE_REQUEST);
         if request.exists() {
             let _ = std::fs::remove_file(&request);
@@ -354,6 +361,7 @@ impl Native {
     pub fn stop_all(&self) {
         self.stopping
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.browsers.close_all();
         let runs: Vec<Arc<Live>> = lock(&self.live).values().cloned().collect();
         for live in runs {
             let _ = std::fs::write(live.dir.join("interrupted"), b"");
@@ -447,7 +455,7 @@ impl Native {
         self.save_sessions();
         Ok(
             json!({"limits":{},"project":{"name":name,"write":project.write,"exec":project.exec,
-            "pty":project.exec && project.pty},"localHead":local_head(&project.path)}),
+            "pty":project.exec && project.pty,"browser":project.browser},"localHead":local_head(&project.path)}),
         )
     }
 
@@ -537,6 +545,28 @@ impl Native {
         Ok(
             json!({"executionId":execution,"bytes":data.len(),"signal":(!signal.is_empty()).then_some(signal)}),
         )
+    }
+
+    /// S4: one operation in the session's browser (see `browser`), where the device's owner
+    /// allowed a browser for the project.
+    pub async fn browser(&self, input: &Value) -> Result<Value, JobError> {
+        let id = input["worktree_id"].as_str().unwrap_or_default();
+        let (session, project) = self.session(id)?;
+        if !project.browser {
+            return Err(JobError::new(
+                "not_authorized",
+                "The device's owner did not allow a browser for this project (fr agent share --allow-browser)",
+            ));
+        }
+        let mut request = input.clone();
+        if let Some(fields) = request.as_object_mut() {
+            for signed in ["worktree_id", "runner_id", "owner"] {
+                fields.remove(signed);
+            }
+        }
+        self.browsers
+            .call(id, &session.project, &project, request)
+            .await
     }
 
     /// A range of an execution's output as kept on the device.

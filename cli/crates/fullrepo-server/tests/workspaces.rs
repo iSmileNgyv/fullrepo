@@ -453,7 +453,7 @@ async fn tools_are_listed_with_annotations_and_the_image_probe_hides_its_answer(
             .send()
             .ok();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 42 + 20);
+        assert_eq!(tools.len(), 42 + 27);
         for (name, read_only, destructive) in [
             ("list_runners", true, Value::Null),
             ("get_workspace", true, Value::Null),
@@ -475,6 +475,13 @@ async fn tools_are_listed_with_annotations_and_the_image_probe_hides_its_answer(
             ("send_execution_input", false, json!(false)),
             ("read_execution_output", true, Value::Null),
             ("read_workspace_file_range", true, Value::Null),
+            ("browser_navigate", false, json!(false)),
+            ("browser_screenshot", true, Value::Null),
+            ("browser_inspect", true, Value::Null),
+            ("browser_interact", false, json!(false)),
+            ("browser_console", true, Value::Null),
+            ("browser_network", true, Value::Null),
+            ("browser_close", false, json!(false)),
         ] {
             let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
             assert_eq!(tool["annotations"]["readOnlyHint"], read_only, "{name}");
@@ -483,6 +490,17 @@ async fn tools_are_listed_with_annotations_and_the_image_probe_hides_its_answer(
                 "{name}"
             );
             assert!(tool["description"].as_str().unwrap().len() <= 600);
+        }
+        // S4: like the probe's content variant, which ChatGPT showed to the model as a picture.
+        for tool in tools
+            .iter()
+            .filter(|tool| tool["name"].as_str().unwrap().starts_with("browser_"))
+        {
+            assert!(tool.get("outputSchema").is_none(), "{tool}");
+            assert_eq!(
+                tool["_meta"]["fullrepo/requiredPermission"], "canPush",
+                "{tool}"
+            );
         }
         let probe = || client.result("get_image_probe", json!({"seed":"s0"}));
         let first = probe();
@@ -501,6 +519,72 @@ async fn tools_are_listed_with_annotations_and_the_image_probe_hides_its_answer(
         for key in ["topLeft", "topRight", "bottomLeft", "bottomRight"] {
             let color = answer[key].as_str().unwrap().split(' ').next().unwrap();
             assert!(!text.contains(color), "{text}");
+        }
+        let large = client.result("get_image_probe", json!({"seed":"s0","size":"screenshot"}));
+        let shot = &large["result"]["structuredContent"];
+        assert_eq!(
+            (shot["width"].clone(), shot["height"].clone()),
+            (json!(1280), json!(800))
+        );
+        let data = large["result"]["content"][1]["data"].as_str().unwrap();
+        assert!(
+            data.len() > 80_000 && data.len() < 256 * 1024,
+            "{}",
+            data.len()
+        );
+        assert_ne!(data, image["data"].as_str().unwrap());
+        let text = large["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(!text.contains(answer["number"].as_str().unwrap()), "{text}");
+        let probe_tool = tools
+            .iter()
+            .find(|tool| tool["name"] == "get_image_probe")
+            .unwrap();
+        assert!(probe_tool.get("outputSchema").is_none(), "{probe_tool}");
+        evidence(
+            "get_image_probe declaration in tools/list",
+            probe_tool.clone(),
+        );
+        assert_eq!(
+            first["result"]["structuredContent"]["channel"],
+            "structuredContent"
+        );
+        let data = image["data"].as_str().unwrap();
+        for (variant, types, structured) in [
+            ("content", vec!["text", "image"], false),
+            ("image", vec!["image"], false),
+            ("resource", vec!["text", "resource"], false),
+            ("standard", vec!["text", "image"], true),
+        ] {
+            let result = client.result("get_image_probe", json!({"seed":"s0","variant":variant}));
+            let result = &result["result"];
+            let content = result["content"].as_array().unwrap();
+            let got: Vec<_> = content
+                .iter()
+                .map(|block| block["type"].as_str().unwrap())
+                .collect();
+            assert_eq!(got, types, "{variant}");
+            assert_eq!(
+                result.get("structuredContent").is_some(),
+                structured,
+                "{variant}"
+            );
+            let png = content.last().unwrap();
+            let blob = if variant == "resource" {
+                assert_eq!(png["resource"]["mimeType"], "image/png");
+                &png["resource"]["blob"]
+            } else {
+                &png["data"]
+            };
+            assert_eq!(blob, data, "{variant}: same picture");
+            let all = result.to_string().replace(data, "");
+            evidence(
+                &format!("get_image_probe variant {variant} (PNG base64 elided)"),
+                all.replace(data, "<png>").parse::<Value>().unwrap(),
+            );
+            assert!(
+                !all.contains(answer["number"].as_str().unwrap()),
+                "{variant}: {all}"
+            );
         }
         http.req("GET", "/api/image-probe/s0")
             .bearer(&client.token)
