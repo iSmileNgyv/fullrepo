@@ -6,6 +6,7 @@
 //! through the same checks as any commit (`source`).
 
 mod browser;
+mod listing;
 mod native;
 mod source;
 
@@ -41,7 +42,16 @@ pub(super) fn routes() -> Router<AppState> {
     const WORKSPACE: &str = "/api/repositories/{key}/workspaces/{id}";
     const EXECUTION: &str = "/api/repositories/{key}/executions/{id}";
     Router::new()
-        .route("/api/repositories/{key}/workspaces", post(create))
+        .route(
+            "/api/repositories/{key}/workspaces",
+            get(listing::repository_workspaces).post(create),
+        )
+        .route(
+            "/api/repositories/{key}/executions",
+            get(listing::repository_executions),
+        )
+        .route("/api/workspaces", get(listing::own_workspaces))
+        .route("/api/executions", get(listing::own_executions))
         .route(WORKSPACE, get(read))
         .route(
             &format!("{WORKSPACE}/files"),

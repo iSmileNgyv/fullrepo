@@ -19,6 +19,23 @@ async fn duplicate_repository_name_is_409() {
 }
 
 #[tokio::test]
+async fn names_of_top_level_pages_are_reserved() {
+    run(|http| {
+        let user = http.new_user();
+        for name in ["devices", "Workspaces", "check_points", "downloads"] {
+            let key = name.replace('_', "-").to_lowercase();
+            let resp = http.create_repo_resp(&user, &json!({"name": name}));
+            if key == "check-points" {
+                resp.expect(201);
+            } else {
+                expect_error(resp, 400, "invalid_request");
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn failed_create_leaves_no_repository() {
     run(|http| {
         let user = http.new_user();
