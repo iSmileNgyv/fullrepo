@@ -231,6 +231,8 @@ synthetic frontend acceptance and the real native-device E2E above are not produ
 | Audit of other new responses | Workspace `source.files`/`bytes` numbers, `runner` objects rendered by field, execution fields, checkpoint `verified.workspace.device` (rendered by `name`), freshness executions, downloads manifests, browser answers, workspace tree entries: consistent with the Rust shapes |
 | Fixture | Runner hosts now use the server's object shape |
 | Regression test | `web/tests/host-shape.spec.ts` serves the production runner (plus a host without `arch` and a `null` host): fails on the deployed 0.5.0 source (error boundary), passes with the fix |
+| Deployment | Web only: `fullrepo-web:a8382fb` = `39718327abc2` built on the host from `git archive a8382fb web`, checked in an isolated container; `fullrepo-web:prev` = `8851059c48fc`; `docker compose up -d --no-deps --no-build --force-recreate web`. Web unavailable **3.3 s**, API not interrupted; server (`0afe204`), database and Caddy untouched |
+| Rollback | `docker tag fullrepo-web:prev fullrepo-web:latest && docker compose up -d --no-deps --no-build --force-recreate web` |
 
 ## Progress and handoff
 
