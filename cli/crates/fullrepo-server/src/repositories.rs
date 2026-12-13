@@ -318,6 +318,24 @@ struct RepoRequest {
     release_enabled: Option<bool>,
 }
 
+/// Top-level web pages: a repository with one of these keys would be hidden behind the page.
+const RESERVED_KEYS: &[&str] = &[
+    "api",
+    "auth",
+    "mcp",
+    "runner",
+    "healthz",
+    "login",
+    "connect",
+    "devices",
+    "workspaces",
+    "executions",
+    "tasks",
+    "checkpoints",
+    "downloads",
+    "settings",
+];
+
 fn valid_key(key: &str) -> bool {
     !key.is_empty()
         && key
@@ -411,6 +429,12 @@ async fn create(
         .to_ascii_lowercase();
     if key.is_empty() {
         return Err(ApiError::validation("name", "Invalid repository key"));
+    }
+    if RESERVED_KEYS.contains(&key.as_str()) {
+        return Err(ApiError::validation(
+            "name",
+            "This name is used by a FullRepo page: choose another",
+        ));
     }
     let branch = input.default_branch.as_deref().unwrap_or("main");
     let private = input.private_repo.unwrap_or(true);

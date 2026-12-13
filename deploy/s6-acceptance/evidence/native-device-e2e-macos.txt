@@ -1,0 +1,35 @@
+# S6 real native device E2E (macOS arm64, this Mac), 2026-12-13T14:58Z
+# cargo test -p fullrepo-server --test native -- --test-threads=1 (FULLREPO_AGENT_BROWSER_DIR=~/.fullrepo-agent/browser)
+# Real fr agent process, real PTY, real Playwright Chromium; local server and disposable Postgres schema. Not production.
+
+test native_sessions_are_off_unless_the_server_enables_them ... ok (1.3 s)
+[evidence] device: {"id":"rnr_0C2HGHT2Y912JKEWDQ2ZQWXNEQ","name":"laptop","status":"online","host":{"os":"macos","arch":"aarch64"},"version":"0.4.0","createdAt":"2026-12-13T14:34:56.557Z","lastSeenAt":"2026-12-13T14:34:56.593Z","connected":true,"isolation":{},"profiles":[],"kind":"native","projects":[{"name":"app","repository":"rfe9fa85055ab4b47bcdb7ea85ecc6804","write":true,"exec":true,"pty":fals
+[evidence] native execution: {"id":"job_4D5QSRGDNXTGTXD0KZ81NJ8K4N","workspaceId":"wsp_5MPG290HGKNZEH43RHYRX4PTE7","status":"completed","exitCode":3,"command":"pwd; echo out; echo err >&2; echo secret=${FULLREPO_TEST_AGENT_SECRET:-absent}; echo session=$FULLREPO_SESSION; python3 src/main.py; exit 3","error":null,"durationMs":64,"logBytes":139,"logTruncated":false,"cancelRequested":false,"workingDi
+[evidence] changes: {"added":2,"modified":0,"deleted":0}
+test a_device_shares_projects_and_runs_native_commands ... ok (2.2 s)
+[evidence] incremental batches while running: 6
+[evidence] terminal after interrupt: {"id":"job_5ME76G50AR1P9WBHPSD8HZCKTB","workspaceId":"wsp_0TDZK8V7EF19DE3W5PHCV11WZ0","status":"completed","exitCode":1,"command":"printf 'name? '; read name; echo \"hello $name\"; sleep 300","error":null,"durationMs":535,"logBytes":28,"logTruncated":false,"cancelRequested":false,"workingDirectory":null,"network":"none","envNames":[],"networkUsage":null,"pty":t
+test long_commands_stream_output_and_terminals_take_input ... ok (12.1 s)
+[evidence] processed locally: {"id":"job_65NXD3JA3CQD2JXMCV40Z3E6Y0","workspaceId":"wsp_7054STXFKYDRQVWZAYMWKGWH3Q","status":"completed","exitCode":0,"command":"python3 - <<'EOF'\nimport json, urllib.request\ndata = urllib.request.urlopen('http://127.0.0.1:54002/big.json').read()\nopen('response.json', 'wb').write(data)\nitems = json.loads(data)['items']\nprint('bytes', len(data), 'items', len(ite
+[evidence] output range: {"offset":2900000,"length":100000,"size":3000000,"complete":true}
+[evidence] log bytes stored on the server for 3 MB of output: 65536
+test large_responses_are_processed_and_read_on_the_device ... ok (9.2 s)
+[evidence] after an agent restart: {"id":"job_5CY6XT8ESHEV248Y8NN75WG7KP","workspaceId":"wsp_3NP6R3STK5ZGM68RY7AQSC8ZDA","status":"completed","exitCode":0,"command":"echo start; sleep 3; echo $$ >> runs.txt; echo done","error":null,"durationMs":3067,"logBytes":11,"logTruncated":false,"cancelRequested":false,"workingDirectory":null,"network":"none","envNames":[],"networkUsage":null,"pty":false,"rec
+[evidence] lost, then recovered: {"id":"job_0400S7DT1M6KZFTGMHQ2Z1RG26","workspaceId":"wsp_3NP6R3STK5ZGM68RY7AQSC8ZDA","status":"completed","exitCode":0,"command":"sleep 4; echo late","error":null,"durationMs":4033,"logBytes":5,"logTruncated":false,"cancelRequested":false,"workingDirectory":null,"network":"none","envNames":[],"networkUsage":null,"pty":false,"recovered":true,"outputOnDevice":{"drop
+[evidence] stopped on the device: {"id":"job_0V7H9W3PS0YQKTERVJVF382DQF","workspaceId":"wsp_3NP6R3STK5ZGM68RY7AQSC8ZDA","status":"interrupted","exitCode":null,"command":"echo once >> interrupted.txt; sleep 60","error":"interrupted: The agent was stopped on the device while the command ran. It was not repeated","durationMs":null,"logBytes":0,"logTruncated":false,"cancelRequested":false,"workingDire
+[evidence] host went down: {"id":"job_65J108B9251WNNYYHCJ6JSXCCW","workspaceId":"wsp_3NP6R3STK5ZGM68RY7AQSC8ZDA","status":"lost","exitCode":null,"command":"echo once >> lost.txt; sleep 60","error":"lost: The command ended without a recorded exit (the device restarted or it was killed). It was not repeated","durationMs":null,"logBytes":0,"logTruncated":false,"cancelRequested":false,"workingDirector
+test restarts_and_disconnections_recover_or_report_commands ... ok (16.6 s)
+test duplicates_strangers_and_unshared_capabilities_are_refused ... ok (3.2 s)
+[evidence] ended on the device: {"id":"job_0S2K4NDXS423X7XMWVXFZYR41M","workspaceId":"wsp_5C4GDYVM4DWHQKAQKYA1F9F7YQ","status":"cancelled","exitCode":null,"command":"sleep 120","error":"cancelled: The session ended on the device (its owner, an unshared project or its expiry)","durationMs":null,"logBytes":0,"logTruncated":false,"cancelRequested":false,"workingDirectory":null,"network":"none","envNa
+test the_device_owner_ends_sessions_and_unshares_projects ... ok (23.2 s)
+[evidence] navigate: {"url":"http://127.0.0.1:54128/","title":"Lumen Notes: plans","engine":"chromium","viewport":{"name":"desktop","width":1280,"height":800,"mobile":false},"status":200,"consoleErrors":2,"failedRequests":1,"examples":["error: Failed to load resource: the server responded with a status of 404 (Not Found)","error: Announcement failed to load: Unexpected token '<', \"<!DOCTYPE \"...
+[evidence] cta before: {"element":"button.cta","text":"Start free trial","box":{"x":557,"y":249,"width":167,"height":48},"visible":true,"inViewport":true,"style":{"display":"inline-block","position":"static","zIndex":"auto","color":"rgb(255, 255, 255)","background":"rgb(255, 255, 255)","fontSize":"17px","fontWeight":"600","opacity":"1","overflow":"visible"}}
+[evidence] failed requests: [{"seq":4,"at":"2026-12-13T14:36:05.411Z","method":"GET","url":"http://127.0.0.1:54128/api/announcement.json","type":"fetch","status":404,"mimeType":"text/html","ms":78,"requestHeaders":{"accept":"*/*","referer":"http://127.0.0.1:54128/","user-agent":"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/160.0.8195.19 Safa
+[evidence] mobile page before: {"scrollWidth":699,"scrollHeight":1513,"innerWidth":699,"innerHeight":1513,"deviceWidth":390,"horizontalOverflow":true}
+[evidence] cta after: {"display":"inline-block","position":"static","zIndex":"auto","color":"rgb(255, 255, 255)","background":"rgb(79, 70, 229)","fontSize":"17px","fontWeight":"600","opacity":"1","overflow":"visible"}
+test a_browser_on_the_device_finds_a_visual_fault_and_verifies_the_fix ... ok (15.5 s)
+[evidence] form result: received name=Ada Lovelace;notes=hello there;plan=team;terms=yes [REDACTED]
+[evidence] echo request: {"seq":2,"at":"2026-12-13T14:36:20.887Z","method":"POST","url":"http://127.0.0.1:54204/api/echo?token=redacted&user=alice&code=redacted","type":"fetch","status":200,"mimeType":"text/plain","ms":13,"requestHeaders":{"accept":"*/*","authorization":"[redacted]","content-type":"text/plain","cookie":"[redacted]","origin":"http://127.0.0.1:54204","referer":"http://127.0.0.1:5420
+[evidence] server hits: {"127.0.0.1 /form":1,"127.0.0.1 /api/echo":1,"127.0.0.1 /redirect-out":1,"127.0.0.1 /redirect-in":1,"127.0.0.1 /landing":1,"127.0.0.1 /sub":1,"127.0.0.1 ws":1}
+test browser_forms_origin_boundary_redaction_cleanup_and_engines ... ok (34.4 s)
+test result: ok

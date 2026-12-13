@@ -1,17 +1,29 @@
+'use client'
+
 import { useState } from 'react'
 import type { ReactNode } from 'react'
-import { Link } from 'react-router-dom'
+import Link from 'next/link'
+import { toast } from 'sonner'
 import { AlertCircle, Check, Copy, Loader2 } from 'lucide-react'
 import { ApiError, ruleViolations } from '../lib/api'
 import { shortId } from '../lib/format'
 import { RuleDetailList, ruleLabels } from './ruleParts'
 
 export const btn =
-  'inline-flex items-center gap-1.5 rounded-md border border-line bg-subtle px-3 py-1 text-sm font-medium text-fg hover:bg-inset disabled:opacity-50 whitespace-nowrap'
+  'inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-[13px] font-medium text-fg hover:bg-inset disabled:opacity-50 whitespace-nowrap'
 export const btnPrimary =
-  'inline-flex items-center gap-1.5 rounded-md border border-transparent bg-good px-3 py-1 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50 whitespace-nowrap'
+  'inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-primary bg-primary px-3 text-[13px] font-medium text-primary-fg hover:opacity-90 disabled:opacity-50 whitespace-nowrap'
 export const input =
-  'w-full rounded-md border border-line bg-canvas px-3 py-1.5 text-sm text-fg placeholder:text-muted focus:border-accent focus:outline-none'
+  'w-full min-h-[34px] rounded-lg border border-line bg-surface px-3 py-1.5 text-[13px] text-fg placeholder:text-muted focus:border-[var(--line-strong)] focus:ring-[3px] focus:ring-inset'
+
+export function Skeleton({ label = 'Loading' }: { label?: string }) {
+  return (
+    <div className="panel p-4" role="status" aria-label={label}>
+      <div className="mb-4 h-5 w-36 rounded bg-inset motion-safe:animate-pulse" />
+      {[0, 1, 2, 3].map((row) => <div key={row} className="mb-2 h-8 rounded bg-subtle motion-safe:animate-pulse" />)}
+    </div>
+  )
+}
 
 export function Spinner({ label = 'Loading' }: { label?: string }) {
   return (
@@ -28,7 +40,7 @@ export function ErrorBox({ error, repo }: { error: unknown; repo?: string }) {
   const violations = ruleViolations(error)
   return (
     <div
-      className="m-4 flex items-start gap-2 rounded-md border border-bad bg-bad-soft p-3 text-sm text-fg"
+      className="my-3 flex items-start gap-2 rounded-md border border-bad bg-bad-soft p-3 text-sm text-fg"
       role="alert"
     >
       <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-bad" aria-hidden />
@@ -58,7 +70,7 @@ export function ErrorBox({ error, repo }: { error: unknown; repo?: string }) {
 }
 
 export function Empty({ children }: { children: ReactNode }) {
-  return <div className="p-8 text-center text-muted">{children}</div>
+  return <div className="empty-note">{children}</div>
 }
 
 export function Box({
@@ -73,11 +85,11 @@ export function Box({
   className?: string
 }) {
   return (
-    <section className={`overflow-hidden rounded-md border border-line bg-canvas ${className}`}>
+    <section className={`panel ${className}`}>
       {(title || right) && (
-        <header className="flex items-center justify-between gap-2 border-b border-line bg-subtle px-3 py-2 text-sm">
-          <div className="min-w-0 font-semibold">{title}</div>
-          <div className="flex shrink-0 items-center gap-2">{right}</div>
+        <header className="panel-header flex-wrap py-1.5">
+          <div className="panel-title min-w-0">{title}</div>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">{right}</div>
         </header>
       )}
       {children}
@@ -92,18 +104,8 @@ export function Badge({
   children: ReactNode
   tone?: 'neutral' | 'good' | 'bad' | 'accent' | 'warn'
 }) {
-  const tones = {
-    neutral: 'border-line text-muted',
-    good: 'border-good text-good',
-    bad: 'border-bad text-bad',
-    accent: 'border-accent text-accent',
-    warn: 'border-warn text-warn',
-  }
-  return (
-    <span className={`inline-flex items-center rounded-full border px-2 text-xs ${tones[tone]}`}>
-      {children}
-    </span>
-  )
+  const tones = { neutral: '', good: ' chip--good', bad: ' chip--bad', accent: ' chip--accent', warn: ' chip--warn' }
+  return <span className={`chip${tones[tone]}`}>{children}</span>
 }
 
 export function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) {
@@ -111,14 +113,18 @@ export function CopyButton({ text, label = 'Copy' }: { text: string; label?: str
   return (
     <button
       type="button"
-      className="rounded p-1 text-muted hover:bg-inset hover:text-fg"
+      className="inline-grid min-h-7 min-w-7 place-items-center rounded p-1.5 text-muted hover:bg-inset hover:text-fg"
       title={label}
       aria-label={label}
-      onClick={() => {
-        void navigator.clipboard?.writeText(text).then(() => {
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(text)
           setDone(true)
+          toast.success('Copied to clipboard')
           setTimeout(() => setDone(false), 1500)
-        })
+        } catch {
+          toast.error('Clipboard access is unavailable')
+        }
       }}
     >
       {done ? <Check className="h-3.5 w-3.5 text-good" /> : <Copy className="h-3.5 w-3.5" />}
@@ -129,7 +135,7 @@ export function CopyButton({ text, label = 'Copy' }: { text: string; label?: str
 export function CommitLink({ repo, id }: { repo: string; id: string }) {
   return (
     <Link
-      to={`/${encodeURIComponent(repo)}/commit/${encodeURIComponent(id)}`}
+      href={`/${encodeURIComponent(repo)}/commit/${encodeURIComponent(id)}`}
       className="font-mono text-xs"
     >
       {shortId(id)}
@@ -147,4 +153,47 @@ export function Avatar({ name }: { name: string }) {
       {letter}
     </span>
   )
+}
+
+/** Page title, one-line purpose and the page's own actions, as on every FullRepo screen. */
+export function PageHeader({ title, subtitle, eyebrow, actions }: {
+  title: ReactNode
+  subtitle?: ReactNode
+  eyebrow?: ReactNode
+  actions?: ReactNode
+}) {
+  return (
+    <header className="page-header">
+      <div>
+        {eyebrow && <div className="page-eyebrow">{eyebrow}</div>}
+        <h1 className="page-title">{title}</h1>
+        {subtitle && <p className="page-subtitle">{subtitle}</p>}
+      </div>
+      {actions && <div className="page-actions">{actions}</div>}
+    </header>
+  )
+}
+
+/** One figure in a stat strip. Values always come from an API answer; pass `undefined` while loading. */
+export function Stat({ label, value, meta, icon: Icon, href }: {
+  label: string
+  value: ReactNode | undefined
+  meta?: ReactNode
+  icon?: typeof Check
+  href?: string
+}) {
+  const body = (
+    <>
+      <span className="stat-label">{Icon && <Icon size={13} aria-hidden />}{label}</span>
+      <span className="stat-value">{value ?? <span className="inline-block h-5 w-10 rounded bg-inset align-middle motion-safe:animate-pulse" aria-label="Loading" />}</span>
+      {meta && <span className="stat-meta">{meta}</span>}
+    </>
+  )
+  return href ? <Link className="stat" href={href}>{body}</Link> : <div className="stat">{body}</div>
+}
+
+export type Tone = 'good' | 'bad' | 'warn' | 'idle'
+
+export function StatusDot({ tone, children }: { tone: Tone; children: ReactNode }) {
+  return <span className="status"><span className={`dot dot--${tone}`} aria-hidden />{children}</span>
 }

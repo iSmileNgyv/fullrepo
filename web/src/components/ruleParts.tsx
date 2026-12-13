@@ -1,4 +1,6 @@
-import { Link } from 'react-router-dom'
+'use client'
+
+import Link from 'next/link'
 import type { RuleDetails, RuleKind } from '../lib/api'
 import { shortId } from '../lib/format'
 import { commitUrl, findingsUrl } from '../lib/refs'
@@ -21,11 +23,11 @@ export function RuleDetailList({ details, repo }: { details?: RuleDetails | null
       {[...new Set(paths)].map((path) => <li key={`path-${path}`}><code className="break-all">{path}</code></li>)}
       {[...new Set(commits)].map((id) => (
         <li key={`commit-${id}`}>
-          Commit {repo ? <Link to={commitUrl(repo, id)} title={id} className="font-mono">{shortId(id)}</Link> : <code className="break-all">{id}</code>}
+          Commit {repo ? <Link href={commitUrl(repo, id)} title={id} className="font-mono">{shortId(id)}</Link> : <code className="break-all">{id}</code>}
         </li>
       ))}
       {[...new Set(findings)].map((id) => (
-        <li key={`finding-${id}`}>{repo ? <Link to={findingsUrl(repo, id)}>Finding #{id}</Link> : `Finding #${id}`}</li>
+        <li key={`finding-${id}`}>{repo ? <Link href={findingsUrl(repo, id)}>Finding #{id}</Link> : `Finding #${id}`}</li>
       ))}
     </ul>
   )

@@ -1,10 +1,14 @@
+'use client'
+
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useRouter } from 'next/navigation'
 import { useQuery } from '@tanstack/react-query'
-import { Search } from 'lucide-react'
+import * as Dialog from '@radix-ui/react-dialog'
+import { Command } from 'cmdk'
+import { ArrowUpRight, BookMarked, Search } from 'lucide-react'
 import { api } from '../lib/api'
 import { blobUrl, commitUrl, docsUrl, findingsUrl, pullsUrl, repoPath, searchUrl, tasksUrl } from '../lib/refs'
-import { input } from './ui'
+import type { NavItem } from './AppShell'
 
 interface Item {
   key: string
@@ -14,63 +18,49 @@ interface Item {
   to: string
 }
 
-function isTyping(t: EventTarget | null): boolean {
-  const el = t as HTMLElement | null
-  return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)
-}
-
-/** Header trigger plus Cmd/Ctrl+K and `/` popup that searches the whole repository (type=all). */
-export function QuickSearch({ repo, defaultBranch }: { repo: string; defaultBranch: string }) {
-  const navigate = useNavigate()
+export function QuickSearch({ repository, commands }: {
+  repository?: { key: string; branch: string }
+  commands: NavItem[]
+}) {
+  const router = useRouter()
+  const trigger = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
   const [value, setValue] = useState('')
   const [debounced, setDebounced] = useState('')
-  const [active, setActive] = useState(0)
-  const box = useRef<HTMLInputElement>(null)
-
+  const repo = repository?.key ?? ''
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return
-      const k = e.key.toLowerCase()
-      if (k === 'k' && (e.metaKey || e.ctrlKey) && !e.altKey) {
-        e.preventDefault()
-        setOpen(true)
-      } else if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey && !isTyping(e.target)) {
-        e.preventDefault()
-        setOpen(true)
-      }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey) return
+      const shortcut = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k'
+      const target = event.target
+      const editing = target instanceof HTMLElement && (target.matches('input, textarea, select') || target.isContentEditable)
+      if (!shortcut && !(repo && event.key === '/' && !event.metaKey && !event.ctrlKey && !editing)) return
+      event.preventDefault()
+      setOpen(true)
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [])
-
+  }, [repo])
   useEffect(() => {
-    const t = setTimeout(() => setDebounced(value.trim()), 250)
-    return () => clearTimeout(t)
+    const timer = setTimeout(() => setDebounced(value.trim()), 250)
+    return () => clearTimeout(timer)
   }, [value])
 
-  const close = () => {
-    setOpen(false)
-    setValue('')
-    setDebounced('')
-    setActive(0)
-  }
-
+  const repos = useQuery({ queryKey: ['repositories'], queryFn: api.repositories, enabled: open })
   const result = useQuery({
     queryKey: ['quick-search', repo, debounced],
     queryFn: () => api.search(repo, { q: debounced, type: 'all', limit: 5 }),
-    enabled: open && debounced.length > 0,
+    enabled: open && !!repo && !!debounced,
     retry: false,
     staleTime: 10_000,
   })
 
-  const sk = result.data?.index.skipped
-  const skippedTotal = (sk?.binary ?? 0) + (sk?.tooLarge ?? 0) + (sk?.error ?? 0)
-
+  const skipped = result.data?.index.skipped
+  const skippedTotal = (skipped?.binary ?? 0) + (skipped?.tooLarge ?? 0) + (skipped?.error ?? 0)
   const items = useMemo<Item[]>(() => {
     const d = result.data
     if (!d) return []
-    const ref = d.ref ?? defaultBranch
+    const ref = d.ref ?? repository?.branch ?? ''
     const out: Item[] = []
     d.symbol?.items.forEach((i) =>
       out.push({ key: `s${i.path}:${i.line}:${i.name}`, group: 'Symbols', label: i.name, hint: `${i.kind} ${i.path}:${i.line}`, to: `${blobUrl(repo, ref, i.path)}#L${i.line}` }))
@@ -91,120 +81,86 @@ export function QuickSearch({ repo, defaultBranch }: { repo: string; defaultBran
     d.releases?.items.forEach((i) =>
       out.push({ key: `l${i.version}`, group: 'Releases', label: i.version, hint: i.versionType, to: `${repoPath(repo)}/releases` }))
     return out
-  }, [result.data, repo, defaultBranch])
+  }, [result.data, repo, repository?.branch])
 
-  const all = debounced ? searchUrl(repo, debounced) : ''
-  const go = (to: string) => {
-    close()
-    navigate(to)
-  }
-  // index === items.length is the "See all results" row
-  const total = items.length + (all ? 1 : 0)
-  const current = Math.min(active, Math.max(total - 1, 0))
 
-  const onKey = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      e.preventDefault()
-      close()
-    } else if (e.key === 'ArrowDown') {
-      e.preventDefault()
-      setActive((current + 1) % Math.max(total, 1))
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault()
-      setActive((current - 1 + Math.max(total, 1)) % Math.max(total, 1))
-    } else if (e.key === 'Enter') {
-      e.preventDefault()
-      const q = value.trim()
-      if (!q) return
-      if (current < items.length && debounced === q) go(items[current].to)
-      else go(searchUrl(repo, q))
+  const query = value.trim().toLowerCase()
+  const matches = (label: string) => label.toLowerCase().includes(query)
+  const navigation = commands.filter(({ label }) => matches(label))
+  const repositories = (repos.data ?? []).filter(({ name }) => matches(name)).slice(0, 8)
+  const groups = [...new Set(items.map((item) => item.group))]
+  const close = (next: boolean) => {
+    setOpen(next)
+    if (!next) {
+      setValue('')
+      setDebounced('')
     }
   }
-
-  useEffect(() => {
-    if (open) box.current?.focus()
-  }, [open])
+  const go = (href: string) => {
+    close(false)
+    const target = new URL(href, window.location.href)
+    if (target.pathname === window.location.pathname && target.search === window.location.search && target.hash) {
+      window.location.hash = target.hash
+      return
+    }
+    router.push(href)
+  }
+  const showingResults = !!repo && !!query && debounced.toLowerCase() === query
 
   return (
     <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        className="ml-auto flex w-full items-center gap-2 rounded-md border border-line bg-canvas px-2 py-1 text-sm text-muted hover:bg-inset sm:w-64"
-        aria-label="Search this repository"
-      >
-        <Search className="h-3.5 w-3.5" aria-hidden />
-        <span className="flex-1 text-left">Search this repository</span>
-        <kbd className="rounded border border-line px-1 text-[10px]">/</kbd>
+      <button ref={trigger} type="button" className="palette-trigger" aria-label="Open command palette" aria-keyshortcuts="Meta+K Control+K" onClick={() => setOpen(true)}>
+        <Search size={15} aria-hidden /><span>{repo ? 'Search repository…' : 'Find anything…'}</span><kbd>⌘ K</kbd>
       </button>
-      {open && (
-        <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 p-4 pt-[10vh]" onMouseDown={close} role="presentation">
-          <div
-            className="w-full max-w-xl overflow-hidden rounded-md border border-line bg-canvas shadow-xl"
-            role="dialog"
-            aria-label="Quick search"
-            onMouseDown={(e) => e.stopPropagation()}
-          >
-            <div className="border-b border-line p-2">
-              <input
-                ref={box}
-                className={input}
-                value={value}
-                maxLength={200}
-                placeholder="Search code, files, symbols, docs, commits, findings, PRs, tasks, releases"
-                aria-label="Quick search query"
-                onChange={(e) => {
-                  setValue(e.target.value)
-                  setActive(0)
-                }}
-                onKeyDown={onKey}
-              />
-            </div>
-            <ul className="max-h-[60vh] overflow-y-auto py-1" role="listbox">
-              {!debounced && <li className="px-3 py-3 text-sm text-muted">Start typing to search.</li>}
-              {debounced && result.isFetching && items.length === 0 && <li className="px-3 py-3 text-sm text-muted">Searching…</li>}
-              {debounced && result.isError && (
-                <li className="px-3 py-3 text-sm text-bad">{(result.error as Error).message}</li>
-              )}
-              {debounced && result.isSuccess && items.length === 0 && <li className="px-3 py-3 text-sm text-muted">No results.</li>}
-              {items.map((it, i) => (
-                <li key={it.key} role="option" aria-selected={i === current}>
-                  {(i === 0 || items[i - 1].group !== it.group) && (
-                    <div className="px-3 pb-0.5 pt-2 text-[10px] font-semibold uppercase text-muted">{it.group}</div>
-                  )}
-                  <button
-                    type="button"
-                    onMouseEnter={() => setActive(i)}
-                    onClick={() => go(it.to)}
-                    className={`flex w-full items-baseline gap-2 px-3 py-1 text-left text-sm ${i === current ? 'bg-subtle' : ''}`}
-                  >
-                    <span className="min-w-0 flex-1 truncate">{it.label}</span>
-                    {it.hint && <span className="max-w-[45%] truncate text-xs text-muted">{it.hint}</span>}
-                  </button>
-                </li>
-              ))}
-              {debounced && result.isSuccess && (result.data.index.pending > 0 || skippedTotal > 0) && (
-                <li className="px-3 py-1.5 text-xs text-muted">
-                  {result.data.index.pending > 0 ? 'Indexing in progress. ' : ''}
-                  {skippedTotal > 0 ? `${skippedTotal} file${skippedTotal === 1 ? '' : 's'} not searched by content.` : ''}
-                </li>
-              )}
-              {all && (
-                <li role="option" aria-selected={current === items.length} className="border-t border-line">
-                  <button
-                    type="button"
-                    onMouseEnter={() => setActive(items.length)}
-                    onClick={() => go(all)}
-                    className={`w-full px-3 py-2 text-left text-sm ${current === items.length ? 'bg-subtle' : ''}`}
-                  >
-                    See all results for &ldquo;{debounced}&rdquo;
-                  </button>
-                </li>
-              )}
-            </ul>
-          </div>
-        </div>
-      )}
+      <Dialog.Root open={open} onOpenChange={close}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay" />
+          <Dialog.Content className="command-dialog" onCloseAutoFocus={(event) => { event.preventDefault(); trigger.current?.focus() }}>
+            <Dialog.Title className="sr-only">Command palette</Dialog.Title>
+            <Dialog.Description className="sr-only">Navigate FullRepo or search repository content.</Dialog.Description>
+            <Command label="FullRepo commands" shouldFilter={false}>
+              <div className="command-input">
+                <Search size={18} aria-hidden />
+                <Command.Input value={value} onValueChange={setValue} maxLength={200} placeholder={repo ? 'Search code or jump to a page…' : 'Find a repository or page…'} />
+                <kbd>Esc</kbd>
+              </div>
+              <Command.List className="command-results">
+                {navigation.length > 0 && <Command.Group heading="Pages">{navigation.map(({ to, label, icon: Icon }) => (
+                  <Command.Item key={to} value={`page:${to}`} onSelect={() => go(to)}><Icon size={15} aria-hidden /><span>{label}</span></Command.Item>
+                ))}</Command.Group>}
+                {repo && query && (
+                  <Command.Item value="search-all" onSelect={() => go(searchUrl(repo, value.trim()))}>
+                    <Search size={15} aria-hidden /><span>Search this repository for “{value.trim()}”</span><ArrowUpRight size={13} aria-hidden />
+                  </Command.Item>
+                )}
+                {showingResults && result.isFetching && <div className="command-message" role="status">Searching repository…</div>}
+                {showingResults && result.isError && <div className="command-message text-bad" role="alert">{result.error.message}</div>}
+                {showingResults && result.isSuccess && items.length === 0 && <div className="command-message">No repository results.</div>}
+                {showingResults && groups.map((group) => (
+                  <Command.Group heading={group} key={group}>
+                    {items.filter((item) => item.group === group).map((item) => (
+                      <Command.Item key={item.key} value={item.key} onSelect={() => go(item.to)}>
+                        <span>{item.label}</span>{item.hint && <small>{item.hint}</small>}
+                      </Command.Item>
+                    ))}
+                  </Command.Group>
+                ))}
+                {showingResults && result.isSuccess && (result.data.index.pending > 0 || skippedTotal > 0) && (
+                  <div className="command-message">
+                    {result.data.index.pending > 0 && 'Indexing in progress. '}
+                    {skippedTotal > 0 && `${skippedTotal} file${skippedTotal === 1 ? '' : 's'} skipped in content search.`}
+                  </div>
+                )}
+                {repositories.length > 0 && <Command.Group heading="Repositories">{repositories.map(({ key, name }) => (
+                  <Command.Item key={key} value={`repo:${key}`} onSelect={() => go(repoPath(key))}><BookMarked size={15} aria-hidden /><span>{name}</span></Command.Item>
+                ))}</Command.Group>}
+                {!repo && <Command.Empty className="command-message">{repos.isError ? repos.error.message : repos.isPending ? 'Loading repositories…' : 'No matching pages or repositories.'}</Command.Empty>}
+              </Command.List>
+              <div className="command-footer"><span><kbd>↑</kbd> <kbd>↓</kbd> Navigate</span><span><kbd>↵</kbd> Open</span></div>
+            </Command>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     </>
   )
 }

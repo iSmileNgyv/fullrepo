@@ -1,0 +1,55 @@
+import { expect, test } from '@playwright/test'
+
+test('repository catalog, overview and explorer form a working navigation flow', async ({ page }) => {
+  await page.goto('/auth/callback?fixture=workbench')
+  await page.getByRole('button', { name: 'Public', exact: true }).click()
+  await expect(page.getByRole('table').getByRole('link', { name: /Orbit SDK/ })).toBeVisible()
+  await expect(page.getByRole('table').getByRole('link', { name: /Orbit API/ })).toHaveCount(0)
+  await page.getByRole('button', { name: 'All', exact: true }).click()
+  await page.getByRole('table').getByRole('link', { name: /Orbit API/ }).click()
+  await expect(page.locator('.page-header').getByRole('heading', { name: 'Orbit API', exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: /Connect an AI client/ })).toHaveAttribute('href', '/connect')
+  await expect(page.getByRole('link', { name: /AI activity Agent actions/ })).toHaveAttribute('href', '/orbit-api/activity')
+  await page.getByRole('link', { name: 'Browse code' }).click()
+  const explorer = page.getByRole('navigation', { name: 'File explorer' })
+  await explorer.getByRole('button', { name: 'Expand src' }).click()
+  await explorer.getByRole('link', { name: 'Open dispatch.ts', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'dispatch.ts' })).toBeVisible()
+  await expect(explorer.getByRole('link', { name: 'Open dispatch.ts', exact: true })).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByRole('link', { name: 'Line 1', exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Download', exact: true })).toHaveAttribute('href', /\/api\/repositories\/orbit-api\/content/)
+  await page.getByRole('button', { name: 'Outline', exact: true }).click()
+  await expect(page.getByRole('complementary', { name: 'Outline and dependencies' })).toHaveCount(0)
+})
+
+test('mobile source explorer opens and keeps horizontal scrolling inside the code pane', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/auth/callback?fixture=workbench-mobile&return=%2Forbit-api%2Fblob%2Fmain%2Fsrc%2Fdispatch.ts')
+  await expect(page.getByRole('link', { name: 'Line 1', exact: true })).toBeVisible()
+  await page.locator('summary').filter({ hasText: 'File explorer' }).click()
+  await page.getByRole('navigation', { name: 'File explorer' }).getByRole('link', { name: 'Open delivery config.ts' }).click()
+  await expect(page.getByRole('heading', { name: 'delivery config.ts' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'File explorer' })).toBeHidden()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+})
+
+test('demo workbench links resolve against supported fixture contracts', async ({ page }) => {
+  const missing: string[] = []
+  page.on('response', (response) => {
+    const path = new URL(response.url()).pathname
+    if (response.status() === 404 && path.startsWith('/api/')) missing.push(path)
+  })
+  await page.goto('/auth/callback?fixture=workbench-linked-pages&return=%2Forbit-api')
+  await page.getByRole('link', { name: /Project context Architecture/ }).click()
+  await expect(page.getByRole('heading', { name: 'Project context', exact: true })).toBeVisible()
+  await page.getByRole('link', { name: 'AI activity', exact: true }).click()
+  await expect(page.getByText('No events match these filters.')).toBeVisible()
+  await page.getByRole('link', { name: 'Map', exact: true }).click()
+  await expect(page.getByText('Dependency graph', { exact: true })).toBeVisible()
+  await page.goto('/orbit-api/blob/main/src/dispatch.ts')
+  await page.getByRole('tab', { name: 'Dependencies' }).click()
+  await expect(page.getByText('Imports (0)', { exact: true })).toBeVisible()
+  await page.getByRole('link', { name: 'Blame', exact: true }).click()
+  await expect(page.locator('table.code tr[id="L1"]')).toBeVisible()
+  expect(missing).toEqual([])
+})

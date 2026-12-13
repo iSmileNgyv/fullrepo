@@ -11,7 +11,7 @@ version_file = "cli/Cargo.toml"
 [[components]]
 name = "server"
 kind = "service"
-description = "fullrepo-server (axum, PostgreSQL, blob volume) with the web UI built in"
+description = "fullrepo-server (axum, PostgreSQL, blob volume): API, auth, MCP, runner gateway, downloads"
 build = "docker build -f deploy/Dockerfile.server --build-arg FULLREPO_BUILD_VERSION={version} --build-arg FULLREPO_BUILD_COMMIT={commit} -t fullrepo:{commit} ."
 artifacts = ["docker image fullrepo:{commit} (built on the deployment host; not a download)"]
 compatibility = [
@@ -24,9 +24,11 @@ version_check = "fullrepo-release status release/components.toml --target produc
 [[components]]
 name = "web"
 kind = "service"
-description = "Web UI (web/, Vite build), served by the server from /app/web"
-part_of = "server"
-version_check = "the server's /api/version (built into the same image)"
+description = "Web UI (web/, Next.js standalone server) since 0.5.0; the edge sends /api, /auth, /mcp, /.well-known, /healthz, /runner and /install.sh to the server and everything else here"
+build = "docker build -f web/Dockerfile -t fullrepo-web:{commit} web"
+artifacts = ["docker image fullrepo-web:{commit} (built on the deployment host; not a download)"]
+compatibility = ["Talks only to the same-origin server API; no secrets or configuration of its own"]
+version_check = "web/package.json version; the server's /api/version for the backend"
 
 [[components]]
 name = "cli"

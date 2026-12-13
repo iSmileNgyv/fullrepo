@@ -1466,6 +1466,120 @@ async fn executions_are_rate_limited_and_old_records_are_removed() {
     server.close().await;
 }
 
+#[tokio::test]
+async fn workspaces_and_executions_are_listed_for_their_owner_with_pages_and_filters() {
+    let (server, http) = start().await;
+    let rest = http.clone();
+    let (client, fake, key, mine, theirs) = blocking(move || {
+        let repo = http.new_repo();
+        let fake = Fake::enroll(
+            &http,
+            &enrollment(&http, &repo.owner, &repo.key),
+            1,
+            &protocol::tool::ALL,
+        )
+        .2;
+        let other = http.new_user();
+        (
+            owner(&http, &repo),
+            fake,
+            repo.key.clone(),
+            repo.owner.jwt(),
+            other.jwt(),
+        )
+    })
+    .await;
+    let _runner = Responder::start(connected(&fake).await.0, true);
+    status(&client, &fake.id, "online").await;
+    let first = workspace(&client, &fake.id).await;
+    let second = workspace(&client, &fake.id).await;
+    let started = client
+        .call(
+            "start_execution",
+            json!({"workspaceId":first,"command":"true"}),
+        )
+        .await;
+    let execution = started["id"].as_str().unwrap().to_owned();
+
+    blocking(move || {
+        let get = |auth: &common::Auth, path: String| rest.req("GET", &path).auth(auth).send();
+        let ids = |value: &Value, list: &str| -> Vec<String> {
+            value[list]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+
+        // Newest first, one per page, the cursor is the last id.
+        let page = get(&mine, format!("/api/repositories/{key}/workspaces?limit=1"))
+            .expect(200)
+            .json();
+        assert_eq!(ids(&page, "workspaces"), std::slice::from_ref(&second));
+        assert_eq!(page["nextBefore"], json!(second));
+        assert_eq!(page["workspaces"][0]["repository"], json!(key));
+        let page = get(
+            &mine,
+            format!("/api/repositories/{key}/workspaces?limit=1&before={second}"),
+        )
+        .expect(200)
+        .json();
+        assert_eq!(ids(&page, "workspaces"), std::slice::from_ref(&first));
+        assert!(page["nextBefore"].is_null());
+
+        // Account-wide, filtered by state and runner.
+        let open = get(
+            &mine,
+            format!("/api/workspaces?status=open&runnerId={}", fake.id),
+        )
+        .expect(200)
+        .json();
+        assert_eq!(ids(&open, "workspaces"), [second.clone(), first.clone()]);
+        let closed = get(&mine, "/api/workspaces?status=closed".into())
+            .expect(200)
+            .json();
+        assert!(ids(&closed, "workspaces").is_empty());
+        let wrong = get(&mine, "/api/workspaces?status=sleeping".into())
+            .expect(400)
+            .json();
+        assert_eq!(wrong["error"], "invalid_request", "{wrong}");
+
+        // Executions: by workspace, account-wide and per repository.
+        let listed = get(&mine, format!("/api/executions?workspaceId={first}"))
+            .expect(200)
+            .json();
+        assert_eq!(ids(&listed, "executions"), std::slice::from_ref(&execution));
+        assert_eq!(listed["executions"][0]["repository"], json!(key));
+        assert_eq!(listed["executions"][0]["command"], "true");
+        let none = get(
+            &mine,
+            format!("/api/repositories/{key}/executions?workspaceId={second}"),
+        )
+        .expect(200)
+        .json();
+        assert!(ids(&none, "executions").is_empty());
+
+        // Another person sees none of them, and not the repository's list at all.
+        let other = get(&theirs, "/api/workspaces".into()).expect(200).json();
+        assert!(ids(&other, "workspaces").is_empty());
+        let other = get(&theirs, "/api/executions".into()).expect(200).json();
+        assert!(ids(&other, "executions").is_empty());
+        let refused = get(&theirs, format!("/api/repositories/{key}/workspaces"));
+        assert!(
+            refused.status == 403 || refused.status == 404,
+            "{}",
+            refused.text()
+        );
+    })
+    .await;
+    evidence(
+        "workspace and execution lists",
+        "own only, newest first, cursor pages, open/closed and workspace filters, 400 on unknown state",
+    );
+    server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn concurrent_starts_respect_the_rate_and_never_outlive_a_destroyed_workspace() {
     let (server, http) = start_with(|config| {

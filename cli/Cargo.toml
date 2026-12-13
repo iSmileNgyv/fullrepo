@@ -4,7 +4,7 @@ members = ["crates/fullrepo-core", "crates/fullrepo-remote", "crates/fullrepo-cl
 
 [workspace.package]
 edition = "2021"
-version = "0.4.0"
+version = "0.5.0"
 
 [profile.release]
 lto = "thin"

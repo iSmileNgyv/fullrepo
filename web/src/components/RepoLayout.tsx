@@ -1,6 +1,11 @@
-import { Link, Outlet, useLocation, useOutletContext, useParams } from 'react-router-dom'
+'use client'
+
+import { createContext, useContext } from 'react'
+import type { ReactNode } from 'react'
+import { usePathname, useParams } from 'next/navigation'
 import {
   Activity,
+  LayoutGrid,
   CalendarClock,
   BookOpen,
   Code2,
@@ -8,19 +13,19 @@ import {
   GitBranch,
   GitCommitHorizontal,
   GitPullRequest,
-  Lock,
   Network,
   Search,
-  Globe,
   Settings,
   ListTodo,
   Tag,
+  Box as BoxIcon,
+  SquareTerminal,
 } from 'lucide-react'
 import type { EffectivePermission, Refs, RepositoryInfo } from '../lib/api'
 import { usePermissions, useRefs, useRepo } from '../lib/queries'
-import { commitsUrl, findingsUrl, repoPath, searchUrl, tasksUrl } from '../lib/refs'
-import { QuickSearch } from './QuickSearch'
-import { Badge, ErrorBox, Spinner } from './ui'
+import { commitsUrl, findingsUrl, repoPath, searchUrl, tasksUrl, PAGE_KEYS } from '../lib/refs'
+import { WorkspaceFrame } from './AppShell'
+import { ErrorBox, Skeleton } from './ui'
 
 export interface RepoCtx {
   key: string
@@ -30,30 +35,41 @@ export interface RepoCtx {
   perms: EffectivePermission | undefined
 }
 
-export const useRepoCtx = () => useOutletContext<RepoCtx>()
+const RepoContext = createContext<RepoCtx | null>(null)
 
-export function RepoLayout() {
-  const { repo = '' } = useParams()
-  const { pathname } = useLocation()
+export function useRepoCtx() {
+  const context = useContext(RepoContext)
+  if (!context) throw new Error('Repository context is unavailable')
+  return context
+}
+
+export function RepoLayout({ children }: { children: ReactNode }) {
+  const { repo } = useParams<{ repo: string }>()
+  const pathname = usePathname()
   const info = useRepo(repo)
   const refs = useRefs(repo)
   const perms = usePermissions(repo)
 
-  if (info.isPending) return <Spinner />
-  if (info.isError) return <ErrorBox error={info.error} />
-
   const base = repoPath(repo)
   const rest = pathname.slice(base.length)
   const section = rest.split('/')[1] ?? ''
+  const isSource = ['tree', 'blob', 'blame'].includes(section)
+
+  if (info.isPending) return <WorkspaceFrame><Skeleton /></WorkspaceFrame>
+  if (info.isError) return <WorkspaceFrame><ErrorBox error={info.error} /></WorkspaceFrame>
+
   const canManage = perms.data?.permissions.canManageRepo === true
   const tabs = [
-    { to: base, label: 'Code', icon: Code2, on: ['', 'tree', 'blob', 'blame'].includes(section) },
+    ...(PAGE_KEYS.has(repo) ? [] : [{ to: base, label: 'Overview', icon: LayoutGrid, on: section === '' }]),
+    { to: `${base}/tree`, label: 'Code', icon: Code2, on: isSource },
     { to: `${base}/pulls`, label: 'Pull requests', icon: GitPullRequest, on: section === 'pulls' },
     ...(perms.data?.permissions.canRead
       ? [
           { to: tasksUrl(repo), label: 'Tasks', icon: ListTodo, on: section === 'tasks' },
           { to: findingsUrl(repo), label: 'Findings', icon: ClipboardList, on: section === 'findings' },
           { to: `${base}/automations`, label: 'Automations', icon: CalendarClock, on: section === 'automations' },
+          { to: `${base}/workspaces`, label: 'Workspaces', icon: BoxIcon, on: section === 'workspaces' },
+          { to: `${base}/executions`, label: 'Executions', icon: SquareTerminal, on: section === 'executions' },
         ]
       : []),
     ...(perms.data?.permissions.canRead
@@ -89,49 +105,22 @@ export function RepoLayout() {
     perms: perms.data,
   }
 
+  const pick = (...labels: string[]) => tabs.filter((tab) => labels.includes(tab.label))
+  const groups = [
+    { label: info.data.name, items: pick('Overview', 'Code', 'Commits', 'Branches', 'Search', 'Map') },
+    { label: 'Collaboration', items: pick('Pull requests', 'Releases', 'Docs') },
+    { label: 'AI & automation', items: pick('Tasks', 'Workspaces', 'Executions', 'Findings', 'Automations', 'AI activity') },
+    { label: 'Administration', items: pick('Settings') },
+  ].filter((group) => group.items.length)
+
   return (
-    <div>
-      <div className="border-b border-line bg-subtle">
-        <div className="mx-auto max-w-[1280px] px-4 pt-4">
-          <div className="mb-3 flex flex-wrap items-center gap-2">
-            <Link
-              to={base}
-              className="text-xl font-semibold text-fg hover:no-underline"
-              title={info.data.ownerUid}
-            >
-              {info.data.name}
-            </Link>
-            <Badge>
-              {info.data.privateRepo ? (
-                <Lock className="mr-1 h-3 w-3" aria-hidden />
-              ) : (
-                <Globe className="mr-1 h-3 w-3" aria-hidden />
-              )}
-              {info.data.privateRepo ? 'Private' : 'Public'}
-            </Badge>
-            {perms.data?.permissions.canRead && <QuickSearch repo={repo} defaultBranch={info.data.defaultBranch} />}
-          </div>
-          {info.data.description && <p className="mb-3 text-muted">{info.data.description}</p>}
-          <nav className="-mb-px flex gap-1 overflow-x-auto" aria-label="Repository">
-            {tabs.map(({ to, label, icon: Icon, on }) => (
-              <Link
-                key={label}
-                to={to}
-                aria-current={on ? 'page' : undefined}
-                className={`flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-sm hover:bg-inset hover:no-underline ${
-                  on ? 'border-accent font-semibold text-fg' : 'border-transparent text-muted'
-                }`}
-              >
-                <Icon className="h-4 w-4" aria-hidden />
-                {label}
-              </Link>
-            ))}
-          </nav>
-        </div>
-      </div>
-      <main className="mx-auto max-w-[1280px] px-4 py-4">
-        <Outlet context={ctx} />
-      </main>
-    </div>
+    <RepoContext.Provider value={ctx}>
+      <WorkspaceFrame bleed={section === 'tree' || section === 'blob'} groups={groups} repository={{
+        key: repo, name: info.data.name, branch: info.data.defaultBranch,
+        searchable: perms.data?.permissions.canRead === true,
+      }}>
+        {children}
+      </WorkspaceFrame>
+    </RepoContext.Provider>
   )
 }

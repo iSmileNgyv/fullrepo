@@ -1,4 +1,7 @@
-import { Link, useNavigate, useParams } from 'react-router-dom'
+'use client'
+
+import Link from 'next/link'
+import { usePathname, useRouter } from 'next/navigation'
 import { useQuery } from '@tanstack/react-query'
 import { History } from 'lucide-react'
 import { api } from '../lib/api'
@@ -9,13 +12,19 @@ import { Avatar, CopyButton } from './ui'
 import { useRepoCtx } from './RepoLayout'
 import { shortId } from '../lib/format'
 
+// Pathname keeps the original escape sequences for both direct and client navigation.
+export function useRouteTail() {
+  return usePathname().split('/').slice(3).map((segment) => {
+    try { return decodeURIComponent(segment) } catch { return segment }
+  }).join('/')
+}
+
 /** Resolve `<ref>/<path>` from the splat (or the default branch when empty). */
 export function useRefPath() {
-  const { '*': rest = '' } = useParams()
+  const rest = useRouteTail()
   const { refs, info, refsLoading } = useRepoCtx()
   if (!rest.replace(/\//g, '')) return { ref: info.defaultBranch, path: '', ready: true }
-  const decoded = rest
-  return { ...splitRef(decoded, refs), ready: !refsLoading }
+  return { ...splitRef(rest, refs), ready: !refsLoading }
 }
 
 export function Breadcrumb({
@@ -34,7 +43,7 @@ export function Breadcrumb({
   const parts = path ? path.split('/') : []
   return (
     <nav className="flex min-w-0 flex-wrap items-center gap-1 text-base" aria-label="Path">
-      <Link to={treeUrl(repo, refName)} className="font-semibold">
+      <Link href={treeUrl(repo, refName)} className="font-semibold">
         {name}
       </Link>
       {parts.map((p, i) => {
@@ -46,7 +55,7 @@ export function Breadcrumb({
             {last && isFile ? (
               <span className="font-semibold">{p}</span>
             ) : (
-              <Link to={treeUrl(repo, refName, sub)}>{p}</Link>
+              <Link href={treeUrl(repo, refName, sub)}>{p}</Link>
             )}
           </span>
         )
@@ -66,7 +75,7 @@ export function CommitMeta({ c }: { c: CommitSnapshot }) {
 }
 
 /** The "latest commit" strip above file tables. */
-export function LatestCommit({ repo, refName, path }: { repo: string; refName: string; path: string }) {
+export function LatestCommit({ repo, refName, path, showHistory = true }: { repo: string; refName: string; path: string; showHistory?: boolean }) {
   const q = useQuery({
     queryKey: ['latest', repo, refName],
     queryFn: async () => {
@@ -82,11 +91,11 @@ export function LatestCommit({ repo, refName, path }: { repo: string; refName: s
   })
   const c = q.data
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-subtle px-3 py-2 text-sm">
+    <div className="latest-commit flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-subtle px-3 py-2 text-sm">
       {c ? (
         <>
           <CommitMeta c={c} />
-          <Link to={commitUrl(repo, c.id)} className="min-w-0 flex-1 truncate text-fg">
+          <Link href={commitUrl(repo, c.id)} className="latest-commit-message min-w-0 flex-1 truncate text-fg" title={firstLine(c.message)}>
             {firstLine(c.message)}
           </Link>
           <span className="flex items-center gap-1 font-mono text-xs text-muted">
@@ -100,18 +109,18 @@ export function LatestCommit({ repo, refName, path }: { repo: string; refName: s
       ) : (
         <span className="flex-1 text-muted">{q.isPending ? 'Loading…' : 'No commits yet'}</span>
       )}
-      <Link to={commitsUrl(repo, refName, path)} className="flex items-center gap-1 text-fg">
+      {showHistory && <Link href={commitsUrl(repo, refName, path)} className="flex items-center gap-1 text-fg">
         <History className="h-4 w-4" aria-hidden />
         History
-      </Link>
+      </Link>}
     </div>
   )
 }
 
 /** Switch ref but keep the current page kind and path. */
 export function useSwitchRef(kind: 'tree' | 'blob' | 'commits') {
-  const navigate = useNavigate()
-  const { repo = '' } = useParams()
+  const { push: navigate } = useRouter()
+  const { key: repo } = useRepoCtx()
   return (ref: string, path: string) => {
     const e = (s: string) => s.split('/').map(encodeURIComponent).join('/')
     // A file may not exist on the other ref; fall back to the directory view.

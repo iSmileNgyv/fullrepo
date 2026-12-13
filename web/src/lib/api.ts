@@ -554,6 +554,8 @@ export interface TaskDetail {
   findings: Finding[]
   pulls: Pick<PullRequest, 'id' | 'title' | 'status' | 'targetBranch'>[]
   reports: { pageId: number; title: string; version: number; updatedAt: string }[]
+  /** The caller's own latest checkpoint for this task (S5). */
+  checkpoint?: { id: number; version: number; createdAt: string } | null
 }
 
 export type AuditOutcome = 'allowed' | 'blocked' | 'failed'
@@ -727,6 +729,8 @@ export function loginUrl(returnTo: string = currentPath()): string {
 
 /** Full-page navigation to the BFF login endpoint. */
 export function startLogin(returnTo: string = '/'): void {
+  // This is a Rust OAuth endpoint that must perform a full browser navigation.
+  // eslint-disable-next-line @next/next/no-location-assign-relative-destination
   window.location.assign(`/auth/login?return=${encodeURIComponent(returnTo)}`)
 }
 
@@ -851,6 +855,248 @@ export interface DocPage extends DocPageSummary {
   content: string
   paths: string[]
   stats: Stats | null
+}
+
+
+// ---- runners (S2/S3): devices that run workspaces for this user ----
+export type RunnerStatus = 'online' | 'offline' | 'paused' | 'unsupported'
+
+export interface Runner {
+  id: string
+  name: string
+  status: RunnerStatus
+  host: string | null
+  version: string | null
+  createdAt: string
+  lastSeenAt: string | null
+  connected: boolean
+  kind: 'native' | 'sandbox'
+  isolation: { engine?: string; runtime?: string; network?: string }
+  profiles: unknown
+  projects: { name: string; repository: string | null; write: boolean; exec: boolean; pty: boolean; browser: boolean }[]
+  keyRotatedAt: string | null
+  pausedAt: string | null
+  /** Present on the account-wide list only. */
+  repositories?: string[]
+}
+
+// ---- checkpoints (S5): handoff state of one task, saved by an AI client ----
+export interface CheckpointAuthor {
+  actorKind: TokenKind | string
+  agent: string | null
+  tokenId: number | null
+}
+
+export interface CheckpointBrief {
+  id: number
+  taskRef: string
+  version: number
+  createdAt: string
+  author: CheckpointAuthor
+  branch: string | null
+  headCommit: string | null
+  workspaceId: string | null
+  changedFiles: number | null
+  executions: number
+  /** Written by the AI client; the server checked only size and secrets. */
+  summary: { remaining: number; nextAction: string }
+}
+
+export interface CheckpointList {
+  taskRef: string | null
+  provenance: string
+  checkpoints: CheckpointBrief[]
+  nextBefore: number | null
+  more: boolean
+}
+
+export interface CheckpointSummary {
+  objective: string
+  acceptanceCriteria: string[]
+  completed: string[]
+  remaining: string[]
+  decisions: { decision: string; reason: string }[]
+  blockers: string[]
+  evidence: { label: string; ref: string }[]
+  nextAction: string
+}
+
+export type FreshnessVerdict = 'current' | 'changed' | 'unknown'
+
+export interface CheckpointDetail {
+  id: number
+  taskRef: string
+  version: number
+  previousVersion: number | null
+  createdAt: string
+  expiresAt: string
+  author: CheckpointAuthor
+  provenance: string
+  verified: Record<string, unknown>
+  summary: CheckpointSummary
+  freshness?: {
+    verdict: FreshnessVerdict
+    checkedAt: string
+    latestVersion: number
+    superseded: boolean
+    branch?: { status: string; commitsSince?: number } | null
+    defaultBranch?: { moved?: boolean } | null
+    workspace?: { changes: string; reason?: string } | null
+    warnings?: string[]
+  }
+}
+
+
+// ---- workspaces and executions (S3): the caller's own, newest first ----
+export type WorkspaceStatus = 'creating' | 'ready' | 'failed' | 'destroying' | 'destroyed' | 'expired'
+
+export interface Workspace {
+  id: string
+  status: WorkspaceStatus
+  profile: string
+  backend: 'native' | 'sandbox'
+  project: string | null
+  runner: { id: string; name: string; status: 'online' | 'offline' }
+  limits: Record<string, unknown> | null
+  error: string | null
+  network: string
+  source: { ref: string | null; branch: string | null; commit: string | null; files?: number | null; bytes?: number | null }
+  createdAt: string
+  expiresAt: string
+  /** On lists. */
+  repository?: string
+  runnerAllowed?: boolean
+  byTaskToken?: boolean
+  finishedAt?: string | null
+  /** On a single read: the latest 10. */
+  executions?: Execution[]
+}
+
+export type ExecutionStatus = 'running' | 'completed' | 'failed' | 'timed_out' | 'cancelled' | 'lost'
+
+export interface Execution {
+  id: string
+  workspaceId: string
+  status: ExecutionStatus
+  exitCode: number | null
+  command: string
+  error: string | null
+  durationMs: number | null
+  logBytes: number
+  logTruncated: boolean
+  cancelRequested: boolean
+  workingDirectory: string | null
+  network: string
+  envNames: string[] | null
+  pty: boolean
+  recovered: boolean
+  /** Native sessions: where the output stays on the device. */
+  outputOnDevice?: unknown
+  createdAt: string
+  finishedAt: string | null
+  /** On lists. */
+  repository?: string
+  backend?: 'native' | 'sandbox'
+  runner?: { id: string; status: 'online' | 'offline' }
+  /** On a single read: the last 4000 characters of output. */
+  logTail?: string
+}
+
+export interface ExecutionLogs {
+  executionId: string
+  status: ExecutionStatus
+  exitCode: number | null
+  entries: { seq: number; stream: 'stdout' | 'stderr'; text: string }[]
+  nextAfter: number | null
+  truncated: boolean
+}
+
+export interface WorkspaceChanges {
+  workspaceId: string
+  base: { commit: string | null; branch: string | null }
+  counts: { added: number; modified: number; deleted: number }
+  changes: { path: string; status: string }[]
+  truncated: boolean
+}
+
+export interface ExecutionOutput {
+  executionId: string
+  stream: 'stdout' | 'stderr'
+  offset: number
+  length: number
+  size: number
+  eof: boolean
+  complete: boolean
+  dropped: number
+  encoding: 'text' | 'base64'
+  text?: string
+  status: ExecutionStatus
+}
+
+export type BrowserOp = 'navigate' | 'screenshot' | 'inspect' | 'interact' | 'console' | 'network' | 'close'
+
+export interface BrowserState {
+  url: string | null
+  title: string | null
+  engine: string | null
+  viewport: { name: string; width: number; height: number; mobile: boolean } | null
+  status?: number | null
+  screenshot?: { image?: { mimeType: string; data: string }; format?: string; imageBytes?: number; width?: number; height?: number; note?: string; path?: string }
+  entries?: BrowserConsoleEntry[] | BrowserNetworkEntry[]
+  more?: boolean
+  nextAfter?: number
+  mode?: string
+  text?: string
+  truncated?: boolean
+  [key: string]: unknown
+}
+
+export interface BrowserConsoleEntry { seq: number; at: string; level: string; text: string; source?: string }
+export interface BrowserNetworkEntry { seq: number; at: string; method: string; url: string; type: string; status: number | null; mimeType?: string; ms?: number; failure?: string; pending?: boolean }
+
+export interface WorkspaceTree { path: string; entries: { path: string; type: string; size?: number; ignored?: boolean }[]; truncated: boolean }
+export interface WorkspaceFile { path: string; size: number; hash: string; binary: boolean; content: string | null; message?: string }
+
+export interface WorkspaceQuery { status?: string; runnerId?: string; before?: string; limit?: number }
+export interface ExecutionQuery { status?: string; workspaceId?: string; before?: string; limit?: number }
+
+// ---- downloads (S3.2) ----
+export interface DownloadArtifact {
+  name: string
+  component: string
+  os: string
+  arch: string
+  target?: string
+  agent?: boolean
+  size: number
+  sha256: string
+  url?: string
+}
+
+export interface DownloadManifest {
+  version: string
+  channel: string
+  commit?: string
+  publishedAt?: string
+  notes?: string
+  compatibility: { minimumServer?: string; runnerProtocol?: number; minimumCli?: string }
+  artifacts: DownloadArtifact[]
+}
+
+export interface ServerVersion {
+  product: string
+  version: string
+  commit?: string
+  runnerProtocol: number
+  minimumClient: string
+  downloads: boolean
+}
+
+export interface DownloadsOverview {
+  product: string
+  server: ServerVersion
+  latest: { stable: string | null; beta: string | null }
+  releases: DownloadManifest[]
 }
 
 export interface Stats {
@@ -1402,6 +1648,43 @@ export const api = {
   archiveDoc: (key: string, id: number, reason: string) =>
     post<DocPage>(`${repoBase(key)}/docs/${id}/archive`, { reason }),
   projectContext: (key: string) => json<{ sections: ContextSection[] }>(`${repoBase(key)}/context`),
+  runners: () => json<{ runners: Runner[] }>('/api/runners'),
+  repoRunners: (key: string) => json<{ runners: Runner[] }>(`${repoBase(key)}/runners`),
+  checkpoints: (key: string, q: { taskRef?: string; before?: number; limit?: number } = {}) =>
+    json<CheckpointList>(`${repoBase(key)}/checkpoints${qs(q)}`),
+  checkpoint: (key: string, taskRef: string, version?: number) =>
+    json<CheckpointDetail>(`${repoBase(key)}/checkpoints/${encodeURIComponent(taskRef)}${qs({ version })}`),
+  runnerAction: (id: string, action: 'pause' | 'resume') => post<unknown>(`/api/runners/${encodeURIComponent(id)}/${action}`, {}),
+  setRunnerRepositories: (id: string, repositories: string[]) =>
+    put<{ id: string; repositories: string[] }>(`/api/runners/${encodeURIComponent(id)}/repositories`, { repositories }),
+  executionOutput: (key: string, id: string, q: { stream?: 'stdout' | 'stderr'; offset?: number; length?: number } = {}) =>
+    json<ExecutionOutput>(`${repoBase(key)}/executions/${encodeURIComponent(id)}/output${qs({ ...q })}`),
+  sendExecutionInput: (key: string, id: string, body: { data?: string; signal?: 'interrupt' | 'eof' | 'terminate' | 'kill' }) =>
+    post<unknown>(`${repoBase(key)}/executions/${encodeURIComponent(id)}/input`, body),
+  browser: (key: string, workspaceId: string, op: BrowserOp, body: Record<string, unknown> = {}) =>
+    post<BrowserState>(`${repoBase(key)}/workspaces/${encodeURIComponent(workspaceId)}/browser/${op}`, body),
+  workspaceTree: (key: string, id: string, path = '') =>
+    json<WorkspaceTree>(`${repoBase(key)}/workspaces/${encodeURIComponent(id)}/tree${qs({ path: path || undefined, depth: 1, limit: 1000 })}`),
+  workspaceFile: (key: string, id: string, path: string) =>
+    json<WorkspaceFile>(`${repoBase(key)}/workspaces/${encodeURIComponent(id)}/files${qs({ path })}`),
+  destroyWorkspace: (key: string, id: string) => post<unknown>(`${repoBase(key)}/workspaces/${encodeURIComponent(id)}/destroy`, {}),
+  createEnrollment: (body: { name: string; repositories: string[] }) =>
+    post<{ enrollToken: string; name: string; expiresAt: string }>('/api/runners/enrollments', body),
+  revokeRunner: (id: string) => del(`/api/runners/${encodeURIComponent(id)}`),
+  workspaces: (q: WorkspaceQuery = {}) => json<{ workspaces: Workspace[]; nextBefore: string | null }>(`/api/workspaces${qs({ ...q })}`),
+  executions: (q: ExecutionQuery = {}) => json<{ executions: Execution[]; nextBefore: string | null }>(`/api/executions${qs({ ...q })}`),
+  repoWorkspaces: (key: string, q: WorkspaceQuery = {}) =>
+    json<{ workspaces: Workspace[]; nextBefore: string | null }>(`${repoBase(key)}/workspaces${qs({ ...q })}`),
+  repoExecutions: (key: string, q: ExecutionQuery = {}) =>
+    json<{ executions: Execution[]; nextBefore: string | null }>(`${repoBase(key)}/executions${qs({ ...q })}`),
+  workspace: (key: string, id: string) => json<Workspace>(`${repoBase(key)}/workspaces/${encodeURIComponent(id)}`),
+  workspaceChanges: (key: string, id: string) => json<WorkspaceChanges>(`${repoBase(key)}/workspaces/${encodeURIComponent(id)}/changes`),
+  execution: (key: string, id: string) => json<Execution>(`${repoBase(key)}/executions/${encodeURIComponent(id)}`),
+  executionLogs: (key: string, id: string, q: { after?: number; limit?: number; stream?: 'stdout' | 'stderr' } = {}) =>
+    json<ExecutionLogs>(`${repoBase(key)}/executions/${encodeURIComponent(id)}/logs${qs({ ...q })}`),
+  cancelExecution: (key: string, id: string) => post<Execution>(`${repoBase(key)}/executions/${encodeURIComponent(id)}/cancel`, {}),
+  version: () => json<ServerVersion>('/api/version'),
+  downloads: () => json<DownloadsOverview>('/api/downloads'),
   findingStats: (key: string, days = 90) =>
     json<FindingStats>(`${repoBase(key)}/findings/stats${qs({ days })}`),
   repoTokens: (key: string) => json<{ tokens: RepoToken[] }>(`${repoBase(key)}/tokens`),

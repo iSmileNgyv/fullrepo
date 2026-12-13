@@ -1,6 +1,8 @@
+'use client'
+
 import { useState } from 'react'
 import type { ReactNode } from 'react'
-import { Link } from 'react-router-dom'
+import Link from 'next/link'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import type { GraphBuilding, GraphConfidence, GraphCoverage, GraphEdge, GraphFile, GraphImpactHit } from '../lib/api'
@@ -67,7 +69,7 @@ export function GuessToggle({ on, onChange }: { on: boolean; onChange: (v: boole
 
 export function FileLink({ repo, refName, path, line }: { repo: string; refName: string; path: string; line?: number }) {
   return (
-    <Link to={`${blobUrl(repo, refName, path)}${line ? `#L${line}` : ''}`} className="min-w-0 break-all font-mono text-xs">
+    <Link href={`${blobUrl(repo, refName, path)}${line ? `#L${line}` : ''}`} className="min-w-0 break-all font-mono text-xs">
       {path}
       {line ? `:${line}` : ''}
     </Link>
@@ -224,7 +226,7 @@ function importDetail(repo: string, refName: string, imp: GraphFile['imports'][n
 function LineLink({ repo, refName, path, line }: { repo: string; refName: string; path: string; line: number }) {
   return (
     <Link
-      to={`${blobUrl(repo, refName, path)}#L${line}`}
+      href={`${blobUrl(repo, refName, path)}#L${line}`}
       className="font-mono text-[11px]"
       onClick={() => document.getElementById(`L${line}`)?.scrollIntoView({ block: 'center' })}
     >

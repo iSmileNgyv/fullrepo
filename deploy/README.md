@@ -27,7 +27,7 @@ The root `docker-compose.yml` is a working example (server + PostgreSQL). The se
 | `FULLREPO_RELEASES_MINIMUM_CLIENT` | Oldest CLI/agent version this server accepts, advertised at `/api/version` (default `0.1.0`). |
 | `FULLREPO_RELEASES_MAX_ASSET_BYTES` | Largest release asset accepted (default 512 MiB). Assets are stored under `<blob path>/.releases/`. |
 
-`FULLREPO_WEB_DIR` (set to `/app/web` in the image) is the directory with the built web UI; unset it to serve the API only.
+The image serves the Rust API. Build and run the [Next.js web component](../web/README.md#build-and-deploy-the-web-component) separately. Route both components through the same public origin, using the edge routing example in the web guide. The Rust server's optional `FULLREPO_WEB_DIR` supports older static bundles if supplied separately.
 
 ## Identity (Keycloak SSO)
 
