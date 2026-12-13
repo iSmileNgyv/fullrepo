@@ -1408,11 +1408,27 @@ async fn wait_for(
 ) -> Result<Execution> {
     let until = tokio::time::Instant::now() + Wait::from_secs(wait as u64);
     loop {
+        // Registered before looking, so an end between the look and the wait is not missed.
+        let ended = state.runners.finished.notified();
+        tokio::pin!(ended);
+        ended.as_mut().enable();
         let row = find_execution(state, repo, user, id).await?;
         if row.status != "running" || tokio::time::Instant::now() >= until {
             return Ok(row);
         }
-        tokio::time::sleep(Wait::from_millis(300)).await;
+        until_ended(ended, until).await;
+    }
+}
+
+/// Waits for an execution to end here, at most 300 ms and never past `until`.
+async fn until_ended(
+    ended: std::pin::Pin<&mut tokio::sync::futures::Notified<'_>>,
+    until: tokio::time::Instant,
+) {
+    let pause = (tokio::time::Instant::now() + Wait::from_millis(300)).min(until);
+    tokio::select! {
+        () = ended => {}
+        () = tokio::time::sleep_until(pause) => {}
     }
 }
 

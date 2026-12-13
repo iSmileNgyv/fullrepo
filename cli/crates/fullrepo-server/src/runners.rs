@@ -106,6 +106,9 @@ pub struct Hub {
     /// the batches driven by this process.
     batches: Mutex<HashMap<String, workspaces::BatchMemory>>,
     drivers: Mutex<std::collections::HashSet<String>>,
+    /// Woken whenever an execution ends here, so waiting calls and batches answer at once instead
+    /// of at their next poll (they still poll, for ends this process does not see).
+    finished: tokio::sync::Notify,
 }
 
 type Answer = std::result::Result<Value, JobError>;
@@ -176,6 +179,7 @@ impl Hub {
             pending: Mutex::default(),
             batches: Mutex::default(),
             drivers: Mutex::default(),
+            finished: tokio::sync::Notify::new(),
         })
     }
 
@@ -1345,6 +1349,9 @@ async fn finish(
     .bind(output["recovered"] == true)
     .execute(&state.pool)
     .await?;
+    if updated.rows_affected() > 0 {
+        state.runners.finished.notify_waiters();
+    }
     Ok(updated.rows_affected() > 0)
 }
 

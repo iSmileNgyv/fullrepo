@@ -12,8 +12,8 @@
 //! still needs them ends `interrupted` instead of running without them.
 
 use super::{
-    admit, check_key, dispatch, refusal, task_token, usable, BatchStep, Execution, StartSpec,
-    MAX_WAIT_SECONDS,
+    admit, check_key, dispatch, refusal, task_token, until_ended, usable, BatchStep, Execution,
+    StartSpec, MAX_WAIT_SECONDS,
 };
 use crate::{
     api_date, audit,
@@ -445,11 +445,15 @@ async fn waited(
 ) -> Result<Value> {
     let until = tokio::time::Instant::now() + Wait::from_secs(wait as u64);
     loop {
+        let ended = state.runners.finished.notified();
+        tokio::pin!(ended);
+        ended.as_mut().enable();
         let batch = find_batch(state, repo, user, id).await?;
         if batch.status != "running" || tokio::time::Instant::now() >= until {
             return Ok(view(state, &batch).await?);
         }
-        tokio::time::sleep(Wait::from_millis(300)).await;
+        // A step's end wakes this; the batch itself ends a moment later, after its driver.
+        until_ended(ended, until).await;
     }
 }
 
@@ -589,6 +593,9 @@ enum Refusal {
 async fn drive(state: &AppState, id: &str) -> sqlx::Result<()> {
     let mut rate_limited_since: Option<tokio::time::Instant> = None;
     loop {
+        let ended = state.runners.finished.notified();
+        tokio::pin!(ended);
+        ended.as_mut().enable();
         let Some(batch) = load(state, id).await? else {
             return Ok(());
         };
@@ -613,7 +620,10 @@ async fn drive(state: &AppState, id: &str) -> sqlx::Result<()> {
                 } else {
                     Wait::from_secs(1)
                 };
-                tokio::time::sleep(pause).await;
+                tokio::select! {
+                    () = ended => {}
+                    () = tokio::time::sleep(pause) => {}
+                }
             }
             Some(execution) => {
                 let step = &steps[index as usize];
@@ -860,6 +870,8 @@ async fn end(
     .await?;
     lock(&state.runners.batches).remove(&batch.id);
     if ended.rows_affected() == 1 {
+        // Calls waiting for the batch answer now.
+        state.runners.finished.notify_waiters();
         let started: i64 =
             sqlx::query_scalar("SELECT count(*) FROM fullrepo_executions WHERE batch_id=$1")
                 .bind(&batch.id)
