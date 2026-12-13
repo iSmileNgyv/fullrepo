@@ -1,0 +1,82 @@
+{
+ "initialize": {
+  "ms": 448.2,
+  "bytes": 4751
+ },
+ "tools_list": {
+  "ms": 47.8,
+  "bytes": 94260,
+  "tools": 72,
+  "readOnly": 47,
+  "write": 25
+ },
+ "ping": {
+  "n": 50,
+  "p50": 6.1,
+  "p90": 11.5,
+  "max": 66.7
+ },
+ "list_repositories": {
+  "n": 30,
+  "p50": 12.9,
+  "p90": 16.2,
+  "max": 29.2
+ },
+ "commit_files_20": {
+  "ms": 836.4,
+  "requestBytes": 30180,
+  "responseBytes": 5579
+ },
+ "read_5_files": {
+  "separate": {
+   "calls": 5,
+   "ms": 141.4,
+   "bytes": 15810
+  },
+  "read_files": {
+   "calls": 1,
+   "ms": 158.9,
+   "bytes": 15765
+  }
+ },
+ "create_session_ms": 312.7,
+ "noop_execution": {
+  "callsEach": 2,
+  "wall": {
+   "n": 10,
+   "p50": 386.3,
+   "p90": 610.4,
+   "max": 651.7
+  },
+  "serverDurationMs": {
+   "n": 10,
+   "p50": 70.0,
+   "p90": 88,
+   "max": 93
+  }
+ },
+ "ten_commands": {
+  "stepByStep": {
+   "mcpCalls": 20,
+   "wallMs": 3654.8
+  },
+  "oneScript": {
+   "mcpCalls": 2,
+   "wallMs": 373.2,
+   "logTailChars": 860
+  }
+ },
+ "poll_6s_command": {
+  "shortPoll500ms": 13,
+  "longPoll20s": 2
+ },
+ "second_start_same_session": "execution_running: An execution is running in this workspace; wait for it or cancel it",
+ "output_300kb": {
+  "logTailChars": 4000,
+  "logsCalls": 2,
+  "logsBytes": 613209,
+  "logBytes": 300100
+ },
+ "idempotent_retry_same_id": true,
+ "total_mcp_calls": 160
+}
