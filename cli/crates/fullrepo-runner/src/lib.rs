@@ -5,10 +5,14 @@
 //! models, MCP or repositories; it executes signed assignments inside sandboxes.
 #[cfg(feature = "agent")]
 pub mod agent;
+#[cfg(all(feature = "agent", unix))]
+pub mod browser;
 #[cfg(feature = "agent")]
 pub mod egress;
 #[cfg(feature = "agent")]
 pub mod identity;
+#[cfg(all(feature = "agent", unix))]
+pub mod native;
 pub mod protocol;
 #[cfg(feature = "agent")]
 pub mod sandbox;

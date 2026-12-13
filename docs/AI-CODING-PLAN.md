@@ -44,7 +44,7 @@ allow work to move between AI clients without vendor lock-in (`existing` design 
   long-running services: not done.
 - Multi-instance gateway, numbered runner migration, credential rotation, rootless Linux verification, and
   log retention job (`planned` in S2).
-- Browser runner (`planned` in S4), handoff checkpoints (`planned` in S5), and runner/workspace web UI
+- Browser runner (`implemented (S4)`), handoff checkpoints (`implemented (S5)`, branch `feat/s5-handoff`, not deployed), and runner/workspace web UI
   (`planned` in S6).
 - Client verification: ChatGPT Plus connects and uses the read tools (confirmed by the owner). Write tools, remote
   execution and image-to-model vision in ChatGPT are `unverified`; Claude OAuth flow and Gemini personal/Enterprise flows are `unverified`.
@@ -73,7 +73,7 @@ and creates no runner tables. Enabling requires `FULLREPO_RUNNERS_SIGNING_KEY` (
 | Runner gateway (`src/runners.rs`) | `implemented (S0)` | Enroll runners, verify Ed25519 challenge, maintain WebSocket leases, sign `job.assign`, reconcile orphans. |
 | `fullrepo-runner` crate | `implemented (S0)` | Connect outbound over WSS, verify hub signatures, enforce owner `config.json` caps, drive sandbox. |
 | Sandbox container | `implemented (S0)` | Run commands and `file_helper.py` with `O_NOFOLLOW`, no network, dropped caps, read-only root, cgroups. |
-| Browser runner | `planned` (S4) | Run Playwright Chromium per workspace with aria snapshots, console/network logs, and screenshots. |
+| Browser | `implemented (S4)`, branch, not deployed | Playwright Chromium in native sessions, driven by `fr agent`: screenshots the model can see, viewports, aria/layout inspection, interaction, console and network ([S4 report](AI-CODING-S4-REPORT.md)). |
 
 ## FullRepo and AI Hub boundaries
 
@@ -90,8 +90,8 @@ modular monolith with a Rust runner workspace (`runner-sdk`, `station`, `mock-hu
   and it exposes `docker.*` and host file roots (trusted-operator model).
 - Protocol hardening in S0: `job.assign` signature includes `runner_id` to block cross-runner replay (AI Hub
   omitted runner, limits, and secrets).
-- Reuse candidate: AI Hub's Playwright `browser-runner` (sandboxed Chromium, per-run context, same-origin
-  only, screenshots, console errors, aria snapshot) is the S4 base (`planned`).
+- Browser (S4): FullRepo drives Playwright itself through the native agent; no AI Hub component is used
+  ([S4 report](AI-CODING-S4-REPORT.md#decisions)).
 
 ## Decisions and alternatives
 
@@ -208,7 +208,7 @@ when runners are enabled; becomes numbered migration `0016` in S2, `planned`; no
 | `fullrepo_execution_logs` | `implemented (S0)` | `execution_id`, `seq`, `stream`, `text` (capped at runner limit; retention job `planned` S2). |
 | `fullrepo_audit_events` | `existing` + S0 | Records enrollment, create, start, destroy, and `mcp.call` IDs; never stores commands or file content. |
 | `fullrepo_runner_grants` | `planned` | Repository and user grant bindings for shared runners (requires stronger isolation). |
-| `fullrepo_checkpoints` | `planned` (S5) | Workspace-bound handoff document (pending owner decision). |
+| `fullrepo_checkpoints` | `implemented (S5)` | Immutable numbered handoff state per (repository, user, taskRef): server-verified branch/workspace/executions plus bounded AI summary ([S5 report](AI-CODING-S5-REPORT.md)). |
 
 ## API contracts
 
@@ -257,11 +257,11 @@ S1 adds three tools to the normal registry, 42 in total (`implemented (S1)` in
 
 ## Browser and artifact architecture
 
-All items in this section are `planned` (S4).
+S4 implemented the browser for native sessions (`fr agent`, the owner's own machine), branch `feat/s4-browser`, not
+deployed: [S4 report](AI-CODING-S4-REPORT.md). A browser for sandbox workspaces is not built.
 
-- Reuse AI Hub's Playwright Chromium `browser-runner` as a distinct runner kind attached to a workspace's
-  private network namespace (loopback/workspace-only, same-origin only, per-run browser context, no general
-  internet egress).
+- The agent drives Playwright's Chromium with a profile per project; pages are limited to loopback and origins the
+  device's owner lists.
 - Primary verification output is structured text: aria/accessibility snapshot, console errors, and network
   failures. This avoids relying on model vision in clients where tool-returned images are not guaranteed to
   reach the model (ChatGPT image-to-model path is `unverified` and flagged at risk by OpenAI Support).
@@ -272,7 +272,9 @@ All items in this section are `planned` (S4).
 
 ## Checkpoint and handoff
 
-All items in this section are `planned` (S5).
+`implemented (S5)` on branch `feat/s5-handoff`, not deployed: [S5 report](AI-CODING-S5-REPORT.md). The design below was the
+plan; the report lists where the implementation differs (references and hashes instead of content snapshots, no editing
+lease, no snapshot before TTL).
 
 Owner decision (2026-12-11), which narrows decision 7 of [AI-NATIVE-MN-PLAN.md](AI-NATIVE-MN-PLAN.md): FullRepo builds no
 general AI memory and no conversation history. It may store only the technical state that workspace persistence and a
@@ -356,7 +358,7 @@ Handoff mechanics (`planned`):
 - Depends on: S0 (`implemented (S0)`).
 
 ### S3: Repository workspaces and controlled execution
-- Status 2026-12-12: `implemented (S3)` on branch `feat/s3-workspaces`, **not deployed**, runners stay off
+- Status 2026-12-12: `implemented (S3)`, accepted and merged into `main` (`679a38c`), **not deployed**, runners stay off
   ([S3 report](AI-CODING-S3-REPORT.md)). Done: workspace from an exact commit (server-side materialization over the
   runner protocol), file list/search/edit/delete, changes and diffs, `commit_workspace` through the S1 commit path,
   execution working directory, private environment, output budget, exec-capable in-memory workspace, static helper in
@@ -371,36 +373,60 @@ Handoff mechanics (`planned`):
   and exec tests.
 - Depends on: S1, S2.
 
-### S4: Browser verification and artifacts
-- Scope (`planned`): adapt AI Hub Playwright `browser-runner` as a workspace-scoped runner kind; add MCP
-  tools for navigate, aria snapshot, console/network errors, and screenshot; add authenticated artifact
-  storage and retrieval.
+### S3.1: Universal Native Agent
+- Status 2026-12-12: `implemented (S3.1)`, merged (`6d087bf`), **deployed** and accepted in production with ChatGPT Plus
+  ([S3.1 report](AI-CODING-S3.1-REPORT.md), [usage](NATIVE-AGENT.md)). The user's own computer or development server
+  as a second execution backend of the same runner protocol: `fr agent` (setup, share, start, stop, status,
+  end-sessions, autostart) in the Rust CLI; a native workspace is a session on a shared directory; the S2/S3
+  workspace and execution tools, plus terminals with input, output kept on the device and read in ranges, ranged
+  file reads and recovery of commands after an agent restart. Off by default on the server and per project on the
+  device. Sandboxes (S3) unchanged and still available.
+- Depends on: S2, S3.
+
+### S3.2: Release, distribution and deployment metadata
+- Status 2026-12-13: `implemented (S3.2)`, merged (`5ec1283`) and **deployed** (4.1 s downtime), 0.2.0 published
+  ([S3.2 report](AI-CODING-S3.2-REPORT.md), [usage](RELEASES.md)). Semantic versions with stable/beta channels and
+  declared compatibility; immutable SHA-256-checked release assets on the user's own server; public downloads of one
+  configured repository (`/api/downloads`, `/install.sh`, Homebrew formula); `fr self-update` with rollback that keeps
+  credentials and agent state and restarts a running agent without stopping its commands; prebuilt CLI for macOS and
+  Linux (arm64, x86_64) and Windows (CLI only, not run); VSIX; `release/components.toml` deployment metadata with
+  `fullrepo-release status`. No GitHub or CI service required.
+- Depends on: S3.1.
+
+### S4: Browser and visual testing
+- Scope (`implemented` on branch `feat/s4-browser`, acceptance pending): a browser in native sessions through
+  `fr agent` and Playwright; seven MCP tools for navigation, screenshots (desktop, tablet, mobile), aria/text/HTML/layout
+  inspection, interaction, console and network. Screenshots stay on the device; bounded copies are returned
+  ([S4 report](AI-CODING-S4-REPORT.md)). Not built: a browser for sandbox workspaces, server-side artifact storage.
 - Acceptance criteria: browser accesses workspace service over isolated network, blocks external origins,
   returns text snapshots and authenticated screenshots, and denies cross-user artifact access (404).
 - Depends on: S3.
 
-### S5: Checkpoint and cross-client handoff
+### S5: Development continuity and AI handoff
+- Status 2026-12-13: `implemented (S5)` on `feat/s5-handoff`, **not merged, not deployed**
+  ([S5 report](AI-CODING-S5-REPORT.md)). Three MCP tools (`save_checkpoint`, `get_checkpoint` with live freshness,
+  `list_checkpoints`), REST under `/api/repositories/{key}/checkpoints`, idempotent schema, 90-day retention.
 - Scope (`planned`): implement `fullrepo_checkpoints` table, REST/MCP read/write tools, server-populated
   evidence fields, and retention job.
 - Acceptance criteria: Client A creates workspace, runs tests, writes checkpoint; Client B (same user,
   different token) reads checkpoint, verifies snapshot hash, continues work, and opens PR.
 - Depends on: S3. Must stay inside the owner decision of 2026-12-11.
 
-### S6: Web UI for runners and workspaces
+### S6: Management UI
 - Scope (`planned`): runner enrollment wizard, active runner list and revocation, workspace/execution
   inspector, live log viewer, and artifact viewer in the existing web UI.
 - Acceptance criteria: user enrolls and revokes a runner, inspects executions, and destroys a workspace
   from the browser without using the CLI.
 - Depends on: S2, S3.
 
-### S7: AI Hub interoperability
+### S7: Optional AI Hub integration
 - Scope (`planned`): extract shared `runner-protocol` crate from `cli/crates/fullrepo-runner` and AI Hub
   `runner-sdk`; align signed `job.assign` (including `runner_id` and limits) across both hubs.
 - Acceptance criteria: shared crate passes conformance vectors in both repos; one runner binary enrolls
   against FullRepo or AI Hub with no runtime coupling between servers.
 - Depends on: S2, owner license decision for AI Hub repo.
 
-### S8: Real client acceptance and benchmarks
+### S8: Final acceptance
 - Scope (`planned`): end-to-end tests on ChatGPT, Claude, Codex, Claude Code, and Gemini Enterprise;
   verify image probe stages 3 (user display) and 4 (model vision); run token-efficiency benchmarks.
 - Acceptance criteria: documented pass/fail matrix per client (auth, write confirmation, tool count,

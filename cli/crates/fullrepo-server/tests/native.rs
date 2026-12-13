@@ -1,0 +1,1473 @@
+//! S3.1 native agent (docs/NATIVE-AGENT.md), through MCP, with the real agent code in this process
+//! and real commands on this machine. No container engine is used.
+//!
+//! Its own harness (`harness = false`): the agent starts each command under a supervisor that
+//! re-executes the running binary, which is this test binary. Run:
+//! `cargo test -p fullrepo-server --test native [-- <name filter>]`.
+mod common;
+mod native_support;
+
+use fullrepo_runner::{
+    agent::Exit,
+    identity::{self, Project},
+    native::{self, SUPERVISE_ARG},
+};
+use native_support::*;
+use serde_json::{json, Value};
+use std::{future::Future, path::PathBuf, pin::Pin, time::Duration};
+
+type Test = fn() -> Pin<Box<dyn Future<Output = ()>>>;
+
+macro_rules! tests {
+    ($($name:ident),* $(,)?) => {
+        [$((stringify!($name), (|| Box::pin($name()) as Pin<Box<dyn Future<Output = ()>>>) as Test)),*]
+    };
+}
+
+fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new(SUPERVISE_ARG)) {
+        let dir = PathBuf::from(args.next().expect("run directory"));
+        std::process::exit(native::supervise(&dir));
+    }
+    let filter: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|arg| !arg.starts_with('-'))
+        .collect();
+    let all = tests![
+        native_sessions_are_off_unless_the_server_enables_them,
+        a_device_shares_projects_and_runs_native_commands,
+        long_commands_stream_output_and_terminals_take_input,
+        large_responses_are_processed_and_read_on_the_device,
+        restarts_and_disconnections_recover_or_report_commands,
+        duplicates_strangers_and_unshared_capabilities_are_refused,
+        the_device_owner_ends_sessions_and_unshares_projects,
+        a_browser_on_the_device_finds_a_visual_fault_and_verifies_the_fix,
+        browser_forms_origin_boundary_redaction_cleanup_and_engines,
+    ];
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(8)
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut failed = Vec::new();
+    for (name, test) in all {
+        if !filter.is_empty() && !filter.iter().any(|wanted| name.contains(wanted.as_str())) {
+            continue;
+        }
+        let started = std::time::Instant::now();
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.block_on(test())));
+        match result {
+            Ok(()) => println!(
+                "test {name} ... ok ({:.1} s)",
+                started.elapsed().as_secs_f64()
+            ),
+            Err(_) => {
+                println!("test {name} ... FAILED");
+                failed.push(name);
+            }
+        }
+    }
+    if failed.is_empty() {
+        println!("\ntest result: ok");
+    } else {
+        println!("\ntest result: FAILED {failed:?}");
+        std::process::exit(1);
+    }
+}
+
+// ------------------------------------------------------------------ tests
+
+async fn native_sessions_are_off_unless_the_server_enables_them() {
+    let (_server, http) = start(false).await;
+    let repo = http.new_repo();
+    let client = owner(&http, &repo);
+    let mut device = Device::setup(&http, &repo.owner, &[&repo.key]).await;
+    device.share("app", &repo.key, true, false, true);
+    device.start();
+    let listed = online(&client, &device.id).await;
+    // Discovery works; using the device needs the server's explicit switch.
+    assert_eq!(listed["kind"], "native");
+    assert_eq!(listed["projects"][0]["name"], "app");
+    assert_eq!(listed["projects"][0]["exec"], true);
+    assert_eq!(
+        client
+            .refused(
+                "create_workspace",
+                json!({"runnerId":device.id,"project":"app"})
+            )
+            .await,
+        "native_disabled"
+    );
+    assert_eq!(device.stop().await, Exit::Stopped);
+}
+
+async fn a_device_shares_projects_and_runs_native_commands() {
+    let (_server, http) = start(true).await;
+    let repo = http.new_repo();
+    let client = owner(&http, &repo);
+    let mut device = Device::setup(&http, &repo.owner, &[&repo.key]).await;
+    let path = device.share("app", &repo.key, true, false, true);
+    device.start();
+    let listed = online(&client, &device.id).await;
+    evidence("device", &listed);
+    assert_eq!(listed["kind"], "native");
+    assert_eq!(listed["projects"].as_array().unwrap().len(), 1);
+    let session = client.open(&device.id, "app").await;
+    let view = client
+        .call("get_workspace", json!({"workspaceId":session}))
+        .await;
+    assert_eq!(view["backend"], "native");
+    assert_eq!(view["project"], "app");
+    // Files: the project directory itself.
+    let file = client
+        .call(
+            "read_workspace_file",
+            json!({"workspaceId":session,"path":"src/main.py"}),
+        )
+        .await;
+    assert!(file["content"].as_str().unwrap().contains("VALUE = 1"));
+    let found = client
+        .call(
+            "search_workspace",
+            json!({"workspaceId":session,"query":"VALUE"}),
+        )
+        .await;
+    assert_eq!(found["matches"][0]["path"], "src/main.py");
+    let edited = client
+        .call(
+            "edit_workspace_file",
+            json!({"workspaceId":session,"path":"src/main.py","expectedHash":file["hash"],
+                "edits":[{"oldText":"VALUE = 1","newText":"VALUE = 2"}]}),
+        )
+        .await;
+    assert_eq!(edited["edits"], 1);
+    assert_eq!(
+        std::fs::read_to_string(path.join("src/main.py")).unwrap(),
+        "print('hello')\nVALUE = 2\n"
+    );
+    // A stale hash is a conflict, not an overwrite.
+    assert_eq!(
+        client
+            .refused(
+                "edit_workspace_file",
+                json!({"workspaceId":session,"path":"src/main.py","expectedHash":file["hash"],
+                    "edits":[{"oldText":"VALUE = 2","newText":"VALUE = 3"}]}),
+            )
+            .await,
+        "conflict"
+    );
+    std::os::unix::fs::symlink("/etc/hosts", path.join("hosts")).unwrap();
+    assert_eq!(
+        client
+            .refused(
+                "read_workspace_file",
+                json!({"workspaceId":session,"path":"hosts"})
+            )
+            .await,
+        "symlink_refused"
+    );
+    // Commands: the device's own shell and tools, in the project directory, no container engine.
+    std::env::set_var("FULLREPO_TEST_AGENT_SECRET", "agent-only");
+    let done = client
+        .run(
+            &session,
+            "pwd; echo out; echo err >&2; echo secret=${FULLREPO_TEST_AGENT_SECRET:-absent}; \
+             echo session=$FULLREPO_SESSION; python3 src/main.py; exit 3",
+        )
+        .await;
+    evidence("native execution", &done);
+    assert_eq!(done["status"], "completed");
+    assert_eq!(done["exitCode"], 3);
+    let text = all_logs(&client, done["id"].as_str().unwrap()).await;
+    assert!(text.contains(&format!("{}\n", path.display())), "{text}");
+    assert!(text.contains("out\n") && text.contains("err\n") && text.contains("hello\n"));
+    // The agent's own environment is not passed on, apart from a few basics such as PATH.
+    assert!(text.contains("secret=absent"), "{text}");
+    assert!(text.contains(&format!("session={session}")), "{text}");
+    let docker = client
+        .run(
+            &session,
+            "ls -l /var/run/docker.sock 2>&1 | head -1; echo native-without-docker",
+        )
+        .await;
+    assert_eq!(docker["status"], "completed");
+    let cwd = client
+        .call(
+            "start_execution",
+            json!({"workspaceId":session,"command":"pwd","workingDirectory":"src"}),
+        )
+        .await;
+    let cwd = client.wait(cwd["id"].as_str().unwrap()).await;
+    assert!(cwd["logTail"].as_str().unwrap().ends_with("/src\n"));
+    // The changes are the edit, against the commit the session started from.
+    let changes = client
+        .call("get_workspace_changes", json!({"workspaceId":session}))
+        .await;
+    evidence("changes", &changes["counts"]);
+    assert!(changes["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|change| change["path"] == "src/main.py"));
+    // Ending the session keeps the files.
+    let ended = client
+        .call("destroy_workspace", json!({"workspaceId":session}))
+        .await;
+    assert_eq!(ended["status"], "destroyed");
+    assert!(path.join("src/main.py").exists() && path.join("README.md").exists());
+    assert_eq!(device.stop().await, Exit::Stopped);
+}
+
+async fn long_commands_stream_output_and_terminals_take_input() {
+    let (_server, http) = start(true).await;
+    let repo = http.new_repo();
+    let client = owner(&http, &repo);
+    let mut device = Device::setup(&http, &repo.owner, &[&repo.key]).await;
+    device.share("app", &repo.key, true, true, true);
+    device.start();
+    online(&client, &device.id).await;
+    let session = client.open(&device.id, "app").await;
+    // Output arrives while the command runs, read with a cursor.
+    let id = client
+        .start(
+            &session,
+            json!({"command":"for i in 1 2 3 4 5 6; do echo line$i; sleep 1; done"}),
+        )
+        .await;
+    let mut after = 0;
+    let mut seen = String::new();
+    let mut batches_while_running = 0;
+    loop {
+        let page = client
+            .call(
+                "get_execution_logs",
+                json!({"executionId":id,"after":after,"limit":20}),
+            )
+            .await;
+        let text = logs_text(&page);
+        if !text.is_empty() && page["status"] == "running" {
+            batches_while_running += 1;
+        }
+        seen.push_str(&text);
+        if let Some(next) = page["nextAfter"].as_i64() {
+            after = next;
+        }
+        if page["status"] != "running" && page["nextAfter"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(700)).await;
+    }
+    evidence("incremental batches while running", batches_while_running);
+    assert!(batches_while_running >= 2, "{batches_while_running}");
+    assert_eq!(
+        seen,
+        (1..=6).map(|i| format!("line{i}\n")).collect::<String>()
+    );
+    // A terminal: input is typed, interrupt is Ctrl-C.
+    let terminal = client
+        .start(
+            &session,
+            json!({"command":"printf 'name? '; read name; echo \"hello $name\"; sleep 300","pty":true,
+                "timeoutSeconds":600}),
+        )
+        .await;
+    eventually("prompt", 10, || async {
+        client
+            .call("get_execution", json!({"executionId":terminal}))
+            .await["logTail"]
+            .as_str()
+            .unwrap()
+            .contains("name?")
+    })
+    .await;
+    client
+        .call(
+            "send_execution_input",
+            json!({"executionId":terminal,"data":"world\n"}),
+        )
+        .await;
+    eventually("echo", 10, || async {
+        client
+            .call("get_execution", json!({"executionId":terminal}))
+            .await["logTail"]
+            .as_str()
+            .unwrap()
+            .contains("hello world")
+    })
+    .await;
+    client
+        .call(
+            "send_execution_input",
+            json!({"executionId":terminal,"signal":"interrupt"}),
+        )
+        .await;
+    let ended = client.wait(&terminal).await;
+    evidence("terminal after interrupt", &ended);
+    assert_eq!(ended["status"], "completed");
+    assert_ne!(ended["exitCode"], 0);
+    assert_eq!(ended["pty"], true);
+    // Not a terminal: no input; a signal still reaches it.
+    let plain = client
+        .start(
+            &session,
+            json!({"command":"sleep 300","timeoutSeconds":600}),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        client
+            .refused(
+                "send_execution_input",
+                json!({"executionId":plain,"data":"x\n"}),
+            )
+            .await,
+        "no_terminal"
+    );
+    client
+        .call(
+            "send_execution_input",
+            json!({"executionId":plain,"signal":"interrupt"}),
+        )
+        .await;
+    let ended = client.wait(&plain).await;
+    assert_eq!(ended["exitCode"], 130, "{ended}");
+    // The time limit is enforced on the device.
+    let slow = client
+        .start(&session, json!({"command":"sleep 30","timeoutSeconds":2}))
+        .await;
+    let slow = client.wait(&slow).await;
+    assert_eq!(slow["status"], "timed_out");
+    // A sandbox-only limit does not apply: a native command may run up to a day.
+    let long = client
+        .start(&session, json!({"command":"true","timeoutSeconds":86400}))
+        .await;
+    assert_eq!(client.wait(&long).await["status"], "completed");
+    assert_eq!(device.stop().await, Exit::Stopped);
+}
+
+async fn large_responses_are_processed_and_read_on_the_device() {
+    let (server, http) = start(true).await;
+    let repo = http.new_repo();
+    let client = owner(&http, &repo);
+    let mut device = Device::setup(&http, &repo.owner, &[&repo.key]).await;
+    let path = device.share("app", &repo.key, true, false, true);
+    device.start();
+    online(&client, &device.id).await;
+    let serving = client.open(&device.id, "app").await;
+    let working = client.open(&device.id, "app").await;
+    // A local HTTP service answering with 50 MB of JSON.
+    std::fs::create_dir_all(path.join("served")).unwrap();
+    let items: Vec<String> = (0..400_000)
+        .map(|n| {
+            format!(
+                "{{\"id\":{n},\"name\":\"item-{n:08}\",\"payload\":\"{}\"}}",
+                "x".repeat(96)
+            )
+        })
+        .collect();
+    let body = format!("{{\"items\":[{}]}}", items.join(","));
+    assert!(body.len() > 50_000_000, "{}", body.len());
+    std::fs::write(path.join("served/big.json"), &body).unwrap();
+    let port = {
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        socket.local_addr().unwrap().port()
+    };
+    let service = client
+        .start(
+            &serving,
+            json!({"command":format!("exec python3 -m http.server {port} --bind 127.0.0.1 --directory served"),
+                "timeoutSeconds":600}),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let script = format!(
+        "python3 - <<'EOF'\n\
+import json, urllib.request\n\
+data = urllib.request.urlopen('http://127.0.0.1:{port}/big.json').read()\n\
+open('response.json', 'wb').write(data)\n\
+items = json.loads(data)['items']\n\
+print('bytes', len(data), 'items', len(items), 'last', items[-1]['name'])\n\
+EOF"
+    );
+    let processed = client.run(&working, &script).await;
+    evidence("processed locally", &processed);
+    assert_eq!(processed["status"], "completed", "{processed}");
+    let text = processed["logTail"].as_str().unwrap();
+    assert!(
+        text.contains(&format!(
+            "bytes {} items 400000 last item-00399999",
+            body.len()
+        )),
+        "{text}"
+    );
+    // What crossed the network is the answer, not the response.
+    assert!(processed["logBytes"].as_i64().unwrap() < 200);
+    // The saved response is read in parts where it is.
+    let first = client
+        .call(
+            "read_workspace_file_range",
+            json!({"workspaceId":working,"path":"response.json","length":131072,"wholeHash":true}),
+        )
+        .await;
+    assert_eq!(first["size"], body.len(), "{first}");
+    assert_eq!(first["length"], 131_072);
+    assert_eq!(first["eof"], false);
+    assert_eq!(
+        first["sha256"],
+        fullrepo_runner::protocol::sha256_hex(body.as_bytes())
+    );
+    assert!(first["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("{\"items\":[{\"id\":0,"));
+    let last = client
+        .call(
+            "read_workspace_file_range",
+            json!({"workspaceId":working,"path":"response.json","offset":body.len() - 100,"length":1000}),
+        )
+        .await;
+    assert_eq!(last["eof"], true);
+    assert_eq!(last["text"].as_str().unwrap(), &body[body.len() - 100..]);
+    // Output beyond the log limit stays on the device, readable by range.
+    let printed = client
+        .start(
+            &working,
+            json!({"command":"head -c 3000000 response.json","maxOutputBytes":65536}),
+        )
+        .await;
+    let printed = client.wait(&printed).await;
+    assert_eq!(printed["status"], "completed");
+    assert_eq!(printed["logTruncated"], true);
+    assert!(printed["logBytes"].as_i64().unwrap() <= 65536);
+    assert_eq!(printed["outputOnDevice"]["stdoutBytes"], 3_000_000);
+    let part = client
+        .call(
+            "read_execution_output",
+            json!({"executionId":printed["id"],"offset":2_900_000,"length":131072}),
+        )
+        .await;
+    evidence(
+        "output range",
+        json!({"offset":part["offset"],"length":part["length"],"size":part["size"],"complete":part["complete"]}),
+    );
+    assert_eq!(part["size"], 3_000_000);
+    assert_eq!(part["length"], 100_000);
+    assert_eq!(part["eof"], true);
+    assert_eq!(part["text"].as_str().unwrap(), &body[2_900_000..3_000_000]);
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT coalesce(sum(length(text)),0) FROM fullrepo_execution_logs WHERE execution_id=$1",
+    )
+    .bind(printed["id"].as_str().unwrap())
+    .fetch_one(&server.state.pool)
+    .await
+    .unwrap();
+    evidence("log bytes stored on the server for 3 MB of output", stored);
+    assert!(stored <= 65536);
+    client
+        .call("cancel_execution", json!({"executionId":service}))
+        .await;
+    assert_eq!(client.wait(&service).await["status"], "cancelled");
+    assert_eq!(device.stop().await, Exit::Stopped);
+}
+
+async fn restarts_and_disconnections_recover_or_report_commands() {
+    let (server, http) = start(true).await;
+    let repo = http.new_repo();
+    let client = owner(&http, &repo);
+    let mut device = Device::setup(&http, &repo.owner, &[&repo.key]).await;
+    let path = device.share("app", &repo.key, true, true, true);
+    device.start();
+    online(&client, &device.id).await;
+    let session = client.open(&device.id, "app").await;
+
+    // The agent disappears (crash, lost connection) and comes back: the command went on.
+    let id = client
+        .start(
+            &session,
+            json!({"command":"echo start; sleep 3; echo $$ >> runs.txt; echo done"}),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    device.crash().await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    device.start();
+    let state = client.wait(&id).await;
+    evidence("after an agent restart", &state);
+    assert_eq!(state["status"], "completed", "{state}");
+    assert_eq!(state["recovered"], true);
+    let text = all_logs(&client, &id).await;
+    assert!(
+        text.contains("start\n") && text.contains("done\n"),
+        "{text}"
+    );
+
+    // Away longer than the lease: lost first, then taken back when the device reports it.
+    online(&client, &device.id).await;
+    let id = client
+        .start(&session, json!({"command":"sleep 4; echo late"}))
+        .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    device.crash().await;
+    sqlx::query("UPDATE fullrepo_executions SET lease_expires_at=now() AT TIME ZONE 'UTC' - interval '1 minute' WHERE id=$1")
+        .bind(&id)
+        .execute(&server.state.pool)
+        .await
+        .unwrap();
+    fullrepo_server::runners::tick(&server.state).await.unwrap();
+    let lost = client
+        .call("get_execution", json!({"executionId":id}))
+        .await;
+    assert_eq!(lost["status"], "lost");
+    device.start();
+    online(&client, &device.id).await;
+    eventually("taken back", 15, || async {
+        client
+            .call("get_execution", json!({"executionId":id}))
+            .await["status"]
+            != "lost"
+    })
+    .await;
+    let state = client.wait(&id).await;
+    evidence("lost, then recovered", &state);
+    assert_eq!(state["status"], "completed", "{state}");
+    assert_eq!(state["recovered"], true);
+    assert!(all_logs(&client, &id).await.contains("late\n"));
+
+    // Stopped on the device: interrupted, and never run again.
+    online(&client, &device.id).await;
+    let id = client
+        .start(
+            &session,
+            json!({"command":"echo once >> interrupted.txt; sleep 60","timeoutSeconds":600}),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(device.stop().await, Exit::Stopped);
+    device.start();
+    let state = client.wait(&id).await;
+    evidence("stopped on the device", &state);
+    assert_eq!(state["status"], "interrupted", "{state}");
+    // A terminal does not survive a restart either.
+    online(&client, &device.id).await;
+    let terminal = client
+        .start(&session, json!({"command":"sleep 60","pty":true}))
+        .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    device.crash().await;
+    device.start();
+    let state = client.wait(&terminal).await;
+    assert_eq!(state["status"], "interrupted", "{state}");
+
+    // The host went down: no supervisor, no exit status. Lost, never repeated.
+    online(&client, &device.id).await;
+    let id = client
+        .start(
+            &session,
+            json!({"command":"echo once >> lost.txt; sleep 60","timeoutSeconds":600}),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    device.crash().await;
+    let run = device.runs().join(&id);
+    for file in ["supervisor", "pgid"] {
+        let pid: i32 = std::fs::read_to_string(run.join(file))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        unsafe {
+            libc::kill(if file == "pgid" { -pid } else { pid }, libc::SIGKILL);
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let _ = std::fs::remove_file(run.join("exit.json"));
+    device.start();
+    let state = client.wait(&id).await;
+    evidence("host went down", &state);
+    assert_eq!(state["status"], "lost", "{state}");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for file in ["runs.txt", "interrupted.txt", "lost.txt"] {
+        let lines = std::fs::read_to_string(path.join(file))
+            .unwrap()
+            .lines()
+            .count();
+        assert_eq!(lines, 1, "{file} ran {lines} times");
+    }
+    assert_eq!(device.stop().await, Exit::Stopped);
+}
+
+async fn duplicates_strangers_and_unshared_capabilities_are_refused() {
+    let (_server, http) = start(true).await;
+    let repo = http.new_repo();
+    let other = http.new_repo_for(&repo.owner, json!({}));
+    let client = owner(&http, &repo);
+    let mut device = Device::setup(&http, &repo.owner, &[&repo.key, &other.key]).await;
+    let path = device.share("app", &repo.key, true, false, true);
+    device.share("docs", &repo.key, false, false, false);
+    device.start();
+    online(&client, &device.id).await;
+    let session = client.open(&device.id, "app").await;
+    // The same request twice starts one command.
+    let request =
+        json!({"workspaceId":session,"command":"echo run >> dup.txt","idempotencyKey":"once"});
+    let first = client.call("start_execution", request.clone()).await;
+    let second = client.call("start_execution", request).await;
+    assert_eq!(first["id"], second["id"]);
+    client.wait(first["id"].as_str().unwrap()).await;
+    assert_eq!(
+        std::fs::read_to_string(path.join("dup.txt")).unwrap(),
+        "run\n"
+    );
+    // A second command while one runs in the session.
+    let busy = client.start(&session, json!({"command":"sleep 5"})).await;
+    assert_eq!(
+        client
+            .refused(
+                "start_execution",
+                json!({"workspaceId":session,"command":"true"})
+            )
+            .await,
+        "execution_running"
+    );
+    client
+        .call("cancel_execution", json!({"executionId":busy}))
+        .await;
+    // Projects allow only what their owner shared.
+    let docs = client.open(&device.id, "docs").await;
+    assert_eq!(
+        client
+            .refused(
+                "start_execution",
+                json!({"workspaceId":docs,"command":"true"})
+            )
+            .await,
+        "not_authorized"
+    );
+    assert_eq!(
+        client
+            .refused(
+                "write_workspace_file",
+                json!({"workspaceId":docs,"path":"x.txt","content":"x"}),
+            )
+            .await,
+        "not_authorized"
+    );
+    assert_eq!(
+        client
+            .refused(
+                "start_execution",
+                json!({"workspaceId":session,"command":"true","pty":true}),
+            )
+            .await,
+        "not_authorized"
+    );
+    // A project belongs to the repository it was shared for.
+    let elsewhere = Mcp {
+        repo: other.key.clone(),
+        ..client.clone()
+    };
+    assert_eq!(
+        elsewhere
+            .refused(
+                "create_workspace",
+                json!({"runnerId":device.id,"project":"app"})
+            )
+            .await,
+        "project_not_allowed"
+    );
+    assert_eq!(
+        client
+            .refused(
+                "create_workspace",
+                json!({"runnerId":device.id,"project":"nope"})
+            )
+            .await,
+        "project_not_found"
+    );
+    // Another user, even with push permission on the repository, never reaches this device.
+    let (_, stranger) = member(&http, &repo);
+    let theirs = stranger.call("list_runners", json!({})).await;
+    assert!(theirs["runners"].as_array().unwrap().is_empty(), "{theirs}");
+    assert_eq!(
+        stranger
+            .refused(
+                "create_workspace",
+                json!({"runnerId":device.id,"project":"app"})
+            )
+            .await,
+        "runner_not_found"
+    );
+    assert_eq!(
+        stranger
+            .refused(
+                "read_workspace_file",
+                json!({"workspaceId":session,"path":"README.md"})
+            )
+            .await,
+        "workspace_not_found"
+    );
+    assert_eq!(
+        stranger
+            .refused("get_execution", json!({"executionId":first["id"]}))
+            .await,
+        "execution_not_found"
+    );
+    // Another user's device cannot be used by this one either.
+    let (stranger_user, stranger_client) = member(&http, &repo);
+    let mut theirs = Device::setup(&http, &stranger_user, &[&repo.key]).await;
+    theirs.share("app", &repo.key, true, false, true);
+    theirs.start();
+    online(&stranger_client, &theirs.id).await;
+    assert_eq!(
+        client
+            .refused(
+                "create_workspace",
+                json!({"runnerId":theirs.id,"project":"app"})
+            )
+            .await,
+        "runner_not_found"
+    );
+    assert_eq!(theirs.stop().await, Exit::Stopped);
+    assert_eq!(device.stop().await, Exit::Stopped);
+}
+
+async fn the_device_owner_ends_sessions_and_unshares_projects() {
+    let (_server, http) = start(true).await;
+    let repo = http.new_repo();
+    let client = owner(&http, &repo);
+    let mut device = Device::setup(&http, &repo.owner, &[&repo.key]).await;
+    let path = device.share("app", &repo.key, true, false, true);
+    device.share("lib", &repo.key, true, false, true);
+    device.start();
+    online(&client, &device.id).await;
+    let session = client.open(&device.id, "app").await;
+    let running = client
+        .start(
+            &session,
+            json!({"command":"sleep 120","timeoutSeconds":600}),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // `fr agent end-sessions`.
+    std::fs::write(device.state.join(native::TERMINATE_REQUEST), b"").unwrap();
+    let ended = client.wait(&running).await;
+    evidence("ended on the device", &ended);
+    assert_eq!(ended["status"], "cancelled", "{ended}");
+    eventually("session gone", 20, || async {
+        client
+            .call("get_workspace", json!({"workspaceId":session}))
+            .await["status"]
+            != "ready"
+    })
+    .await;
+    assert!(path.join("README.md").exists());
+    // `fr agent unshare lib`: no longer offered, its sessions end.
+    online(&client, &device.id).await;
+    let lib = client.open(&device.id, "lib").await;
+    device.unshare("lib");
+    eventually("lib unshared", 20, || async {
+        let listed = client.call("list_runners", json!({})).await;
+        listed["runners"][0]["projects"]
+            .as_array()
+            .is_some_and(|projects| projects.len() == 1)
+    })
+    .await;
+    eventually("lib session ended", 20, || async {
+        client
+            .call("get_workspace", json!({"workspaceId":lib}))
+            .await["status"]
+            != "ready"
+    })
+    .await;
+    // Revoking the device ends it; the files stay.
+    let owner_jwt = repo.owner.jwt();
+    let device_id = device.id.clone();
+    let http2 = http.clone();
+    blocking(move || {
+        http2
+            .req("DELETE", &format!("/api/runners/{device_id}"))
+            .auth(&owner_jwt)
+            .send()
+            .expect(204);
+    })
+    .await;
+    assert_eq!(device.exit().await, Exit::Revoked);
+    assert!(path.join("README.md").exists() && path.join("src/main.py").exists());
+}
+
+/// Saves a picture as acceptance evidence when `FULLREPO_EVIDENCE_DIR` is set.
+fn keep_picture(name: &str, image: &(String, Vec<u8>)) {
+    if let Some(dir) = std::env::var_os("FULLREPO_EVIDENCE_DIR") {
+        let extension = if image.0 == "image/png" { "png" } else { "jpg" };
+        std::fs::write(
+            PathBuf::from(dir).join(format!("{name}.{extension}")),
+            &image.1,
+        )
+        .unwrap();
+    }
+}
+
+/// S4: the browser workflow an AI client follows, through MCP, with the real agent, a real dev
+/// server started as a native command and Playwright's Chromium on this machine. Needs
+/// `FULLREPO_AGENT_BROWSER_DIR` (a directory with `node_modules/playwright`, as
+/// `fr agent browser install` makes); skipped without it.
+async fn a_browser_on_the_device_finds_a_visual_fault_and_verifies_the_fix() {
+    let Some(modules) = std::env::var_os("FULLREPO_AGENT_BROWSER_DIR") else {
+        println!("skipped: FULLREPO_AGENT_BROWSER_DIR is not set");
+        return;
+    };
+    assert!(PathBuf::from(modules)
+        .join("node_modules/playwright")
+        .is_dir());
+    let (_server, http) = start(true).await;
+    let repo = http.new_repo();
+    let client = owner(&http, &repo);
+    let mut device = Device::setup(&http, &repo.owner, &[&repo.key]).await;
+    let path = device.share_web_app("web", &repo.key, true);
+    device.share_web_app("no-browser", &repo.key, false);
+    device.start();
+    let listed = online(&client, &device.id).await;
+    let web = listed["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|project| project["name"] == "web")
+        .unwrap();
+    assert_eq!(web["browser"], true);
+    let session = client.open(&device.id, "web").await;
+
+    // The project's dev server, started like any native command, on a free loopback port.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let server = client
+        .start(
+            &session,
+            json!({"command":format!("exec python3 -m http.server {port} --bind 127.0.0.1"),
+                "timeoutSeconds":600}),
+        )
+        .await;
+    let url = format!("http://127.0.0.1:{port}/");
+    eventually("dev server", 20, || {
+        let url = url.clone();
+        async move {
+            blocking(move || std::net::TcpStream::connect(url[7..url.len() - 1].to_owned()).is_ok())
+                .await
+        }
+    })
+    .await;
+
+    // 1. Open it and look.
+    let (opened, picture) = client
+        .browser(
+            "browser_navigate",
+            json!({"workspaceId":session,"url":url,"screenshot":true}),
+        )
+        .await;
+    evidence("navigate", &opened);
+    assert_eq!(opened["status"], 200);
+    assert_eq!(opened["title"], "Lumen Notes: plans");
+    assert_eq!(opened["viewport"]["name"], "desktop");
+    assert_eq!(opened["consoleErrors"], 2, "{opened}");
+    assert_eq!(opened["failedRequests"], 1, "{opened}");
+    let picture = picture.expect("a picture");
+    assert_eq!(picture.0, "image/png");
+    assert_eq!(&picture.1[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(opened["screenshot"]["width"], 1280);
+    assert_eq!(opened["screenshot"]["height"], 800);
+    let kept = PathBuf::from(opened["screenshot"]["path"].as_str().unwrap());
+    assert!(
+        kept.starts_with(&device.state),
+        "full screenshot kept on the device: {kept:?}"
+    );
+    assert_eq!(std::fs::read(&kept).unwrap(), picture.1);
+    keep_picture("01-desktop-before", &picture);
+
+    // 2. The page's text says nothing is wrong; the layout shows white on white.
+    let (aria, none) = client
+        .browser(
+            "browser_inspect",
+            json!({"workspaceId":session,"mode":"aria"}),
+        )
+        .await;
+    assert!(none.is_none());
+    assert!(aria["text"]
+        .as_str()
+        .unwrap()
+        .contains("button \"Start free trial\""));
+    let (layout, _) = client
+        .browser(
+            "browser_inspect",
+            json!({"workspaceId":session,"mode":"layout","selector":".cta"}),
+        )
+        .await;
+    evidence("cta before", &layout["elements"][0]);
+    let style = &layout["elements"][0]["style"];
+    assert_eq!(style["color"], style["background"]);
+
+    // 3. Console and network explain the two errors.
+    let (console, _) = client
+        .browser(
+            "browser_console",
+            json!({"workspaceId":session,"levels":["error","pageerror"]}),
+        )
+        .await;
+    assert_eq!(console["entries"].as_array().unwrap().len(), 2, "{console}");
+    assert!(console.to_string().contains("Announcement failed to load"));
+    let (failed, _) = client
+        .browser(
+            "browser_network",
+            json!({"workspaceId":session,"failedOnly":true,"headers":true}),
+        )
+        .await;
+    evidence("failed requests", &failed["entries"]);
+    let request = &failed["entries"][0];
+    assert_eq!(request["status"], 404);
+    assert!(request["url"]
+        .as_str()
+        .unwrap()
+        .ends_with("/api/announcement.json"));
+    let (body, _) = client
+        .browser(
+            "browser_network",
+            json!({"workspaceId":session,"bodyOf":request["seq"]}),
+        )
+        .await;
+    assert!(body["text"].as_str().unwrap().contains("404"), "{body}");
+
+    // 4. Mobile: the plans overflow the screen.
+    let (mobile, picture) = client
+        .browser(
+            "browser_screenshot",
+            json!({"workspaceId":session,"viewport":"mobile"}),
+        )
+        .await;
+    assert_eq!(mobile["viewport"]["name"], "mobile");
+    assert_eq!(mobile["viewport"]["mobile"], true);
+    keep_picture("02-mobile-before", &picture.expect("a mobile picture"));
+    let (plans, _) = client
+        .browser(
+            "browser_inspect",
+            json!({"workspaceId":session,"mode":"layout","selector":".plans"}),
+        )
+        .await;
+    evidence("mobile page before", &plans["page"]);
+    assert_eq!(plans["page"]["horizontalOverflow"], true);
+
+    // 5. Fix the source, reload, verify: the button is readable, the plans fit.
+    let css = client
+        .call(
+            "read_workspace_file",
+            json!({"workspaceId":session,"path":"styles.css"}),
+        )
+        .await;
+    client
+        .call(
+            "edit_workspace_file",
+            json!({"workspaceId":session,"path":"styles.css","expectedHash":css["hash"],"edits":[
+                {"oldText":".cta { background: var(--brand-fg);","newText":".cta { background: var(--brand);"},
+                {"oldText":"grid-template-columns: repeat(3, 320px);","newText":"grid-template-columns: repeat(auto-fit, minmax(240px, 320px));"}]}),
+        )
+        .await;
+    assert!(std::fs::read_to_string(path.join("styles.css"))
+        .unwrap()
+        .contains("background: var(--brand);"));
+    let (reloaded, picture) = client
+        .browser(
+            "browser_navigate",
+            json!({"workspaceId":session,"reload":true,"screenshot":true}),
+        )
+        .await;
+    assert_eq!(reloaded["viewport"]["name"], "mobile", "the viewport stays");
+    keep_picture("03-mobile-after", &picture.expect("a picture"));
+    let (plans, _) = client
+        .browser(
+            "browser_inspect",
+            json!({"workspaceId":session,"mode":"layout","selector":".plans"}),
+        )
+        .await;
+    assert_eq!(plans["page"]["horizontalOverflow"], false, "{plans}");
+    let (desktop, picture) = client
+        .browser(
+            "browser_navigate",
+            json!({"workspaceId":session,"viewport":"desktop","screenshot":true}),
+        )
+        .await;
+    assert_eq!(desktop["viewport"]["width"], 1280);
+    keep_picture("04-desktop-after", &picture.expect("a picture"));
+    let (layout, _) = client
+        .browser(
+            "browser_inspect",
+            json!({"workspaceId":session,"mode":"layout","selector":".cta"}),
+        )
+        .await;
+    evidence("cta after", &layout["elements"][0]["style"]);
+    let style = &layout["elements"][0]["style"];
+    assert_ne!(style["color"], style["background"]);
+    assert_eq!(style["background"], "rgb(79, 70, 229)");
+
+    // 6. Interaction, an element picture and a full page.
+    let (clicked, _) = client
+        .browser(
+            "browser_interact",
+            json!({"workspaceId":session,"action":"click","role":"button","name":"Start free trial"}),
+        )
+        .await;
+    assert_eq!(clicked["action"], "click");
+    let (_, picture) = client
+        .browser(
+            "browser_screenshot",
+            json!({"workspaceId":session,"selector":".plan.featured"}),
+        )
+        .await;
+    keep_picture("05-element", &picture.expect("an element picture"));
+    let (full, picture) = client
+        .browser(
+            "browser_screenshot",
+            json!({"workspaceId":session,"fullPage":true}),
+        )
+        .await;
+    assert!(picture.is_some(), "{full}");
+    assert_eq!(
+        client
+            .refused(
+                "browser_interact",
+                json!({"workspaceId":session,"action":"click","selector":"#missing"}),
+            )
+            .await,
+        "action_timeout"
+    );
+
+    // 7. Limits: other origins, a project without a browser, unknown arguments.
+    assert_eq!(
+        client
+            .refused(
+                "browser_navigate",
+                json!({"workspaceId":session,"url":"https://example.com/"}),
+            )
+            .await,
+        "origin_not_allowed"
+    );
+    assert_eq!(
+        client
+            .refused(
+                "browser_navigate",
+                json!({"workspaceId":session,"url":"file:///etc/hosts"}),
+            )
+            .await,
+        "invalid_request"
+    );
+    let plain = client.open(&device.id, "no-browser").await;
+    assert_eq!(
+        client
+            .refused("browser_navigate", json!({"workspaceId":plain,"url":url}))
+            .await,
+        "not_authorized"
+    );
+    let (stranger, stranger_client) = member(&http, &repo);
+    let _ = stranger;
+    let error = stranger_client
+        .refused("browser_screenshot", json!({"workspaceId":session}))
+        .await;
+    assert_eq!(error, "workspace_not_found", "another user's session");
+
+    // 8. Ending the session closes its browser.
+    let profile = device.state.join("browser/profiles/web");
+    assert!(profile.is_dir());
+    let running = || {
+        let profile = profile.clone();
+        async move {
+            blocking(move || {
+                std::process::Command::new("pgrep")
+                    .args(["-f", &profile.to_string_lossy()])
+                    .output()
+                    .map(|output| !output.stdout.is_empty())
+                    .unwrap_or(false)
+            })
+            .await
+        }
+    };
+    assert!(running().await, "Chromium runs with the project's profile");
+    client
+        .call("cancel_execution", json!({"executionId":server}))
+        .await;
+    client
+        .call("destroy_workspace", json!({"workspaceId":session}))
+        .await;
+    eventually("browser closed with the session", 15, || async {
+        !running().await
+    })
+    .await;
+    client
+        .call("destroy_workspace", json!({"workspaceId":plain}))
+        .await;
+    assert_eq!(device.stop().await, Exit::Stopped);
+}
+
+/// A project with a browser for the test application `fixtures/browser-app.mjs`.
+fn share_browser_project(device: &Device, name: &str, repository: &str) -> PathBuf {
+    let path = device.projects.path().join(name);
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("README.md"), "browser checks\n").unwrap();
+    let path = std::fs::canonicalize(path).unwrap();
+    let (mut config, _) = identity::load(&device.state).unwrap();
+    config.projects.insert(
+        name.into(),
+        Project {
+            path: path.clone(),
+            repository: repository.into(),
+            write: true,
+            exec: true,
+            pty: false,
+            browser: true,
+            browser_origins: Vec::new(),
+        },
+    );
+    identity::save(&config).unwrap();
+    path
+}
+
+async fn chromium_with(profile: &std::path::Path) -> bool {
+    let profile = profile.to_string_lossy().into_owned();
+    blocking(move || {
+        std::process::Command::new("pgrep")
+            .args(["-f", &profile])
+            .output()
+            .map(|output| !output.stdout.is_empty())
+            .unwrap_or(false)
+    })
+    .await
+}
+
+fn hits(port: u16) -> Value {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(stream, "GET /hits HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+    let mut text = String::new();
+    stream.read_to_string(&mut text).unwrap();
+    serde_json::from_str(text.split("\r\n\r\n").nth(1).unwrap()).unwrap()
+}
+
+/// S4 final checks: form actions end to end; the origin boundary for redirects, subresources,
+/// frames and WebSockets (a request that should be blocked must never reach the server);
+/// redaction of credentials in network logs; idle closing, screenshot retention, closing on
+/// end-sessions and on agent stop; the other engines named in `FULLREPO_TEST_ENGINES`.
+async fn browser_forms_origin_boundary_redaction_cleanup_and_engines() {
+    if std::env::var_os("FULLREPO_AGENT_BROWSER_DIR").is_none() {
+        println!("skipped: FULLREPO_AGENT_BROWSER_DIR is not set");
+        return;
+    }
+    // blocked.test reaches the test server inside Chromium only: a leak would be counted.
+    std::env::set_var(
+        "FULLREPO_AGENT_BROWSER_TEST_HOST_RULES",
+        "MAP blocked.test 127.0.0.1",
+    );
+    std::env::set_var("FULLREPO_AGENT_BROWSER_IDLE_SECONDS", "4");
+    std::env::set_var("FULLREPO_AGENT_BROWSER_SHOT_RETENTION_SECONDS", "4");
+    let (_server, http) = start(true).await;
+    let repo = http.new_repo();
+    let client = owner(&http, &repo);
+    let mut device = Device::setup(&http, &repo.owner, &[&repo.key]).await;
+    share_browser_project(&device, "forms", &repo.key);
+    share_browser_project(&device, "other", &repo.key);
+    device.start();
+    online(&client, &device.id).await;
+    let session = client.open(&device.id, "forms").await;
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let app =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browser-app.mjs");
+    let server = client
+        .start(
+            &session,
+            json!({"command":format!("exec node {} {port}", app.display()),"timeoutSeconds":900}),
+        )
+        .await;
+    eventually("test app", 20, || async move {
+        blocking(move || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()).await
+    })
+    .await;
+    let base = format!("http://127.0.0.1:{port}");
+    let nav = |url: String| json!({"workspaceId":session,"url":url});
+
+    // 1. Forms: fill, type, select, check, click; the page's own answer proves the values.
+    client
+        .browser("browser_navigate", nav(format!("{base}/form")))
+        .await;
+    for step in [
+        json!({"action":"fill","label":"Name","value":"Ada Lovelace"}),
+        json!({"action":"type","selector":"#notes","value":"hello there"}),
+        json!({"action":"select","label":"Plan","value":"team"}),
+        json!({"action":"check","label":"I agree"}),
+        json!({"action":"uncheck","label":"I agree"}),
+        json!({"action":"check","label":"I agree"}),
+        json!({"action":"click","role":"button","name":"Send"}),
+        json!({"action":"wait","selector":"#result:not(:empty)"}),
+    ] {
+        let mut request = step.clone();
+        request["workspaceId"] = json!(session);
+        let (done, _) = client.browser("browser_interact", request).await;
+        assert_eq!(done["action"], step["action"], "{done}");
+    }
+    let (result, _) = client
+        .browser(
+            "browser_inspect",
+            json!({"workspaceId":session,"mode":"text","selector":"#result"}),
+        )
+        .await;
+    let text = result["text"].as_str().unwrap();
+    evidence("form result", text);
+    assert!(
+        text.contains("received name=Ada Lovelace;notes=hello there;plan=team;terms=yes"),
+        "{text}"
+    );
+    let token = format!("ghp_{}", "a".repeat(36));
+    assert!(!text.contains(&token), "page text is redacted: {text}");
+
+    // 2. Redaction in network and console.
+    let (requests, _) = client
+        .browser(
+            "browser_network",
+            json!({"workspaceId":session,"urlContains":"/api/echo","headers":true}),
+        )
+        .await;
+    let echo = &requests["entries"][0];
+    evidence("echo request", echo);
+    for (headers, name) in [
+        ("requestHeaders", "authorization"),
+        ("requestHeaders", "x-api-key"),
+        ("requestHeaders", "x-session-id"),
+        ("requestHeaders", "cookie"),
+        ("responseHeaders", "set-cookie"),
+        ("responseHeaders", "x-auth-token"),
+    ] {
+        assert_eq!(
+            echo[headers][name], "[redacted]",
+            "{headers} {name}: {echo}"
+        );
+    }
+    let url = echo["url"].as_str().unwrap();
+    assert!(
+        url.contains("token=redacted")
+            && url.contains("code=redacted")
+            && url.contains("user=alice"),
+        "{url}"
+    );
+    let (body, _) = client
+        .browser(
+            "browser_network",
+            json!({"workspaceId":session,"bodyOf":echo["seq"]}),
+        )
+        .await;
+    let (console, _) = client
+        .browser("browser_console", json!({"workspaceId":session}))
+        .await;
+    let everything = format!("{requests}{body}{console}");
+    for secret in [
+        "query-secret-1",
+        "oauth-code-2",
+        "header-secret-3",
+        "key-secret-4",
+        "session-secret-5",
+        "cookie-secret-6",
+        "response-secret-7",
+        token.as_str(),
+    ] {
+        assert!(!everything.contains(secret), "{secret} leaked");
+    }
+    assert!(
+        body["text"].as_str().unwrap().contains("received name=Ada"),
+        "{body}"
+    );
+
+    // 3. Origin boundary: nothing reaches blocked.test, whichever way a page tries.
+    assert_eq!(
+        client
+            .refused("browser_navigate", nav("http://blocked.test/".into()))
+            .await,
+        "origin_not_allowed"
+    );
+    let (redirected, _) = client
+        .browser("browser_navigate", nav(format!("{base}/redirect-out")))
+        .await;
+    assert_eq!(redirected["url"], "about:blank", "{redirected}");
+    let (redirected, _) = client
+        .browser("browser_navigate", nav(format!("{base}/redirect-in")))
+        .await;
+    assert_eq!(
+        redirected["title"], "Landing",
+        "a redirect within loopback works"
+    );
+    client
+        .browser("browser_navigate", nav(format!("{base}/sub")))
+        .await;
+    client
+        .browser(
+            "browser_interact",
+            json!({"workspaceId":session,"action":"wait","selector":"#ws:not(:empty)"}),
+        )
+        .await;
+    let (sockets, _) = client
+        .browser(
+            "browser_inspect",
+            json!({"workspaceId":session,"mode":"text","selector":"#ws"}),
+        )
+        .await;
+    let sockets = sockets["text"].as_str().unwrap();
+    assert!(
+        sockets.contains("local:hello") && !sockets.contains("blocked:hello"),
+        "{sockets}"
+    );
+    let (blocked, _) = client
+        .browser(
+            "browser_console",
+            json!({"workspaceId":session,"levels":["blocked"]}),
+        )
+        .await;
+    let blocked = blocked.to_string();
+    for kind in [
+        "Request (image)",
+        "Request (script)",
+        "WebSocket",
+        "blocked.test",
+    ] {
+        assert!(blocked.contains(kind), "{kind} not reported: {blocked}");
+    }
+    let counted = hits(port);
+    evidence("server hits", &counted);
+    assert!(
+        counted
+            .as_object()
+            .unwrap()
+            .keys()
+            .all(|key| !key.starts_with("blocked.test")),
+        "{counted}"
+    );
+    assert_eq!(counted["127.0.0.1 ws"], 1, "{counted}");
+
+    // 4. Other engines (the same tools), as installed on this machine.
+    let engines = std::env::var("FULLREPO_TEST_ENGINES").unwrap_or_default();
+    for engine in engines.split(',').filter(|engine| !engine.is_empty()) {
+        let (opened, picture) = client
+            .browser(
+                "browser_navigate",
+                json!({"workspaceId":session,"url":format!("{base}/form"),"engine":engine,"screenshot":true,"viewport":"mobile"}),
+            )
+            .await;
+        evidence(&format!("engine {engine}"), &opened);
+        assert_eq!(opened["engine"], engine);
+        assert!(picture.is_some());
+        let profile = device
+            .state
+            .join(format!("browser/profiles/forms/{engine}"));
+        assert!(profile.is_dir(), "isolated profile per engine: {profile:?}");
+    }
+    let (back, _) = client
+        .browser(
+            "browser_navigate",
+            json!({"workspaceId":session,"url":format!("{base}/landing"),"engine":"chromium","viewport":"desktop"}),
+        )
+        .await;
+    assert_eq!(back["engine"], "chromium");
+    let unknown = {
+        let client = client.clone();
+        let session = session.clone();
+        blocking(move || {
+            client.result(
+                "browser_navigate",
+                json!({"workspaceId":session,"engine":"opera"}),
+            )
+        })
+        .await
+    };
+    assert_eq!(
+        unknown["error"]["code"], -32602,
+        "an unknown engine: {unknown}"
+    );
+
+    // 5. Screenshot retention and idle closing (both 4 s here; the agent reaps every 10 s).
+    let (shot, _) = client
+        .browser("browser_screenshot", json!({"workspaceId":session}))
+        .await;
+    let file = PathBuf::from(shot["screenshot"]["path"].as_str().unwrap());
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::metadata(file.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    let profile = device.state.join("browser/profiles/forms/chromium");
+    assert!(chromium_with(&profile).await);
+    eventually("idle browser closed", 40, || {
+        let profile = profile.clone();
+        async move { !chromium_with(&profile).await }
+    })
+    .await;
+    eventually("old screenshot deleted", 40, || {
+        let file = file.clone();
+        async move { !file.exists() }
+    })
+    .await;
+    let (reopened, _) = client
+        .browser("browser_navigate", nav(format!("{base}/landing")))
+        .await;
+    assert_eq!(reopened["title"], "Landing", "the next call opens it again");
+    std::env::set_var("FULLREPO_AGENT_BROWSER_IDLE_SECONDS", "3600");
+
+    // 6. fr agent end-sessions closes the browser; so does stopping the agent.
+    std::fs::write(device.state.join(native::TERMINATE_REQUEST), b"").unwrap();
+    eventually("browser closed on end-sessions", 40, || {
+        let profile = profile.clone();
+        async move { !chromium_with(&profile).await }
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await; // the agent reconnects after ending sessions
+    online(&client, &device.id).await;
+    let other = client.open(&device.id, "other").await;
+    client
+        .start(
+            &other,
+            json!({"command":format!("exec node {} {port}", app.display()),"timeoutSeconds":900}),
+        )
+        .await;
+    eventually("test app again", 20, || async move {
+        blocking(move || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()).await
+    })
+    .await;
+    client
+        .browser(
+            "browser_navigate",
+            json!({"workspaceId":other,"url":format!("{base}/landing")}),
+        )
+        .await;
+    let other_profile = device.state.join("browser/profiles/other/chromium");
+    assert!(chromium_with(&other_profile).await);
+    let _ = server;
+    assert_eq!(device.stop().await, Exit::Stopped);
+    eventually("browser closed with the agent", 20, || {
+        let profile = other_profile.clone();
+        async move { !chromium_with(&profile).await }
+    })
+    .await;
+    for name in [
+        "FULLREPO_AGENT_BROWSER_TEST_HOST_RULES",
+        "FULLREPO_AGENT_BROWSER_IDLE_SECONDS",
+        "FULLREPO_AGENT_BROWSER_SHOT_RETENTION_SECONDS",
+    ] {
+        std::env::remove_var(name);
+    }
+}

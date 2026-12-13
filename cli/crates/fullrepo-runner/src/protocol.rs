@@ -9,6 +9,13 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub const PROTOCOL: u32 = 1;
+
+/// The version this runner or agent reports to the server (and the server shows per device): the
+/// release build version (`FULLREPO_BUILD_VERSION`, S3.2), else the Cargo package version.
+pub const VERSION: &str = match option_env!("FULLREPO_BUILD_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => env!("CARGO_PKG_VERSION"),
+};
 pub const HEARTBEAT_SECONDS: u64 = 15;
 /// Without any message for this long the connection is dead.
 pub const DEAD_SECONDS: u64 = 45;
@@ -61,6 +68,86 @@ pub mod tool {
         CREATE, DESTROY, RECONCILE, READ, WRITE, EXEC, DELETE, LIST, SEARCH, MANIFEST, HASH,
         READ_MANY, UNPACK,
     ];
+    /// S3.1, native runners only: input or a signal for a running execution (`execution_id`,
+    /// `data`, `signal`).
+    pub const INPUT: &str = "exec.input";
+    /// S3.1, native runners only: a byte range of a file (`path`, `offset`, `length`).
+    pub const READ_RANGE: &str = "fs.read_range";
+    /// S3.1, native runners only: a byte range of an execution's full output, kept on the device
+    /// (`execution_id`, `stream`, `offset`, `length`).
+    pub const OUTPUT: &str = "exec.output";
+    /// S4, native runners only: one browser operation in the session's browser (`action` and its
+    /// arguments, see `native::browser`).
+    pub const BROWSER: &str = "browser.op";
+    pub const NATIVE: [&str; 4] = [INPUT, READ_RANGE, OUTPUT, BROWSER];
+}
+
+/// Capabilities of a native runner (S3.1): `backend:native` and one `project:` entry per shared
+/// directory, `project:<name>:<flags>:<repository key>` with flags from `read`, `write`, `exec`, `pty`
+/// and (S4) `browser`.
+pub const NATIVE_BACKEND: &str = "backend:native";
+
+/// A project name: what a device calls a shared directory.
+pub fn valid_project_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        && !name.starts_with('.')
+}
+
+/// A project as a native runner reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectCapability {
+    pub name: String,
+    pub repository: String,
+    pub write: bool,
+    pub exec: bool,
+    pub pty: bool,
+    /// S4: AI clients may drive a browser on the device for this project.
+    pub browser: bool,
+}
+
+impl ProjectCapability {
+    pub fn encode(&self) -> String {
+        let mut flags = vec!["read"];
+        if self.write {
+            flags.push("write");
+        }
+        if self.exec {
+            flags.push("exec");
+        }
+        if self.pty {
+            flags.push("pty");
+        }
+        if self.browser {
+            flags.push("browser");
+        }
+        format!(
+            "project:{}:{}:{}",
+            self.name,
+            flags.join(","),
+            self.repository
+        )
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        let rest = text.strip_prefix("project:")?;
+        let (name, rest) = rest.split_once(':')?;
+        let (flags, repository) = rest.split_once(':')?;
+        if !valid_project_name(name) || repository.is_empty() {
+            return None;
+        }
+        let flags: Vec<&str> = flags.split(',').collect();
+        Some(Self {
+            name: name.into(),
+            repository: repository.into(),
+            write: flags.contains(&"write"),
+            exec: flags.contains(&"exec"),
+            pty: flags.contains(&"pty"),
+            browser: flags.contains(&"browser"),
+        })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -424,6 +511,26 @@ mod tests {
             &proof
         )
         .is_err());
+    }
+
+    #[test]
+    fn project_capabilities_round_trip() {
+        let project = ProjectCapability {
+            name: "web-app".into(),
+            repository: "team:app".into(),
+            write: true,
+            exec: true,
+            pty: false,
+            browser: true,
+        };
+        assert_eq!(
+            project.encode(),
+            "project:web-app:read,write,exec,browser:team:app"
+        );
+        assert_eq!(ProjectCapability::parse(&project.encode()), Some(project));
+        assert!(ProjectCapability::parse("project:.hidden:read:x").is_none());
+        assert!(ProjectCapability::parse("project:a:read:").is_none());
+        assert!(ProjectCapability::parse("profile:python").is_none());
     }
 
     #[test]

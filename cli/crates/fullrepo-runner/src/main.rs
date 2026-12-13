@@ -62,6 +62,7 @@ async fn main() -> Result<()> {
                     hub,
                     token.trim(),
                     identity::Policy::default(),
+                    identity::SANDBOX,
                 )
             })
             .await??;
@@ -78,7 +79,7 @@ async fn main() -> Result<()> {
                 }
             });
             match agent::run(config, key, stop).await? {
-                Exit::Stopped => {}
+                Exit::Stopped | Exit::Detached => {}
                 Exit::Revoked => bail!("This runner was revoked; its workspaces were removed"),
                 Exit::Replaced => bail!("Another process runs with this identity"),
             }

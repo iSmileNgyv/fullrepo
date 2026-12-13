@@ -1,0 +1,104 @@
+
+== build server and release tool (release profile)
+fullrepo 0.2.0-beta.1 (beta): 3 artifacts verified
+fullrepo 0.2.0 (stable): 6 artifacts verified
+  PASS dist/0.2.0-beta.1 and dist/0.2.0 verify against manifest.json and SHA256SUMS
+
+== postgres, identity provider, server (downloads repository 'downloads', runners and native on)
+
+NOTICE:  extension "pg_trgm" already exists, skipping
+  /api/version: {"product":"fullrepo","version":"0.2.0","runnerProtocol":1,"minimumClient":"0.2.0-0","downloads":true}
+  PASS /api/version anonymous (product, version, runner protocol, minimum client, downloads flag)
+
+== downloads repository with release mode, publish 0.2.0-beta.1 and 0.2.0
+  Created release 0.2.0 (stable) in downloads
+    uploaded  fr-0.2.0-linux-arm64.tar.gz  e3b541733a7ec9855646f5cdf804a662931ef27298ed842dc98adc69c53a6d09
+    uploaded  fr-0.2.0-linux-x86_64.tar.gz  7e12fbec4b61ab260ed693efdae0994ff8c50e034084277775f37cf93829d515
+    uploaded  fr-0.2.0-macos-arm64.tar.gz  6cdd5b93297adcf01640dac3d386853637f414f220b914ddc3013bad2d4e18ee
+    uploaded  fr-0.2.0-macos-x86_64.tar.gz  dbb7339c00c30848a6ee61c3f00c0942af9ec59e1589cae188d4342c31d3d86b
+    uploaded  fr-0.2.0-windows-x86_64.tar.gz  10050aa84c2c5063883a20e1057f34d8e3d1eca774a4e731e0b77d7aae049a93
+    uploaded  fullrepo-vscode-0.5.0.vsix  eff91a7da9c4785170c3f4bff29e88b5ba72ed3c075088d6c8fd24d12c8dbaad
+    uploaded  SHA256SUMS  89e9a3afea347b701a72944e4f23177f12d7670ab46e3d1d6cfbccabb16bdb05
+  Published 0.2.0: http://localhost:61820/api/downloads/manifest?version=0.2.0
+  PASS publish 0.2.0-beta.1 (beta) and 0.2.0 (stable) with fullrepo-release; publishing again uploads nothing
+  PASS anonymous overview, manifest, resolve, every artifact byte-identical, shasum -c; repository API stays private
+
+== install.sh into a temporary HOME (beta channel)
+  Downloading fr-0.2.0-beta.1-macos-arm64.tar.gz (4680928 bytes) from http://localhost:61820
+  SHA-256 verified: c706d612d209e330fe88d7a73195fd58b52eee62c77d75ce6f86b51154faa298
+  tar: Failed to set default locale
+  Installed fr 0.2.0-beta.1 in /private/var/folders/tq/fsrzptbn4rxfw60j1lpjh2pm0000gn/T/fullrepo-s32.36dtDT/home/.local/bin (fullrepo is a link to fr).
+  Add /private/var/folders/tq/fsrzptbn4rxfw60j1lpjh2pm0000gn/T/fullrepo-s32.36dtDT/home/.local/bin to your PATH, for example: export PATH="/private/var/folders/tq/fsrzptbn4rxfw60j1lpjh2pm0000gn/T/fullrepo-s32.36dtDT/home/.local/bin:$PATH"
+  Next: fr login http://localhost:61820
+  PASS curl http://localhost:61820/install.sh | sh: fr 0.2.0-beta.1, SHA-256 verified, fullrepo -> fr, update settings written
+
+== credentials and a running native agent
+  PASS login, agent set up and running fr 0.2.0-beta.1; the server records the device version 0.2.0-beta.1
+
+== fr self-update: beta channel receives stable 0.2.0; the running command survives the agent restart
+  Installed : fr 0.2.0-beta.1 (macos arm64) at /private/var/folders/tq/fsrzptbn4rxfw60j1lpjh2pm0000gn/T/fullrepo-s32.36dtDT/home/.local/bin/fr
+  Server    : http://localhost:61820 runs 0.2.0 (runner protocol 1)
+  Available : fr 0.2.0 on stable
+  Build     : fr-0.2.0-macos-arm64.tar.gz (4682569 bytes)
+  Fits      : yes
+  State     : update available: fr self-update
+  Downloaded fr-0.2.0-macos-arm64.tar.gz (4682569 bytes), SHA-256 verified.
+  Updated fr 0.2.0-beta.1 → 0.2.0 in /private/var/folders/tq/fsrzptbn4rxfw60j1lpjh2pm0000gn/T/fullrepo-s32.36dtDT/home/.local/bin.
+  The previous binary is kept as /private/var/folders/tq/fsrzptbn4rxfw60j1lpjh2pm0000gn/T/fullrepo-s32.36dtDT/home/.local/bin/fr.previous (fr self-update --rollback).
+  The agent (process 5099) left; its running commands continue.
+  The agent runs (process 5175); log: /private/var/folders/tq/fsrzptbn4rxfw60j1lpjh2pm0000gn/T/fullrepo-s32.36dtDT/home/.fullrepo-agent/agent.log
+  command across the update: {"status":"completed","exitCode":0,"recovered":true,"logTail":"survived\n"}
+  PASS self-update 0.2.0-beta.1 -> 0.2.0: verified, fr.previous kept, agent restarted on 0.2.0, command ran once, credentials and agent configuration byte-identical
+  PASS self-update again: up to date
+
+== rollback and forward
+  Rolled back fr 0.2.0 → 0.2.0-beta.1; fr 0.2.0 is kept as /private/var/folders/tq/fsrzptbn4rxfw60j1lpjh2pm0000gn/T/fullrepo-s32.36dtDT/home/.local/bin/fr.previous.
+  The agent (process 5175) left; its running commands continue.
+  The agent runs (process 5241); log: /private/var/folders/tq/fsrzptbn4rxfw60j1lpjh2pm0000gn/T/fullrepo-s32.36dtDT/home/.fullrepo-agent/agent.log
+  PASS rollback to 0.2.0-beta.1 (agent follows), rollback again to 0.2.0; credentials untouched
+
+== downgrade, channels, compatibility
+  PASS downgrade refused without --allow-downgrade; --channel switches and is remembered
+
+== integrity: a tampered manifest or archive is refused and nothing changes
+  self-update: error: fr-0.2.0-macos-arm64.tar.gz: SHA-256 6cdd5b93297adcf01640dac3d386853637f414f220b914ddc3013bad2d4e18ee does not match the manifest (0000000000000000000000000000000000000000000000000000000000000000)
+  install.sh: fullrepo install: SHA-256 mismatch: 6cdd5b93297adcf01640dac3d386853637f414f220b914ddc3013bad2d4e18ee, expected 0000000000000000000000000000000000000000000000000000000000000000
+  PASS tampered manifest (self-update) and wrong checksum (install.sh) refused; binary unchanged, nothing left behind
+
+== withdraw 0.2.0: stable has nothing, beta falls back to 0.2.0-beta.1
+  PASS withdraw hides 0.2.0 (assets kept), publishing again restores it
+
+== VS Code extension artifact
+  PASS fullrepo-vscode-0.5.0.vsix is in the release and carries its minimum CLI version
+
+== Intel macOS build under Rosetta
+tar: Failed to set default locale
+  PASS macos-x86_64 fr runs under Rosetta: --version, init/add/commit, agent present
+
+== Linux containers (Debian bookworm): install.sh, fr, self-update, rollback
+  aarch64 glibc 2.36
+tar: Ignoring unknown extended header keyword 'LIBARCHIVE.xattr.com.apple.provenance'
+  OK
+  PASS linux/arm64: install.sh (0.2.0-beta.1), init/add/commit, agent present, self-update to 0.2.0, rollback
+  x86_64 glibc 2.36
+tar: Ignoring unknown extended header keyword 'LIBARCHIVE.xattr.com.apple.provenance'
+  OK
+  PASS linux/amd64: install.sh (0.2.0-beta.1), init/add/commit, agent present, self-update to 0.2.0, rollback
+
+S3.2 ACCEPTANCE OK (16)
+  - dist/0.2.0-beta.1 and dist/0.2.0 verify against manifest.json and SHA256SUMS
+  - /api/version anonymous (product, version, runner protocol, minimum client, downloads flag)
+  - publish 0.2.0-beta.1 (beta) and 0.2.0 (stable) with fullrepo-release; publishing again uploads nothing
+  - anonymous overview, manifest, resolve, every artifact byte-identical, shasum -c; repository API stays private
+  - curl http://localhost:61820/install.sh | sh: fr 0.2.0-beta.1, SHA-256 verified, fullrepo -> fr, update settings written
+  - login, agent set up and running fr 0.2.0-beta.1; the server records the device version 0.2.0-beta.1
+  - self-update 0.2.0-beta.1 -> 0.2.0: verified, fr.previous kept, agent restarted on 0.2.0, command ran once, credentials and agent configuration byte-identical
+  - self-update again: up to date
+  - rollback to 0.2.0-beta.1 (agent follows), rollback again to 0.2.0; credentials untouched
+  - downgrade refused without --allow-downgrade; --channel switches and is remembered
+  - tampered manifest (self-update) and wrong checksum (install.sh) refused; binary unchanged, nothing left behind
+  - withdraw hides 0.2.0 (assets kept), publishing again restores it
+  - fullrepo-vscode-0.5.0.vsix is in the release and carries its minimum CLI version
+  - macos-x86_64 fr runs under Rosetta: --version, init/add/commit, agent present
+  - linux/arm64: install.sh (0.2.0-beta.1), init/add/commit, agent present, self-update to 0.2.0, rollback
+  - linux/amd64: install.sh (0.2.0-beta.1), init/add/commit, agent present, self-update to 0.2.0, rollback

@@ -1317,7 +1317,7 @@ export const api = {
   updateRepository: (key: string, body: RepoUpdate) => put<RepositoryInfo>(`${repoBase(key)}`, body),
   deleteRepository: (key: string) => del(`${repoBase(key)}`),
   settings: (key: string) => json<RepoSettings>(`${repoBase(key)}/settings`),
-  updateSettings: (key: string, body: Partial<RepoSettings>) =>
+  updateSettings: (key: string, body: Partial<RepoSettings> & { deleteReleases?: boolean }) =>
     put<RepoSettings>(`${repoBase(key)}/settings`, body),
   taskIntegrations: () => json<TaskIntegration[]>('/api/task-integrations'),
   rules: (key: string) => json<{ rules: RepositoryRule[] }>(`${repoBase(key)}/rules`),

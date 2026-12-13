@@ -1,0 +1,24 @@
+S4.0 owner test C: ordinary ChatGPT Plus conversation, production get_image_probe (35a812c), 2026-12-13.
+Reported by the owner; verified here against the generator (image_probe.rs) and an independent Python
+recomputation from SHA-256("fullrepo-image-probe\n" + seed).
+
+Test 1  seed a9b84f55  variant content  size small (480x320)
+  ChatGPT answer : 2242 | TL blue triangle | TR green circle | BL purple triangle | BR yellow plus
+  Ground truth   : 2242 | TL blue triangle | TR green circle | BL purple triangle | BR yellow cross
+  PNG bytes      : reported 1376, generator 1376
+  Result         : PASS (number and all four corners; "plus" is the probe's cross)
+
+Test 2  seed d83af619  variant content  size screenshot (1280x800)
+  ChatGPT answer : 6026 | TL orange square | TR red circle | BL purple circle | BR purple circle
+  Ground truth   : 6026 | TL orange square | TR red circle | BL purple circle | BR purple circle
+  PNG bytes      : reported 159060, generator 159060
+  Result         : PASS
+
+Conditions (owner): only get_image_probe was called; no source code, answer endpoint, OCR, manual upload or
+external AI API. The model first received the result as serialized content and saw the picture once it
+explicitly forwarded the returned image into its visual context.
+
+Commands used for the check (2026-12-13, this Mac):
+  python3 -I -c '...sha256(b"fullrepo-image-probe\n"+seed)...'   -> answers above
+  temporary unit test calling image_probe::png / screenshot_png    -> sizes above (removed after the run)
+  a9b84f55: small 1376, screenshot 163117; d83af619: small 1450, screenshot 159060

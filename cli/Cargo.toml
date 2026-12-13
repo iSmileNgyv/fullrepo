@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["crates/fullrepo-core", "crates/fullrepo-remote", "crates/fullrepo-cli", "crates/fullrepo-server", "crates/fullrepo-runner", "crates/fullrepo-sandbox-helper"]
+members = ["crates/fullrepo-core", "crates/fullrepo-remote", "crates/fullrepo-cli", "crates/fullrepo-server", "crates/fullrepo-runner", "crates/fullrepo-sandbox-helper", "crates/fullrepo-release"]
 
 [workspace.package]
 edition = "2021"
-version = "0.1.0"
+version = "0.4.0"
 
 [profile.release]
 lto = "thin"

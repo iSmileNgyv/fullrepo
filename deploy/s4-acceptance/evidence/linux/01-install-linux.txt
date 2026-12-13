@@ -1,0 +1,28 @@
+
+added 2 packages in 12s
+npm notice
+npm notice New major version of npm available! 11.21.3 -> 12.2.3
+npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+npm notice To update run: npm install -g npm@12.2.3
+npm notice
+Downloading Chrome for Testing 160.0.8195.19 (playwright chromium v1259) from https://cdn.playwright.dev/builds/cft/160.0.8195.19/linux64/chrome-linux64.zip
+Chrome for Testing 160.0.8195.19 (playwright chromium v1259) downloaded to /work/ms-playwright/chromium-1259
+Downloading FFmpeg (playwright ffmpeg v1013) from https://cdn.playwright.dev/dbazure/download/playwright/builds/ffmpeg/1013/ffmpeg-linux.zip
+FFmpeg (playwright ffmpeg v1013) downloaded to /work/ms-playwright/ffmpeg-1013
+Downloading Chrome Headless Shell 160.0.8195.19 (playwright chromium-headless-shell v1259) from https://cdn.playwright.dev/builds/cft/160.0.8195.19/linux64/chrome-headless-shell-linux64.zip
+Chrome Headless Shell 160.0.8195.19 (playwright chromium-headless-shell v1259) downloaded to /work/ms-playwright/chromium_headless_shell-1259
+Downloading Firefox 162.0 (playwright firefox v1586) from https://cdn.playwright.dev/dbazure/download/playwright/builds/firefox/1586/firefox-ubuntu-24.04.zip
+Firefox 162.0 (playwright firefox v1586) downloaded to /work/ms-playwright/firefox-1586
+Downloading WebKit 27.2 (playwright webkit v2405) from https://cdn.playwright.dev/dbazure/download/playwright/builds/webkit/2405/webkit-ubuntu-24.04.zip
+WebKit 27.2 (playwright webkit v2405) downloaded to /work/ms-playwright/webkit-2405
+Installing Playwright 1.66.0 in /work/home/.fullrepo-agent/browser ...
+Installing chromium for Playwright ...
+Installing firefox for Playwright ...
+Installing webkit for Playwright ...
+On Linux the engines need system libraries; if one does not start, run as administrator: /work/home/.fullrepo-agent/browser/node_modules/.bin/playwright install-deps chromium firefox webkit
+Browser ready. Allow it per project: fr agent share --allow-browser
+Node.js    : v26.15.0 (/usr/local/bin/node)
+Playwright : 1.66.0 in /work/home/.fullrepo-agent/browser
+Chromium   : /work/ms-playwright/chromium-1259/chrome-linux64/chrome
+Firefox    : /work/ms-playwright/firefox-1586/firefox/firefox
+Webkit     : /work/ms-playwright/webkit-2405/pw_run.sh

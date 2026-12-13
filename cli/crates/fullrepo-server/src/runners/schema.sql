@@ -106,3 +106,20 @@ ALTER TABLE fullrepo_executions ADD COLUMN IF NOT EXISTS working_directory text;
 ALTER TABLE fullrepo_executions ADD COLUMN IF NOT EXISTS network varchar(16) NOT NULL DEFAULT 'none';
 ALTER TABLE fullrepo_executions ADD COLUMN IF NOT EXISTS env_names text[];      -- names only, never values
 ALTER TABLE fullrepo_executions ADD COLUMN IF NOT EXISTS network_usage jsonb;
+
+-- S3.1: native runners (docs/NATIVE-AGENT.md). A native workspace is a session on a directory the
+-- device's owner shared; executions may use a terminal, can be recovered after an agent restart
+-- and keep their full output on the device. Additive except the status list, which gains
+-- 'interrupted' (an older server reads it as an unknown status).
+ALTER TABLE fullrepo_workspaces ADD COLUMN IF NOT EXISTS project varchar(64);
+ALTER TABLE fullrepo_executions ADD COLUMN IF NOT EXISTS pty boolean NOT NULL DEFAULT false;
+ALTER TABLE fullrepo_executions ADD COLUMN IF NOT EXISTS recovered_at timestamp;
+ALTER TABLE fullrepo_executions ADD COLUMN IF NOT EXISTS output jsonb;
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT FROM pg_constraint WHERE conname='fullrepo_executions_status_s31'
+                   AND conrelid='fullrepo_executions'::regclass) THEN
+        ALTER TABLE fullrepo_executions DROP CONSTRAINT IF EXISTS fullrepo_executions_status_check;
+        ALTER TABLE fullrepo_executions ADD CONSTRAINT fullrepo_executions_status_s31 CHECK (status IN
+            ('running','completed','failed','timed_out','cancelled','lost','interrupted'));
+    END IF;
+END $$;

@@ -1,0 +1,10 @@
+Host lifehub (178.18.254.121, Ubuntu 24.04.4, shared production host), run frs31-20261212-d0fd, 2026-12-12.
+Created: /var/tmp/frs31-20261212-d0fd, build container frs31-20261212-d0fd-build (--rm, from the local rust:1-bookworm image, no pull),
+test container frs31-20261212-d0fd-pg (postgres:17-alpine, local image, --network none), system user frs3120261212d0fdt.
+Removed after the run: the test container, the user, the directory (evidence copied first). No other resource was touched or removed.
+
+Before/after comparison (containers with name, image, ID and state; image IDs; volumes; networks; users; running services):
+  containers, images, volumes, networks: identical (64 containers)
+  users: + aihubacc (uid 1001, /home/aihubacc), services: + user@1001.service
+    Not created by this run (its user was frs3120261212d0fdt, removed); added by another project on the host during
+    the run and left untouched.

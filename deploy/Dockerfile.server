@@ -1,6 +1,9 @@
 # syntax=docker/dockerfile:1
 # Build context: the repository root.
 FROM rust:1-bookworm AS builder
+# Release builds pass these (release/components.toml); GET /api/version reports them.
+ARG FULLREPO_BUILD_VERSION=""
+ARG FULLREPO_BUILD_COMMIT=""
 WORKDIR /src
 COPY cli/Cargo.toml cli/Cargo.lock ./
 COPY cli/crates/ crates/

@@ -40,12 +40,19 @@ pub struct RemoteConfig {
 }
 
 impl Repository {
-    /// Walk up from `start` to find a directory containing a `.fullrepo` directory.
+    /// Walk up from `start` to find a directory containing a `.fullrepo` directory. A `.fullrepo`
+    /// directory with no repository content is skipped: `~/.fullrepo` holds only the CLI's own
+    /// settings (`credentials.json`, `update.json`) and is not a repository.
     pub fn discover(start: &Path) -> Result<Self> {
         let start = std::fs::canonicalize(start).at(start)?;
         let mut cur: Option<&Path> = Some(&start);
         while let Some(d) = cur {
-            if d.join(VCS_DIR).is_dir() {
+            let vcs = d.join(VCS_DIR);
+            if vcs.is_dir()
+                && ["HEAD", "objects", "commits", "refs", "index"]
+                    .iter()
+                    .any(|entry| vcs.join(entry).exists())
+            {
                 return Self::open(d);
             }
             cur = d.parent();

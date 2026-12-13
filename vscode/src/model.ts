@@ -188,6 +188,33 @@ export function isFullrepoCliVersion(output: string): boolean {
     return /^(fullrepo|fr) \d/.test(output.trim());
 }
 
+/** `fr 0.2.0` → `0.2.0`. */
+export function cliVersion(output: string): string | undefined {
+    return /^(?:fullrepo|fr) (\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(output.trim())?.[1];
+}
+
+/** Semantic version order (`1.2.0-beta.1` < `1.2.0` < `1.10.0`); undefined for non-versions. */
+export function compareVersions(a: string, b: string): number | undefined {
+    const parse = (v: string) => /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(v.trim());
+    const x = parse(a), y = parse(b);
+    if (!x || !y) { return undefined; }
+    for (let i = 1; i <= 3; i++) {
+        const d = Number(x[i]) - Number(y[i]);
+        if (d !== 0) { return Math.sign(d); }
+    }
+    if (!x[4] || !y[4]) { return x[4] ? -1 : y[4] ? 1 : 0; }
+    const xs = x[4].split('.'), ys = y[4].split('.');
+    for (let i = 0; i < Math.max(xs.length, ys.length); i++) {
+        if (xs[i] === undefined) { return -1; }
+        if (ys[i] === undefined) { return 1; }
+        const xn = /^\d+$/.test(xs[i]), yn = /^\d+$/.test(ys[i]);
+        if (xn && yn && Number(xs[i]) !== Number(ys[i])) { return Math.sign(Number(xs[i]) - Number(ys[i])); }
+        if (xn !== yn) { return xn ? -1 : 1; }
+        if (xs[i] !== ys[i]) { return xs[i] < ys[i] ? -1 : 1; }
+    }
+    return 0;
+}
+
 /** `refs/remotes`-style names: `origin/feature/x` → `feature/x`. */
 export function remoteShortName(name: string): string {
     return name.replace(/^origin\//, '');

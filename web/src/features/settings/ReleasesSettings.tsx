@@ -1,7 +1,7 @@
 'use client'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api } from '../../lib/api'
+import { api, ApiError } from '../../lib/api'
 import type { RepoSettings } from '../../lib/api'
 import { useRepoCtx } from '../../components/RepoLayout'
 import { Badge, Box, Empty, ErrorBox, Spinner } from '../../components/ui'
@@ -11,7 +11,7 @@ const OPTIONS: { key: keyof RepoSettings; label: string; hint: string }[] = [
   {
     key: 'releaseEnabled',
     label: 'Release mode',
-    hint: 'The default branch only changes through merges. Turning this on or off deletes existing releases.',
+    hint: 'The default branch only changes through merges. Turning this on or off deletes existing releases (published ones must be withdrawn first).',
   },
   { key: 'taskRequired', label: 'Require a task for releases', hint: 'Releases must reference issue keys.' },
   { key: 'autoIncrement', label: 'Increment versions automatically', hint: 'Suggest the next version from the last release.' },
@@ -24,7 +24,22 @@ export default function ReleasesSettings() {
   const settings = useQuery({ queryKey: ['settings', key], queryFn: () => api.settings(key) })
   const integrations = useQuery({ queryKey: ['task-integrations'], queryFn: api.taskIntegrations, retry: false })
   const save = useMutation({
-    mutationFn: (body: Partial<RepoSettings>) => api.updateSettings(key, body),
+    // The server refuses to delete releases unless asked explicitly (409 releases_exist): only then,
+    // after the person confirms, is the change sent again with deleteReleases.
+    mutationFn: async (body: Partial<RepoSettings>) => {
+      try {
+        return await api.updateSettings(key, body)
+      } catch (e) {
+        if (
+          e instanceof ApiError &&
+          e.code === 'releases_exist' &&
+          window.confirm(`${e.message}\n\nDelete them permanently and change release mode?`)
+        ) {
+          return api.updateSettings(key, { ...body, deleteReleases: true })
+        }
+        throw e
+      }
+    },
     onSuccess: (data) => {
       qc.setQueryData(['settings', key], data)
       void qc.invalidateQueries({ queryKey: ['repo', key] })
@@ -48,14 +63,7 @@ export default function ReleasesSettings() {
                   <Check
                     checked={settings.data[option]}
                     disabled={save.isPending}
-                    onChange={(v) => {
-                      if (
-                        option === 'releaseEnabled' &&
-                        !window.confirm('Changing release mode deletes all existing releases. Continue?')
-                      )
-                        return
-                      save.mutate({ [option]: v })
-                    }}
+                    onChange={(v) => save.mutate({ [option]: v })}
                   >
                     <span className="font-medium">{label}</span>
                   </Check>

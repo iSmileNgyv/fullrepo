@@ -16,7 +16,7 @@ Streamable HTTP (`POST /mcp`, hər sorğuya JSON cavab, sessiya və SSE yoxdur; 
 
 ## Alətlər
 
-Cəmi 42 alət (runner-lər açıq olduqda 59). Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (`list_repositories`, `get_task_scope`,
+Cəmi 45 alət (runner-lər açıq olduqda 72: S3 workspace, S3.1 native, S4 brauzer alətləri ilə). Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (`list_repositories`, `get_task_scope`,
 `finish_task` istisnadır); `repo` `list_repositories`-dəki `key`-dir. `ref` (və `list_commits`-in `branch`-ı)
 verilməsə repozitoriyanın default branch-ı götürülür. Yazma alətləri `readOnlyHint: false` ilə işarələnir və REST ilə eyni icazə/qayda yoxlamalarından keçir.
 
@@ -26,7 +26,7 @@ məcburi ardıcıllıq yoxdur: AI tapşırığa uyğun aləti özü seçir. Alə
 fərqini ("bütöv simvol üçün `read_files`", "patch üçün `compare`") və məhdudiyyətləri deyir. Səhifələmə kursorları, filtr
 dəyərləri və default-lar parametr təsvirlərindədir. Ayrıca discovery aləti yoxdur: `tools/list` + `instructions` kifayətdir.
 
-**Eksperimental (default söndürülüb).** `FULLREPO_RUNNERS_ENABLED=true` olduqda əlavə 17 alət gəlir (runner, workspace, fayl,
+**Eksperimental (default söndürülüb).** `FULLREPO_RUNNERS_ENABLED=true` olduqda əlavə 20 alət gəlir (runner, workspace, fayl,
 execution, dəyişiklik və commit, image probe): [aşağıda](#workspace-və-icra-s3-eksperimental); tam müqavilə
 [AI-CODING-S3-REPORT.md](AI-CODING-S3-REPORT.md#mcp-tool-contracts). Söndürülmüş halda bu alətlər, route-lar və cədvəllər yoxdur.
 
@@ -88,6 +88,49 @@ Tipik axın: `list_runners` → `create_branch` → `create_workspace {ref}` →
 `edit_workspace_file` → testlər yenidən → `get_workspace_changes {diff: true}` → `commit_workspace {branch}` →
 `create_pull` → `destroy_workspace`.
 
+### Öz kompüterinizdə işləmək (S3.1, native, eksperimental)
+
+`fr agent` ilə qoşulmuş cihaz (`FULLREPO_RUNNERS_NATIVE_ENABLED=true` olmalıdır): `list_runners` onu `kind: "native"` və
+paylaşdığı `projects` (hər birində `write`, `exec`, `pty`) ilə göstərir. `create_workspace {runnerId, project}` həmin
+qovluğun özündə **sessiya** açır (heç nə köçürülmür; default 480, maksimum 10080 dəqiqə); yuxarıdakı fayl alətləri real
+fayllarla işləyir, `start_execution` əmri cihazda, cihaz istifadəçisinin hüquqları ilə işlədir (**sandbox deyil**; yalnız
+sahibi `--allow-exec` verdiyi layihədə). `destroy_workspace` sessiyanı bitirir, fayllar qalır. Tam təsvir və təhlükəsizlik:
+[NATIVE-AGENT.md](NATIVE-AGENT.md).
+
+| Alət | Arqumentlər | Nə edir |
+|---|---|---|
+| `start_execution` (native) | yuxarıdakılar + `pty?`, `timeoutSeconds?` (1-86400) | `pty: true`: input qəbul edən terminal. `network` native-də yoxdur (cihazın öz şəbəkəsi). |
+| `send_execution_input` | `repo`, `executionId`, `data?`, `signal?` (`interrupt`, `eof`, `terminate`, `kill`) | Terminala mətn yazır (Enter üçün `\n`) və/və ya siqnal göndərir; mətnin özü audit-ə yazılmır, yalnız ölçüsü. |
+| `read_execution_output` | `repo`, `executionId`, `stream?`, `offset?`, `length?` (≤128 KiB) | Cihazda saxlanan tam çıxışdan bayt aralığı (axın başına 256 MiB-a qədər, 24 saat); `eof`, `complete`, `size`. |
+| `read_workspace_file_range` | `repo`, `workspaceId`, `path`, `offset?`, `length?` (≤128 KiB), `wholeHash?` | İstənilən ölçülü faylın hissəsi (məs. curl-un yazdığı 50 MB cavab); `wholeHash` bütöv faylın hash-i. |
+
+Böyük datanı cihazda emal edin (`curl ... | jq`, skript) və yalnız nəticəni oxuyun. Statuslar: `interrupted` (agent
+cihazda dayandırıldı və ya terminal agent-in yenidən başlamasından sağ çıxmadı), `lost` (cihaz söndü), `recovered: true`
+(agent yenidən başladıqdan sonra davam edən əmrin nəticəsi). Kəsilmiş əmr heç vaxt avtomatik təkrarlanmır.
+
+### Brauzer (S4, native, eksperimental)
+
+Sahibi layihəni `fr agent share --allow-browser` ilə paylaşıbsa, AI sessiyanın brauzerində (cihazda Playwright Chromium)
+lokal veb tətbiqi açır, ona **baxır** və işlədir. Yalnız loopback ünvanları (`localhost`, `127.0.0.1`, `[::1]`) və
+sahibin `--browser-origin` ilə icazə verdiyi origin-lər açılır; bu, yönləndirmələr, şəkillər, skriptlər, frame-lər və
+WebSocket-lər daxil olmaqla hər sorğuya aiddir. Bütün alətlər `canPush` tələb edir; nəticə yalnız
+`content`-dir (mətn + şəkil; `outputSchema` və `structuredContent` yoxdur, S4.0-da ChatGPT-nin modelə göstərdiyi forma).
+Tam ekran görüntüləri cihazda qalır. Ətraflı: [NATIVE-AGENT.md](NATIVE-AGENT.md#browser).
+
+| Alət | Arqumentlər | Nə edir |
+|---|---|---|
+| `browser_navigate` | `repo`, `workspaceId`, `url?` \| `reload?` \| `back?` \| `forward?`, `viewport?`, `engine?` (`chromium` default, `firefox`, `webkit`), `waitUntil?`, `screenshot?`, `fullPage?` | Səhifəni açır və ya yeniləyir (kod dəyişikliyindən sonra `reload: true`); HTTP status, yeni konsol xətaları və uğursuz sorğular, istəsəniz şəkil. |
+| `browser_screenshot` | `repo`, `workspaceId`, `viewport?` (`desktop`, `tablet`, `mobile`, `WxH`), `fullPage?`, `format?`, hədəf (`selector`, `role`+`name`, `text`...) | Modelin gördüyü şəkil (PNG, böyükdürsə JPEG) və cihazdakı tam faylın yolu. |
+| `browser_inspect` | `repo`, `workspaceId`, `mode` (`aria`, `text`, `html`, `layout`), `selector?`, `limit?`, `maxBytes?` | Accessibility ağacı, mətn, HTML və ya layout: qutu, görünmə, başqa elementin altında qalma, daşma, əsas stillər (rəng, fon, şrift), səhifənin üfüqi daşması. |
+| `browser_interact` | `repo`, `workspaceId`, `action` (`click`, `fill`, `type`, `press`, `select`, `check`, `scroll`, `wait`...), hədəf, `value?`, `key?`, `screenshot?` | İstifadəçi kimi əməliyyat; yazılan mətn audit-ə yalnız ölçüsü ilə düşür. |
+| `browser_console` | `repo`, `workspaceId`, `after?`, `levels?`, `limit?` | Konsol mesajları, tutulmamış xətalar (`pageerror`) və bloklanan keçidlər (`blocked`). |
+| `browser_network` | `repo`, `workspaceId`, `after?`, `failedOnly?`, `urlContains?`, `types?`, `headers?`, `bodyOf?`, `maxBytes?` | Sorğular (status, vaxt, xəta); gizli görünən header və query dəyərləri gizlədilir; `bodyOf` bir cavabın mətnini qaytarır. |
+| `browser_close` | `repo`, `workspaceId` | Brauzeri bağlayır (sessiya bitəndə və 30 dəqiqə boş qalanda da bağlanır). |
+
+Tipik axın: `start_execution` (dev server) → `browser_navigate {url, screenshot: true}` → `browser_screenshot
+{viewport: "mobile"}` → `browser_inspect {mode: "layout"}` / `browser_console` / `browser_network {failedOnly: true}` →
+`edit_workspace_file` → `browser_navigate {reload: true, screenshot: true}` → yeni şəkillə yoxlama.
+
 ### Findings
 
 | Alət | Arqumentlər | Nə edir |
@@ -121,6 +164,27 @@ Tipik axın: `list_runners` → `create_branch` → `create_workspace {ref}` →
 | `get_task_scope` | - | Task token üçün: repozitoriya, task referansı, dəyişə biləcəyiniz yeganə branch, yazıla bilən path-lər, merge icazəsi, bitmə vaxtı. Task token olmayanda xəta verir. |
 | `finish_task` | `status` (done, failed, cancelled), `summary` | Task-ı bitirir: xülasə hesabat səhifəsi kimi saxlanır, task token ləğv olunur, webhook-lar bildirilir. Yalnız task referansı olan task token üçün. |
 | `get_task` | `repo`, `taskRef` | Task-ın repozitoriya tərəfi: branch, token-lər, dəyişən fayllar, bloklanmış cəhdlər, finding-lər, PR-lər, hesabat səhifələri. |
+
+### Checkpoint və handoff (S5)
+
+İstifadəçi istənilən AI klientini seçə bilir (ChatGPT, Claude Code, Codex, Gemini...); növbəti klient köhnə söhbəti görmədən
+işi davam etdirir. Checkpoint istifadəçinin özünə məxsusdur (başqası və ya başqa task-ın task token-i 404 alır), dəyişməzdir
+və `taskRef` üzrə nömrələnir. `verified` hissəsini server doldurur (branch head, workspace, cihaz, dəyişən faylların
+hash-ləri, execution-lar); `summary` AI-nin yazdığıdır (məhdud ölçü, sirr yoxlaması). Söhbət tarixçəsi, sərbəst qeyd və
+fayl məzmunu saxlanmır. Müqavilə: [AI-CODING-S5-REPORT.md](AI-CODING-S5-REPORT.md).
+
+| Alət | Arqumentlər | Nə edir |
+|---|---|---|
+| `save_checkpoint` | `repo`, `taskRef` (task token-də özününkü), `expectedVersion` (oxuduğunuz son versiya, ilk üçün 0), `summary` {`objective`, `acceptanceCriteria`, `completed`, `remaining`, `decisions` [{`decision`,`reason`}], `blockers`, `evidence` [{`label`,`ref`}], `nextAction`}, `branch?`, `workspaceId?`, `executionIds?`, `expectedChangesHash?` | Yeni versiya yazır (`push`). Başqa klient arada yazıbsa `checkpoint_conflict`; workspace `expectedChangesHash`-dan sonra dəyişibsə `workspace_changed`; sirr kimi görünən mətn `secret_in_checkpoint`. İşləyən execution özü əlavə olunur. |
+| `get_checkpoint` | `repo`, `taskRef`, `version?`, `workspaceId?` | Son (və ya verilən) versiya + indi yoxlanan `freshness`: `verdict` (`current`/`changed`/`unknown`), branch-da sonradan gələn commit-lər, workspace dəyişikliklərinin hash müqayisəsi və fərqli path-lər, hər execution-ın indiki statusu və nə etmək lazım olduğu (işləyirsə izləyin; `lost`/`interrupted` heç vaxt avtomatik təkrarlanmır), checkpoint-dən sonra başlanan execution-lar. `workspaceId` başqa sessiya ilə müqayisə edir (köhnə sessiya bitəndən sonra bərpa). Heç nəyi sıfırlamır, stash etmir, yenidən işə salmır. |
+| `list_checkpoints` | `repo`, `taskRef?`, `before?`, `limit?` (1-50, default 20) | `taskRef` olmadan hər task-ın son checkpoint-i; `taskRef` ilə versiyalar (tarixçə), `before`/`nextBefore` ilə səhifələmə. |
+
+**Checkpoint-i tez-tez saxlayın.** Hər mənalı mərhələdən sonra (fayllar yazıldı, test işlədi, uzun əmr başladı) yeni
+versiya saxlayın, yalnız işin sonunda yox: klient xəbərdarlıqsız dayana bilər (məsələn, istifadə limiti), və sonuncu
+checkpoint nə qədər təzədirsə, növbəti klient o qədər az iş itirir. Hər cavabda `provenance` hansı hissəni kimin
+yazdığını deyir: `verified` (server, saxlananda), `summary` (AI, yalnız ölçü və sirr yoxlanılıb), `freshness` (server, indi).
+
+`get_task` cavabında çağıranın son checkpoint-i (`checkpoint`) də var. Checkpoint-lər 90 gün saxlanır.
 
 ### Reports
 

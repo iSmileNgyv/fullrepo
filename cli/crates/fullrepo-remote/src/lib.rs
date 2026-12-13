@@ -11,6 +11,7 @@ pub mod flows;
 pub mod id;
 pub mod pack;
 pub mod protocol;
+pub mod release;
 pub mod remote_config;
 pub mod task_file;
 

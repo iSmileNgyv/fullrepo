@@ -1,0 +1,15 @@
+# Production deployment record, 2026-12-12T23:58:13Z
+server: image fullrepo:latest = sha256:e7e22a5ad1505e849c0cf68e923307136279bbd1aeb5b46707c6bdbe78993d22 health=healthy restarts=0 started=2026-12-12T23:53:40.440783204Z
+error/panic lines in server log: 0
+010c3e4 570f5370349f 5ec1283 e7e22a5ad150 6d087bf f77448cb0176 ed24115 3b7838fa1608 latest e7e22a5ad150 pre-ed24115 d61943a6c520 prev f77448cb0176 
+containers changed vs pre-deploy snapshot (64):
+< fullrepo-server fullrepo:latest 81b7a25631ce running
+> fullrepo-server fullrepo:latest f562088b578c running
+/dev/sda1       387G  229G  159G  60% /
+fullrepo-20261212T235038Z-pre-5ec1283
+bb7739d4e6dbbe57155808ccb59d34fef733ac03c538124cb124e8bf0226efdd  database.dump
+555df0be72423a121a91863689d98fdd82b40375abcbd593048b3f8f23623786  blobs.tar.gz
+production  https://fullrepo.iso.com.az runs fullrepo 0.2.0 (commit 5ec128388a10, runner protocol 1, clients from 0.1.0, downloads on)
+            newest downloads: stable 0.2.0, beta 0.2.0
+downloads   https://fullrepo.iso.com.az runs fullrepo 0.2.0 (commit 5ec128388a10, runner protocol 1, clients from 0.1.0, downloads on)
+            newest downloads: stable 0.2.0, beta 0.2.0

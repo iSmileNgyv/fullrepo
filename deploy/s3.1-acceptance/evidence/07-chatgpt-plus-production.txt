@@ -1,0 +1,38 @@
+# S3.1 real ChatGPT Plus acceptance: local state on the owner's Mac after the run
+# Recorded 2026-12-12T17:59:48Z read-only (ls, shasum, fr agent status). Nothing was changed or removed.
+
+## fr --version (~/.local/bin/fr)
+fr 0.1.0
+
+## fr agent status
+Device   : rnr_0JWRN790J6TEEXB8MWMEW2W7A6 on https://fullrepo.iso.com.az/
+Agent    : running (process 20738)
+Sessions : 1; running commands: 0
+Project  : native-agent-test → /Users/ismile/FullRepoNativeTest/native-agent-test [native-agent-test] files rw, commands on, terminals on
+
+## Project directory ~/FullRepoNativeTest/native-agent-test
+  total 97704
+  drwxr-xr-x@ 8 ismile  staff       256 Dec 12 21:49 .
+  drwxr-xr-x@ 3 ismile  staff        96 Dec 12 21:42 ..
+  -rw-r--r--@ 1 ismile  staff        37 Dec 12 21:48 .fullrepoignore
+  -rw-r--r--@ 1 ismile  staff       102 Dec 12 21:42 README.md
+  -rw-r--r--@ 1 ismile  staff  50000000 Dec 12 21:49 acceptance-response.bin
+  -rw-r--r--@ 1 ismile  staff        70 Dec 12 21:49 calculator.py
+  -rw-r--r--@ 1 ismile  staff      1321 Dec 12 21:49 http_probe.py
+  -rw-r--r--@ 1 ismile  staff       350 Dec 12 21:48 test_calculator.py
+
+## SHA-256 of the 50 MB local HTTP response
+07d7c2d2ff2345a78a4cb8f17a80869b71ee4efaa7b5051ddf027d0a88ead060  acceptance-response.bin
+50000000 bytes
+
+## Expected: SHA-256 of b'0123456789'*10000 repeated 500 times (what http_probe.py serves)
+07d7c2d2ff2345a78a4cb8f17a80869b71ee4efaa7b5051ddf027d0a88ead060
+
+## Agent state: open sessions and command spools
+{"wsp_5EHM0CKS4XXVR7E2P1GMSWQNKQ":{"project":"native-agent-test","expires":1797101218}}
+  job_0DQA8VPBRG1JF8AH4V5907Y4NZ
+  job_1Z9BZC4NER7ZEMNZHKY9SSTQJR
+  job_51FY1TWK3H2EPK763JHMVKE8HS
+  job_5R8YGYP0YHZYXF001BR4CWQ4YA
+  job_5W97VSJXSF97X1MB29YW2CEA7H
+  job_7P81QP79BF3GZYEYYYD8HRQKZX

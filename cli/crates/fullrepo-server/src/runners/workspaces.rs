@@ -5,6 +5,8 @@
 //! be listed, searched, edited and deleted, and its changes against that commit are committed back
 //! through the same checks as any commit (`source`).
 
+mod browser;
+mod native;
 mod source;
 
 use super::{new_id, offline, supported, LEASE_SECONDS};
@@ -57,6 +59,13 @@ pub(super) fn routes() -> Router<AppState> {
         .route(EXECUTION, get(execution))
         .route(&format!("{EXECUTION}/logs"), get(logs))
         .route(&format!("{EXECUTION}/cancel"), post(cancel))
+        .route(&format!("{EXECUTION}/input"), post(native::input))
+        .route(&format!("{EXECUTION}/output"), get(native::output))
+        .route(&format!("{WORKSPACE}/files/range"), get(native::file_range))
+        .route(
+            &format!("{WORKSPACE}/browser/{{op}}"),
+            post(browser::operate),
+        )
         .route("/api/image-probe/{seed}", get(image_probe_answer))
 }
 
@@ -77,11 +86,12 @@ struct Workspace {
     branch: Option<String>,
     base_commit: Option<String>,
     source: Option<Value>,
+    project: Option<String>,
 }
 
 /// The caller's own workspaces. A task token reaches only those it created itself.
 const WORKSPACE: &str = "SELECT w.id,w.runner_id,r.name AS runner_name,w.profile,w.network,w.status,w.limits,w.error,
-        w.created_at,w.expires_at,w.source_ref,w.branch,w.base_commit,w.source,
+        w.created_at,w.expires_at,w.source_ref,w.branch,w.base_commit,w.source,w.project,
         (r.revoked_at IS NULL AND r.user_id=w.user_id AND EXISTS (SELECT FROM fullrepo_runner_repositories a
             WHERE a.runner_id=r.id AND a.repository_id=w.repository_id)) AS runner_allowed
      FROM fullrepo_workspaces w JOIN fullrepo_runners r ON r.id=w.runner_id
@@ -162,13 +172,33 @@ fn refusal(error: JobError) -> ApiError {
         "runner_timeout" => (504, "runner_timeout"),
         "isolation_failed" => (502, "isolation_failed"),
         "image_missing" => (409, "image_missing"),
+        // Native sessions (S3.1).
+        "not_authorized" => (403, "not_authorized"),
+        "unknown_project" => (404, "project_not_found"),
+        "workspace_missing" => (409, "project_missing"),
+        "not_running" => (409, "not_running"),
+        "no_terminal" => (409, "no_terminal"),
+        "output_not_found" => (404, "output_not_found"),
+        "workspace_busy" => (409, "execution_running"),
+        // Browser (S4).
+        "browser_not_installed" => (409, "browser_not_installed"),
+        "browser_busy" => (409, "browser_busy"),
+        "browser_unavailable" => (409, "browser_unavailable"),
+        "browser_closed" => (409, "browser_closed"),
+        "browser_timeout" => (504, "browser_timeout"),
+        "action_timeout" => (422, "action_timeout"),
+        "browser_error" => (422, "browser_error"),
+        "origin_not_allowed" => (403, "origin_not_allowed"),
+        "not_found" => (404, "not_found"),
         _ => (502, "runner_error"),
     };
     ApiError::new(status, code, super::clipped(&error.message, 500))
 }
 
 fn view(state: &AppState, workspace: &Workspace) -> Value {
+    let native = workspace.profile == native::PROFILE;
     json!({"id":workspace.id,"status":current_status(workspace),"profile":workspace.profile,
+        "backend":if native {"native"} else {"sandbox"},"project":workspace.project,
         "runner":{"id":workspace.runner_id,"name":workspace.runner_name,
             "status":if state.runners.online(&workspace.runner_id) {"online"} else {"offline"}},
         "limits":workspace.limits,"error":workspace.error,"network":workspace.network,
@@ -202,6 +232,8 @@ struct Create {
     #[serde(rename = "ref")]
     reference: Option<String>,
     limits: Option<Wish>,
+    /// Native runners (S3.1): the shared directory the session works in.
+    project: Option<String>,
 }
 
 /// Limits the caller asks for; the runner never gives more than its owner allows.
@@ -243,6 +275,19 @@ async fn create(
 ) -> Result<(StatusCode, Json<Value>)> {
     let repo = authorized(&state.pool, &user, &key, Access::Push).await?;
     check_key(input.idempotency_key.as_deref())?;
+    let runner_capabilities: Option<Value> = sqlx::query_scalar(
+        "SELECT capabilities FROM fullrepo_runners WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL",
+    )
+    .bind(&input.runner_id)
+    .bind(user.user_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    if input.project.is_some()
+        || input.profile.as_deref() == Some(native::PROFILE)
+        || runner_capabilities.as_ref().is_some_and(super::native)
+    {
+        return native::create(state, user, repo, input).await;
+    }
     let profile = input.profile.unwrap_or_else(|| "python".into());
     if profile.is_empty() || profile.len() > 50 || profile.contains('\0') {
         return Err(ApiError::validation("profile", "Unknown profile"));
@@ -334,7 +379,8 @@ async fn create(
         return Err(refusal(offline()));
     }
     let open: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM fullrepo_workspaces WHERE user_id=$1 AND status IN ('creating','ready')",
+        "SELECT count(*) FROM fullrepo_workspaces WHERE user_id=$1 AND status IN ('creating','ready')
+           AND profile<>'native'",
     )
     .bind(user.user_id)
     .fetch_one(&mut *tx)
@@ -921,6 +967,9 @@ struct Execution {
     network: String,
     env_names: Option<Vec<String>>,
     network_usage: Option<Value>,
+    pty: bool,
+    recovered_at: Option<NaiveDateTime>,
+    output: Option<Value>,
 }
 
 impl Execution {
@@ -931,6 +980,7 @@ impl Execution {
             "cancelRequested":self.cancel_requested_at.is_some(),
             "workingDirectory":self.working_directory,"network":self.network,
             "envNames":self.env_names,"networkUsage":self.network_usage,
+            "pty":self.pty,"recovered":self.recovered_at.is_some(),"outputOnDevice":self.output,
             "createdAt":api_date::format(self.created_at),"finishedAt":self.finished_at.map(api_date::format)})
     }
 }
@@ -948,6 +998,8 @@ struct Start {
     /// `registries`: HTTPS to the package registries the runner's owner allows, for this command.
     network: Option<String>,
     max_output_bytes: Option<i64>,
+    /// Native sessions: run in a terminal that takes input (`send_execution_input`).
+    pty: Option<bool>,
 }
 
 const MAX_ENV: usize = 64;
@@ -1011,10 +1063,10 @@ async fn start(
         return Err(ApiError::validation("command", "Use 1 to 16384 bytes"));
     }
     let timeout = input.timeout_seconds.unwrap_or(120);
-    if !(1..=MAX_TIMEOUT_SECONDS).contains(&timeout) {
+    if !(1..=native::MAX_TIMEOUT_SECONDS).contains(&timeout) {
         return Err(ApiError::validation(
             "timeoutSeconds",
-            "Use 1 to 600 seconds",
+            "Use 1 to 600 seconds (86400 in a native session)",
         ));
     }
     let directory = input.working_directory.unwrap_or_default();
@@ -1036,6 +1088,29 @@ async fn start(
         ));
     }
     let (repo, workspace) = usable(&state, &user, &key, &id, Access::Push).await?;
+    let pty = input.pty == Some(true);
+    if workspace.profile == native::PROFILE {
+        native::check_exec(&state, &workspace, pty).await?;
+        if network != "none" {
+            return Err(ApiError::validation(
+                "network",
+                "A native session uses the device's own network; leave network out",
+            ));
+        }
+    } else {
+        if timeout > MAX_TIMEOUT_SECONDS {
+            return Err(ApiError::validation(
+                "timeoutSeconds",
+                "Use 1 to 600 seconds",
+            ));
+        }
+        if pty {
+            return Err(ApiError::validation(
+                "pty",
+                "Terminals exist only in native sessions",
+            ));
+        }
+    }
     if network == "registries" && workspace.network != "registries" {
         return Err(ApiError::new(
             403,
@@ -1091,8 +1166,8 @@ async fn start(
     let inserted = sqlx::query(
         "INSERT INTO fullrepo_executions
            (id,workspace_id,runner_id,command,timeout_seconds,status,idempotency_key,lease_expires_at,created_at,
-            working_directory,network,env_names)
-         VALUES ($1,$2,$3,$4,$5,'running',$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING",
+            working_directory,network,env_names,pty)
+         VALUES ($1,$2,$3,$4,$5,'running',$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING",
     )
     .bind(&execution)
     .bind(&id)
@@ -1107,6 +1182,7 @@ async fn start(
     .bind((!directory.is_empty()).then_some(&directory))
     .bind(&network)
     .bind(&env_names)
+    .bind(pty)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -1135,11 +1211,11 @@ async fn start(
         "execution.start",
         &execution,
         json!({"workspaceId":id,"executionId":execution,"runnerId":workspace.runner_id,
-            "network":network,"envNames":env_names}),
+            "network":network,"envNames":env_names,"pty":pty}),
     )
     .await;
     let job = json!({"worktree_id":id,"command":input.command,"timeout_s":timeout,"cwd":directory,
-        "env":env,"network":network,"log_bytes":output_bytes});
+        "env":env,"network":network,"log_bytes":output_bytes,"pty":pty});
     if let Err(error) = state.runners.assign(
         &workspace.runner_id,
         &id,
@@ -1340,4 +1416,127 @@ async fn image_probe_answer(
         .map(|(color, shape)| format!("{color} {shape}"));
     Ok(Json(json!({"seed":seed,"number":probe.number,
         "topLeft":a,"topRight":b,"bottomLeft":c,"bottomRight":d})))
+}
+
+// ------------------------------------------------------------------ S5 handoff
+
+/// Changed files a checkpoint lists; `count` and `hash` always cover all of them.
+const HANDOFF_FILES: usize = 500;
+
+/// The order-independent fingerprint of a workspace's changes: what a later read compares.
+fn changes_hash(changes: &[(String, &str, Option<String>)]) -> String {
+    let mut text = String::new();
+    for (path, status, hash) in changes {
+        text.push_str(&format!(
+            "{status}\t{path}\t{}\n",
+            hash.as_deref().unwrap_or("-")
+        ));
+    }
+    fullrepo_runner::protocol::sha256_hex(text.as_bytes())
+}
+
+/// S5: one of the caller's workspaces as a checkpoint records it and a later read compares it:
+/// where it is (device, project, base commit) and its changed files with their hashes, taken now.
+/// The files are taken only when the workspace can be reached; `changes.state` says why not.
+/// Errors only for a workspace that is not the caller's (404, as everywhere).
+pub(crate) async fn handoff_workspace(
+    state: &AppState,
+    repo: &Repository,
+    user: &User,
+    id: &str,
+) -> Result<Value> {
+    let workspace = find(state, repo, user, id).await?;
+    let (kind, host): (String, Value) =
+        sqlx::query_as("SELECT kind,host FROM fullrepo_runners WHERE id=$1")
+            .bind(&workspace.runner_id)
+            .fetch_one(&state.pool)
+            .await?;
+    let running: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM fullrepo_executions WHERE workspace_id=$1 AND status='running'",
+    )
+    .bind(&workspace.id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let online = state.runners.online(&workspace.runner_id);
+    let status = current_status(&workspace);
+    let unavailable = |reason: &str| json!({"state":"unavailable","reason":reason});
+    let changes = if !workspace.runner_allowed {
+        unavailable("the runner may no longer run code of this repository")
+    } else if status != "ready" {
+        unavailable(&format!("the workspace is {status}"))
+    } else if !online {
+        unavailable("the device is offline")
+    } else {
+        match source::change_list(state, repo, &workspace).await {
+            Ok(list) => {
+                let count = |wanted: &str| {
+                    list.iter()
+                        .filter(|(_, status, _)| *status == wanted)
+                        .count()
+                };
+                json!({"state":"captured","hash":changes_hash(&list),"count":list.len(),
+                    "counts":{"added":count("added"),"modified":count("modified"),"deleted":count("deleted")},
+                    "files":list.iter().take(HANDOFF_FILES)
+                        .map(|(path, status, hash)| json!({"path":path,"status":status,"hash":hash}))
+                        .collect::<Vec<_>>(),
+                    "truncated":list.len() > HANDOFF_FILES,
+                    // Files may still be changing while a command runs.
+                    "whileRunning":running.is_some()})
+            }
+            Err(error) => unavailable(error.message()),
+        }
+    };
+    let native = workspace.profile == native::PROFILE;
+    Ok(
+        json!({"id":workspace.id,"status":status,"backend":if native {"native"} else {"sandbox"},
+        "profile":workspace.profile,"project":workspace.project,
+        "device":{"runnerId":workspace.runner_id,"name":workspace.runner_name,"kind":kind,
+            "os":host["os"],"arch":host["arch"],"online":online},
+        "source":{"ref":workspace.source_ref,"branch":workspace.branch,"commit":workspace.base_commit},
+        "expiresAt":api_date::format(workspace.expires_at),"runningExecution":running,
+        "changes":changes}),
+    )
+}
+
+/// S5: executions as a checkpoint records them, from the rows the runner gateway keeps current
+/// (a lost device ends them `lost`, a restarted agent reports `interrupted` or recovers them).
+/// `ids` must all be the caller's (404 otherwise); with `after`, also every execution of the
+/// workspace started since then.
+pub(crate) async fn handoff_executions(
+    state: &AppState,
+    repo: &Repository,
+    user: &User,
+    ids: &[String],
+    after: Option<(&str, NaiveDateTime)>,
+) -> Result<Vec<Value>> {
+    let mut rows = Vec::new();
+    for id in ids {
+        rows.push(find_execution(state, repo, user, id).await?);
+    }
+    if let Some((workspace, since)) = after {
+        let later: Vec<Execution> = sqlx::query_as(
+            "SELECT e.* FROM fullrepo_executions e JOIN fullrepo_workspaces w ON w.id=e.workspace_id
+             WHERE w.repository_id=$1 AND w.user_id=$2 AND ($3::bigint IS NULL OR w.task_token_id=$3)
+               AND e.workspace_id=$4 AND e.created_at>$5 ORDER BY e.created_at LIMIT 20",
+        )
+        .bind(repo.id)
+        .bind(user.user_id)
+        .bind(task_token(user))
+        .bind(workspace)
+        .bind(since)
+        .fetch_all(&state.pool)
+        .await?;
+        rows.extend(later.into_iter().filter(|row| !ids.contains(&row.id)));
+    }
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let command = crate::rules::redact_secrets(&row.command);
+            json!({"id":row.id,"workspaceId":row.workspace_id,
+                "command":command.chars().take(300).collect::<String>(),
+                "status":row.status,"exitCode":row.exit_code,"durationMs":row.duration_ms,
+                "recovered":row.recovered_at.is_some(),"runnerOnline":state.runners.online(&row.runner_id),
+                "createdAt":api_date::format(row.created_at),"finishedAt":row.finished_at.map(api_date::format)})
+        })
+        .collect())
 }

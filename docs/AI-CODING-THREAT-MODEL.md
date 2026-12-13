@@ -21,7 +21,7 @@ flowchart LR
   Server -->|"WSS /runner/v1 (signed job.assign)"| Runner["fullrepo-runner (owner host)"]
   Runner -->|"Docker engine (no net, ro root)"| Sandbox["Workspace Container (uid 10001)"]
   Sandbox -.->|"S3: CONNECT over docker exec stdio, decided by the runner"| Runner
-  Runner -.->|"S4 planned: Chromium context"| Browser["Browser Runner (planned)"]
+  Runner -.->|"S4: Playwright driver, native sessions only"| Browser["Chromium on the device"]
 ```
 
 Trust boundaries:
@@ -29,7 +29,7 @@ Trust boundaries:
 - **MCP to REST** (`existing`): thin in-process adapter; permissions are enforced once in REST.
 - **Server to runner** (`implemented (S0)`): outbound WebSocket `GET /runner/v1`, Ed25519 auth, signed jobs.
 - **Runner host to sandbox** (`implemented (S0)`): Docker container, no network, no mounts, uid `10001`.
-- **Sandbox to external services** (`implemented (S3)`): no interface; registry egress only through the runner's per-connection decision ([RUNNERS.md](RUNNERS.md#network-policy-and-dependency-installation)); same-origin browser-runner in S4 (`planned`).
+- **Sandbox to external services** (`implemented (S3)`): no interface; registry egress only through the runner's per-connection decision ([RUNNERS.md](RUNNERS.md#network-policy-and-dependency-installation)); browser in native sessions limited to loopback and listed origins (S4, branch).
 
 ## Assets
 
@@ -75,7 +75,7 @@ and [tests/workspaces.rs](../cli/crates/fullrepo-server/tests/workspaces.rs).
 | Revoked credentials | Revoked token -> 401; revoked runner -> `4401` + sandboxes wiped | tested in S0 | Active exec finishes on token revoke |
 | Forged execution results | Only owning runner can post results; others get `job.revoked` | tested in S0 | Runner owner can forge own results |
 | Malicious runner | Scoped to one owner and allowed repos; cannot claim other jobs | partly tested in S0 | Owner sees all data on their runner |
-| Browser-based attacks | Reuse AI Hub Playwright runner: sandboxed, per-run, same-origin | planned | Model image visibility `unverified` |
+| Browser-based attacks | Native sessions only, opt-in per project; own Chromium profile per project; top-level navigation limited to loopback and listed origins; credential headers and query values redacted; full artifacts stay on the device | tested on macOS (S4, branch) | Not a sandbox: Chromium runs as the device account; subresources are not origin-restricted; model vision verified in ChatGPT for probe images only |
 | Prompt injection via tools | Write tools can commit and open pull requests, but never approve, merge, delete branches or change rules; a task token limits branch and paths | server side tested in S1 | Provider approval rules vary; `unverified` |
 | Log/audit leakage | Audit stores IDs only, no commands or file content | tested in S0 | No DB retention job for exec logs |
 
@@ -147,7 +147,8 @@ Runners refuse engines without cgroup limits or seccomp, and rootful host engine
   The proxy must resolve DNS itself and deny RFC 1918 private ranges, loopback, link-local,
   cloud metadata addresses (`169.254.169.254`), and non-allowlisted ports.
   Containers remain disconnected from the host LAN and have no direct internet route.
-- **S4 (`planned`)**: browser-runner (reused from AI Hub) enforces per-run Chromium context and same-origin only.
+- **S4 (branch `feat/s4-browser`)**: browser in native sessions; the device refuses top-level navigation outside loopback
+  and the origins its owner listed ([NATIVE-AGENT.md](NATIVE-AGENT.md#browser)).
 
 ## Residual risks
 
@@ -195,8 +196,28 @@ Runners refuse engines without cgroup limits or seccomp, and rootful host engine
 - [x] ~~Persist recent job IDs across runner restarts~~: done in S2.
 - [ ] Execution-cost limits (S2 has a per-user count per minute) and multi-instance gateway revocation propagation.
 
-### S4: browser verification and hardened isolation (`planned`)
-- [ ] Integrate AI Hub Playwright browser-runner with per-run context, sandboxing, and same-origin enforcement.
-- [ ] Verify text fallbacks (aria snapshot, console errors) so workflows do not depend on unverified model vision.
+### S3.1: native agent (`implemented (S3.1)`, see the [S3.1 report](AI-CODING-S3.1-REPORT.md))
+
+Native execution is a trusted mode, not a sandbox ([NATIVE-AGENT.md](NATIVE-AGENT.md#native-execution-is-not-a-sandbox)):
+a command has every permission of the device's OS account. The controls are authorization and visibility, not isolation:
+
+- Off twice by default: `FULLREPO_RUNNERS_NATIVE_ENABLED` on the server, and per project on the device (`--allow-exec`,
+  `--allow-pty`; file writes can be turned off with `--read-only`). The server checks the project's permissions before it
+  starts a command; the device checks them again before it runs one.
+- A device belongs to one user (enrolled through SSO, by a person, not an AI); a project is reachable only through the
+  repository its owner shared it for, and only while that user may push there (the S2 supervisor round applies).
+- File tools stay inside the shared directory without following links; commands do not and are not claimed to.
+- No OS restriction is enforced or reported as enforced (`restriction:none`). Commands get a minimal environment; no
+  administrator rights, Docker group membership or credentials are granted by FullRepo.
+- Terminal input is audited by size only; logs and output ranges pass the server's credential redaction.
+- Local termination (`fr agent end-sessions`, `unshare`, `stop`) and revocation work without the server's help.
+- Residual risk: a compromised FullRepo server, owner account or AI token with access to a project with `exec` can run
+  anything the device account can. Use a dedicated OS account, VM or development server without production access.
+
+### S4: browser verification and hardened isolation (branch, acceptance pending)
+- [x] Browser in native sessions: opt-in per project, own profile per project, navigation limited to loopback and listed
+  origins, redaction, bounded answers, closed with the session (tested on macOS).
+- [x] Text evidence next to pictures (aria snapshot, layout, console, network).
+- [ ] Browser for sandbox workspaces (not built).
 - [ ] Confirm `readOnlyHint` and `destructiveHint` prompts on each supported conversational client.
 - [ ] Gate any future shared runner support on VM or microVM isolation (gVisor, Kata, or Firecracker).

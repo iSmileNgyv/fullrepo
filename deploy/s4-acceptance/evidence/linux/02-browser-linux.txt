@@ -1,0 +1,14 @@
+commit: ccbc968
+host: Ubuntu 24.04.4 LTS 6.8.0-147-generic x86_64
+image: mcr.microsoft.com/playwright:v1.66.0-noble (sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe)
+user: pwuser (1001), network namespace of frs4-20261213-b7k2-pg
+date: 2026-12-13T07:43:54Z
+
+[evidence] form result: received name=Ada Lovelace;notes=hello there;plan=team;terms=yes [REDACTED]
+[evidence] echo request: {"seq":2,"at":"2026-12-13T07:44:03.355Z","method":"POST","url":"http://127.0.0.1:38427/api/echo?token=redacted&user=alice&code=redacted","type":"fetch","status":200,"mimeType":"text/plain","ms":31,"requestHeaders":{"accept":"*/*","authorization":"[redacted]","content-type":"text/plain","cookie":"[redacted]","origin":"http://127.0.0.1:38427","referer":"http://127.0.0.1:38427/form","user-agent":"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/160.0.8195.19 Safari/537.36","x-api-key":"[redacted]","x-session-id":"[redacted]","sec-ch-ua":"\"Chromium\";v=\"160\", \"HeadlessChrome\";v=\"160\", \"Not)A;Brand\";v=\"99\"","sec-ch-ua-mobile":"?0","sec-ch-ua-platform":"\"Linux\""},"responseHeaders":{"connection":"keep-alive","content-type":"text/plain","date":"Sun, 13 Dec 2026 07:44:03 GMT","keep-alive":"timeout=5","set-cookie":"[redacted]","transfer-encoding":"chunked","x-auth-token":"[redacted]"}}
+[evidence] server hits: {"127.0.0.1 /form":1,"127.0.0.1 /api/echo":1,"127.0.0.1 /redirect-out":1,"127.0.0.1 /redirect-in":1,"127.0.0.1 /landing":1,"127.0.0.1 /sub":1,"127.0.0.1 ws":1}
+[evidence] engine firefox: {"url":"http://127.0.0.1:38427/form","title":"Form","engine":"firefox","viewport":{"name":"mobile","width":390,"height":844,"mobile":true},"status":200,"consoleErrors":0,"failedRequests":0,"examples":[],"cursor":36,"screenshot":{"path":"/work/tmp/.tmp9RjpmP/agent/browser/shots/wsp_67NGM5E47YQF7C569VSKQT5401/0001-1797147857864.png","width":390,"height":844,"bytes":9502,"inline":true,"format":"image/png","imageBytes":9502}}
+[evidence] engine webkit: {"url":"http://127.0.0.1:38427/form","title":"Form","engine":"webkit","viewport":{"name":"mobile","width":390,"height":844,"mobile":true},"status":200,"consoleErrors":0,"failedRequests":0,"examples":[],"cursor":38,"screenshot":{"path":"/work/tmp/.tmp9RjpmP/agent/browser/shots/wsp_67NGM5E47YQF7C569VSKQT5401/0002-1797147860934.png","width":390,"height":844,"bytes":4774,"inline":true,"format":"image/png","imageBytes":4774}}
+test browser_forms_origin_boundary_redaction_cleanup_and_engines ... ok (48.7 s)
+
+test result: ok

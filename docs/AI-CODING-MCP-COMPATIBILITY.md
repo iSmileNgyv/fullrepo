@@ -9,8 +9,10 @@ deployed). Status terms: **existing** (in `main`), **implemented (S0)** (PoC, of
 - **ChatGPT Plus to FullRepo connectivity is confirmed** by the owner (2026-12-11): the plugin is connected on a Plus
   account, and real chats called the tree, source, project context, search, commit and branch tools.
 - **Not yet checked in a real ChatGPT chat**, each on its own: the S1 write tools, remote execution, and images.
-- **Model-visible tool images in ChatGPT are not guaranteed.** OpenAI support warns against relying on them. Image-based
-  UI verification needs text fallbacks.
+- **Tool images reach model vision in ChatGPT Plus with the `content` shape** (owner test C, 2026-12-13, 480×320 and
+  1280×800): text and image blocks only, no `outputSchema`, no `structuredContent`. With those two present (test A) the
+  model saw only the structured fields. OpenAI does not document either behaviour, so it may change; S4 returns text
+  evidence next to every picture.
 - **Claude** has the clearest official documentation for custom MCP servers, but its OAuth flow with FullRepo is untested.
 
 ## Provider matrix
@@ -127,8 +129,11 @@ text. People can inspect the ground truth at `GET /api/image-probe/{seed}`.
 | --- | --- | --- |
 | 1. Generated | Server renders 480x320 PNG from seed | implemented (S0), verified |
 | 2. Returned via MCP | Tool returns PNG image block through `POST /mcp` | implemented (S0), verified |
-| 3. Shown to user | Conversational client renders image in chat UI | unverified |
-| 4. Seen by model | Model reads image pixels as vision input | unverified (at risk in ChatGPT) |
+| 3. Shown to user | Conversational client renders image in chat UI | not reported |
+| 4. Seen by model | Model reads image pixels as vision input | **verified in ChatGPT Plus** with the `content` shape (2026-12-13); failed with `outputSchema` + `structuredContent` |
+
+S4.0 (branch `feat/s4-browser`) adds `size: "screenshot"` (1280x800, ~160 KB) and the owner acceptance procedure for
+stages 3-4: [AI-CODING-S4.0-REPORT.md](AI-CODING-S4.0-REPORT.md).
 
 OpenAI support (22 Apr 2026) states connector images are not guaranteed to reach model vision; a community report
 (22 Sep 2026) saw a ~3 KB PNG display while a ~3 MiB PNG fell back to text. OpenAI Apps SDK docs note `content` and
@@ -182,10 +187,10 @@ itself when it asks again.
 | Keycloak OAuth, PAT `fr_`, task tokens | existing | Permissions checked once in REST handlers |
 | Workspace & runner lifecycle + 11 MCP tools | implemented (S0) | Off by default; 53 total tools when enabled |
 | Sandbox isolation (Docker, no net, tmpfs, O_NOFOLLOW) | implemented (S0) | Tested on macOS Docker Desktop; rootless Linux untested |
-| Image probe tool & REST ground-truth endpoint | implemented (S0) | Stages 1-2 verified; stages 3-4 unverified |
+| Image probe tool & REST ground-truth endpoint | implemented (S0) | Stage 4 verified in ChatGPT Plus with variant `content` (S4.0) |
 | MCP `2026-07-28` (`server/discover`) | planned | S2; dual-era fallback untested |
 | Repo checkout and commit from a workspace | planned | S3 |
-| Browser verification (Playwright reuse) & text fallbacks | planned | S4 |
+| Browser in native sessions (Playwright), screenshots as `content` images & text evidence | implemented, branch | S4; ChatGPT acceptance pending |
 | Checkpoint document bound to workspace/task | planned | S5; scope decided by the owner on 2026-12-11 |
 
 ## Acceptance procedure with a real client

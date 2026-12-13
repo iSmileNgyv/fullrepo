@@ -13,6 +13,22 @@ pub(in crate::mcp) const INSTRUCTIONS: &str = concat!(
     "changes against the start commit, commit_workspace commits them to a branch like commit_files. A workspace has no ",
     "network unless created with network registries and the command asks for it; it is temporary: destroy_workspace ",
     "ends it\n",
+    "- work on a connected device (native, experimental): list_runners shows devices (kind native) and the projects ",
+    "they share. create_workspace with that runnerId and project opens a session on the project directory itself: ",
+    "the same file tools act on the real files and start_execution runs a shell command on the device with its ",
+    "tools (not a sandbox; only where the device's owner allowed commands). Commands may run long: poll ",
+    "get_execution, read output with get_execution_logs or, for large output kept on the device, ",
+    "read_execution_output. pty=true opens a terminal: send_execution_input sends keys or interrupt. Large files: ",
+    "read_workspace_file_range. Process big data on the device (curl | jq, scripts) instead of reading it whole. ",
+    "destroy_workspace ends the session and keeps the files. An interrupted or lost command is never repeated ",
+    "automatically: check the files before running it again\n",
+    "- browser (native sessions where the device's owner allowed it): browser_navigate opens a local app (loopback ",
+    "addresses, e.g. a dev server you started with start_execution) in a browser on the device; browser_screenshot ",
+    "returns a picture of it (viewport desktop, tablet, mobile or WIDTHxHEIGHT). If a returned image is not visible to ",
+    "you, forward it to your visual context. browser_inspect gives the accessibility tree, text, HTML or layout ",
+    "(boxes, styles, covered, overflowing), browser_interact clicks and types, browser_console and browser_network ",
+    "show errors and requests. After editing files, browser_navigate reload=true and take a new screenshot to verify. ",
+    "Full screenshots stay on the device\n",
     "- get_image_probe tests whether you can see images returned by tools",
 );
 
@@ -26,18 +42,26 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         "description":"Your own unique text for this request: repeating the call with it returns the first result instead of doing it twice."});
     let execution = (
         &["id", "status"][..],
-        json!({"id":string,"status":{"type":"string","enum":["running","completed","failed","timed_out","cancelled","lost"]},
-            "logTail":string}),
+        json!({"id":string,"status":{"type":"string","enum":["running","completed","failed","timed_out","cancelled","lost","interrupted"]},
+            "logTail":string,"recovered":{"type":"boolean"}}),
     );
     let workspace = (
         &["id", "status"][..],
         json!({"id":string,"status":string,"source":{"type":"object"}}),
     );
     let file_path = json!({"type":"string","minLength":1,"description":"Relative to the workspace root, e.g. src/app.py."});
+    let viewport = json!({"type":"string","pattern":"^(desktop|tablet|mobile|[0-9]{3,4}x[0-9]{3,4})$",
+        "description":"desktop (1280x800), tablet (820x1180, touch), mobile (390x844, touch) or WIDTHxHEIGHT. Stays until changed."});
+    let target = json!({"selector":{"type":"string","maxLength":1000,"description":"CSS or Playwright selector."},
+        "role":{"type":"string","maxLength":50,"description":"ARIA role, e.g. button, link, textbox; with name."},
+        "name":{"type":"string","maxLength":1000},"label":{"type":"string","maxLength":1000},
+        "placeholder":{"type":"string","maxLength":1000},"testId":{"type":"string","maxLength":200},
+        "text":{"type":"string","maxLength":1000},"exact":{"type":"boolean","default":false},
+        "index":{"type":"integer","minimum":0,"description":"Which match, when several elements match."}});
     let mut destroy = write(
         read(
             "destroy_workspace",
-            "Delete a workspace with all its files and stop what runs in it. Files that exist only there are lost.",
+            "Delete a sandbox workspace with all its files and stop what runs in it; files that exist only there are lost. For a native session: end it and stop what runs in it; the device's files stay.",
             ("/workspaces/", Some("workspaceId"), &[], Shape::Json),
             (&["repo", "workspaceId"], json!({"repo":segment,"workspaceId":segment})),
             workspace.clone(),
@@ -135,7 +159,7 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
     vec![
         read(
             "list_runners",
-            "List your execution runners that may run code of a repository, with status online, offline or unsupported.",
+            "List your execution runners and connected devices that may work for a repository, with status online, offline or unsupported. kind native: a device of yours (fr agent) with the projects it shares and what each allows (write, exec, pty).",
             ("/runners", None, &[], Shape::Json),
             (&["repo"], json!({"repo":segment})),
             (&["runners"], json!({"runners":array})),
@@ -143,14 +167,15 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         write(
             read(
                 "create_workspace",
-                "Create an isolated, temporary workspace on one of your online runners with the files of a branch, tag or commit (default: the default branch); source shows the exact commit. It has no network unless network is registries, and is deleted after ttlMinutes. status creating means: ask get_workspace again.",
+                "Create an isolated, temporary workspace on one of your online runners with the files of a branch, tag or commit (default: the default branch); source shows the exact commit. It has no network unless network is registries, and is deleted after ttlMinutes. status creating means: ask get_workspace again. On a native device pass project instead: the session works on that shared directory itself (nothing copied); its changes are compared with the commit the checkout is on.",
                 ("/workspaces", None, &[], Shape::Json),
                 (
                     &["repo", "runnerId"],
                     json!({"repo":segment,"runnerId":segment,
                         "ref":{"type":"string","minLength":1,"description":"Branch, tag or commit ID to start from. Commits go to this branch by default."},
                         "profile":{"type":"string","minLength":1,"default":"python","description":"Environment: python, node, rust or php, as the runner lists in profiles."},
-                        "ttlMinutes":{"type":"integer","minimum":1,"maximum":240,"default":60},
+                        "project":{"type":"string","minLength":1,"description":"Native devices: a project from list_runners."},
+                        "ttlMinutes":{"type":"integer","minimum":1,"maximum":10080,"description":"Sandbox: up to 240, default 60. Native session: up to 10080, default 480."},
                         "network":{"type":"string","enum":["none","registries"],"default":"none",
                             "description":"registries: executions that ask for it may download packages from the registries the runner's owner allows."},
                         "limits":{"type":"object","additionalProperties":false,"description":"Ask for less or more; the runner's owner sets the maximum.",
@@ -162,7 +187,7 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             ),
             Access::Push,
             "",
-            &["runnerId", "ref", "profile", "ttlMinutes", "network", "limits", "idempotencyKey"],
+            &["runnerId", "ref", "profile", "project", "ttlMinutes", "network", "limits", "idempotencyKey"],
         ),
         read(
             "get_workspace",
@@ -220,7 +245,8 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
                         "workingDirectory":{"type":"string","minLength":1,"description":"Folder relative to the workspace root."},
                         "env":{"type":"object","maxProperties":64,"additionalProperties":{"type":"string"},
                             "description":"Extra environment variables. Values are not stored, but output that prints them is."},
-                        "timeoutSeconds":{"type":"integer","minimum":1,"maximum":600,"default":120},
+                        "timeoutSeconds":{"type":"integer","minimum":1,"maximum":86400,"default":120,"description":"Sandbox: up to 600. Native session: up to 86400."},
+                        "pty":{"type":"boolean","default":false,"description":"Native sessions: run in a terminal that takes input (send_execution_input)."},
                         "network":{"type":"string","enum":["none","registries"],"default":"none"},
                         "maxOutputBytes":{"type":"integer","minimum":1024,"maximum":1048576,"default":1048576},
                         "idempotencyKey":key}),
@@ -229,7 +255,7 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             ),
             Access::Push,
             "/executions",
-            &["command", "workingDirectory", "env", "timeoutSeconds", "network", "maxOutputBytes", "idempotencyKey"],
+            &["command", "workingDirectory", "env", "timeoutSeconds", "network", "maxOutputBytes", "pty", "idempotencyKey"],
         ),
         read(
             "get_execution",
@@ -277,22 +303,260 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             &["branch", "message", "expectedParentCommit", "paths"],
         ),
         destroy,
+        write(
+            read(
+                "send_execution_input",
+                "Native sessions: type data into a command started with pty=true (include \\n for Enter), and/or send a signal: interrupt (Ctrl-C), eof (Ctrl-D, terminals), terminate or kill. Output arrives in get_execution / get_execution_logs.",
+                ("/executions/", Some("executionId"), &[], Shape::Json),
+                (
+                    &["repo", "executionId"],
+                    json!({"repo":segment,"executionId":segment,"data":{"type":"string","maxLength":65536},
+                        "signal":{"type":"string","enum":["interrupt","eof","terminate","kill"]}}),
+                ),
+                (&["executionId"], json!({"executionId":string,"bytes":integer})),
+            ),
+            Access::Push,
+            "/input",
+            &["data", "signal"],
+        ),
+        {
+            let mut output = read(
+                "read_execution_output",
+                "Native sessions: a byte range of an execution's full output as kept on the device (up to 256 MiB per stream, 24 hours), when the 1 MiB log is not enough. Continue at offset+length until eof; size grows while it runs.",
+                ("/executions/", Some("executionId"), &["stream", "offset", "length"], Shape::Json),
+                (
+                    &["repo", "executionId"],
+                    json!({"repo":segment,"executionId":segment,"stream":{"type":"string","enum":["stdout","stderr"],"default":"stdout"},
+                        "offset":{"type":"integer","minimum":0,"default":0},
+                        "length":{"type":"integer","minimum":1,"maximum":131072,"default":65536,"description":"Bytes; at most 128 KiB per call."}}),
+                ),
+                (&["offset", "length", "size"], json!({"offset":integer,"length":integer,"size":integer,
+                    "eof":{"type":"boolean"},"complete":{"type":"boolean"},"text":string,"encoding":string})),
+            );
+            output.rest.suffix = "/output";
+            output
+        },
+        {
+            let mut range = read(
+                "read_workspace_file_range",
+                "Native sessions: a byte range of a file of any size (e.g. a 50 MB response saved by curl), instead of the whole file. wholeHash=true returns the whole file's hash to check that later parts come from the same version.",
+                ("/workspaces/", Some("workspaceId"), &["path", "offset", "length", "wholeHash"], Shape::Json),
+                (
+                    &["repo", "workspaceId", "path"],
+                    json!({"repo":segment,"workspaceId":segment,"path":file_path,
+                        "offset":{"type":"integer","minimum":0,"default":0},
+                        "length":{"type":"integer","minimum":1,"maximum":131072,"default":65536,"description":"Bytes; at most 128 KiB per call."},
+                        "wholeHash":{"type":"boolean","default":false}}),
+                ),
+                (&["path", "offset", "length", "size"], json!({"path":string,"offset":integer,"length":integer,
+                    "size":integer,"eof":{"type":"boolean"},"sha256":string,"text":string,"encoding":string})),
+            );
+            range.rest.suffix = "/files/range";
+            range
+        },
+        browser(
+            "browser_navigate",
+            "Native sessions: open a URL in the session's browser on the device (loopback addresses such as http://localhost:5173/, and origins the device's owner allowed), or reload=true (after code changes), back or forward. viewport switches device size, engine the browser (chromium by default, firefox, webkit). Returns url, title, HTTP status and new console errors and failed requests; screenshot=true adds a picture.",
+            "/browser/navigate",
+            &["url", "reload", "back", "forward", "viewport", "engine", "waitUntil", "screenshot", "fullPage"],
+            json!({"url":{"type":"string","maxLength":4096},"reload":{"type":"boolean"},"back":{"type":"boolean"},
+                "forward":{"type":"boolean"},"viewport":viewport.clone(),
+                "engine":{"type":"string","enum":["chromium","firefox","webkit"],"description":"Browser engine; default chromium. Switching reopens the page in that engine (one the device's owner installed). Stays until changed."},
+                "waitUntil":{"type":"string","enum":["load","domcontentloaded","networkidle","commit"],"default":"load"},
+                "screenshot":{"type":"boolean","default":false},"fullPage":{"type":"boolean","default":false}}),
+        ),
+        browser(
+            "browser_screenshot",
+            "Native sessions: a picture of the current page (PNG, or JPEG when large) that you can look at, plus where the full-size file is kept on the device. fullPage for the whole page (up to 8000 px), a target (selector, role+name, text...) for one element, viewport for another device size.",
+            "/browser/screenshot",
+            &["viewport", "fullPage", "format", "selector", "role", "name", "label", "placeholder", "testId", "text", "exact", "index"],
+            {
+                let mut properties = target.clone();
+                properties["viewport"] = viewport.clone();
+                properties["fullPage"] = json!({"type":"boolean","default":false});
+                properties["format"] = json!({"type":"string","enum":["auto","png","jpeg"],"default":"auto"});
+                properties
+            },
+        ),
+        browser(
+            "browser_inspect",
+            "Native sessions: the current page as text. mode aria: accessibility tree (roles, names, states); text: visible text; html: outerHTML; layout: per element its box, visibility, whether it is covered by another element or overflowing, and key styles (colors, font, display), plus page overflow. selector narrows it (CSS or Playwright selector).",
+            "/browser/inspect",
+            &["mode", "selector", "limit", "maxBytes"],
+            json!({"mode":{"type":"string","enum":["aria","text","html","layout"],"default":"aria"},
+                "selector":{"type":"string","maxLength":1000},
+                "limit":{"type":"integer","minimum":1,"maximum":100,"default":20,"description":"layout: elements returned."},
+                "maxBytes":{"type":"integer","minimum":1024,"maximum":131072,"default":32768}}),
+        ),
+        browser(
+            "browser_interact",
+            "Native sessions: act on the page like a user. action click, hover, focus, fill (value), type (value, key by key), clear, press (key, e.g. Enter), select (value/values), check, uncheck, scroll (target, or x/y), wait (target state, or ms). Target an element by selector, role+name, label, placeholder, testId or text. Returns new console errors and failed requests; screenshot=true adds a picture.",
+            "/browser/interact",
+            &["action", "selector", "role", "name", "label", "placeholder", "testId", "text", "exact", "index",
+              "value", "values", "key", "x", "y", "ms", "state", "clickCount", "button", "screenshot"],
+            {
+                let mut properties = target.clone();
+                for (name, schema) in [
+                    ("action", json!({"type":"string","enum":["click","hover","focus","fill","type","clear","press","select","check","uncheck","scroll","wait"]})),
+                    ("value", json!({"type":"string","maxLength":65536})),
+                    ("values", json!({"type":"array","items":{"type":"string"},"maxItems":100})),
+                    ("key", json!({"type":"string","maxLength":64,"description":"Playwright key name: Enter, Tab, Escape, ArrowDown, Control+A..."})),
+                    ("x", json!({"type":"number"})),
+                    ("y", json!({"type":"number","description":"scroll: pixels to scroll down."})),
+                    ("ms", json!({"type":"integer","minimum":0,"maximum":15000})),
+                    ("state", json!({"type":"string","enum":["visible","hidden","attached","detached"]})),
+                    ("clickCount", json!({"type":"integer","minimum":1,"maximum":3})),
+                    ("button", json!({"type":"string","enum":["left","right","middle"]})),
+                    ("screenshot", json!({"type":"boolean","default":false})),
+                ] {
+                    properties[name] = schema;
+                }
+                properties
+            },
+        ),
+        browser(
+            "browser_console",
+            "Native sessions: console messages and uncaught page errors (level pageerror) of the session's browser, oldest first, and navigations it blocked. Pass nextAfter as after to get only newer ones.",
+            "/browser/console",
+            &["after", "levels", "limit"],
+            json!({"after":{"type":"integer","minimum":0},
+                "levels":{"type":"array","items":{"type":"string","enum":["log","debug","info","error","warning","pageerror","blocked"]}},
+                "limit":{"type":"integer","minimum":1,"maximum":200,"default":50}}),
+        ),
+        browser(
+            "browser_network",
+            "Native sessions: requests of the session's browser with method, URL, type, status, time and failure, oldest first (secret-looking headers and query values redacted). failedOnly for errors, headers=true for headers, bodyOf=<seq> for one response body (text, bounded). Pass nextAfter as after for newer ones.",
+            "/browser/network",
+            &["after", "failedOnly", "urlContains", "types", "limit", "headers", "bodyOf", "maxBytes"],
+            json!({"after":{"type":"integer","minimum":0},"failedOnly":{"type":"boolean","default":false},
+                "urlContains":{"type":"string","maxLength":500},
+                "types":{"type":"array","items":{"type":"string","enum":["document","stylesheet","image","media","font","script","xhr","fetch","websocket","manifest","other"]}},
+                "limit":{"type":"integer","minimum":1,"maximum":200,"default":50},"headers":{"type":"boolean","default":false},
+                "bodyOf":{"type":"integer","minimum":1},"maxBytes":{"type":"integer","minimum":1024,"maximum":131072,"default":32768}}),
+        ),
+        browser(
+            "browser_close",
+            "Native sessions: close the session's browser (it also closes when the session ends, or after 30 idle minutes). Its profile, with cookies, stays on the device for the next time.",
+            "/browser/close",
+            &[],
+            json!({}),
+        ),
         read(
             "get_image_probe",
             "Test whether you can see images returned by tools: returns a picture that depends on seed. Describe only what you see in it; if you cannot see a picture, say so and do not guess.",
             ("", None, &[], Shape::ImageProbe),
-            (&["seed"], json!({"seed":{"type":"string","minLength":1,"description":"Any short text."}})),
+            (&["seed"], json!({"seed":{"type":"string","minLength":1,"description":"Any short text."},
+                "size":{"type":"string","enum":["small","screenshot"],"default":"small",
+                    "description":"small: 480x320, about 1 KB. screenshot: 1280x800, about 150 KB, like a page screenshot."},
+                "variant":{"type":"string","enum":["standard","content","image","resource"],"default":"standard",
+                    "description":"How the result is shaped, to find which shape you can see: standard: text, image and structuredContent; content: text and image; image: the image alone; resource: text and an embedded PNG resource."}})),
             (&["seed", "mimeType", "sha256"], json!({"seed":string,"mimeType":string,"sha256":string})),
         ),
     ]
 });
 
+/// A browser tool (S4): POST to the session's browser endpoint, `push` access, content-only result.
+fn browser(
+    name: &'static str,
+    description: &'static str,
+    suffix: &'static str,
+    body: &'static [&'static str],
+    mut properties: Value,
+) -> Tool {
+    properties["repo"] = json!({"type":"string","minLength":1});
+    properties["workspaceId"] = json!({"type":"string","minLength":1});
+    let mut tool = write(
+        read(
+            name,
+            description,
+            ("/workspaces/", Some("workspaceId"), &[], Shape::Browser),
+            (&["repo", "workspaceId"], properties),
+            (&["url"], json!({"url":{"type":"string"}})),
+        ),
+        Access::Push,
+        suffix,
+        body,
+    );
+    tool.destructive = false;
+    // They only look (the app's state stays as it is): no confirmation needed in clients. The
+    // REST handler still requires push access, like every browser operation.
+    tool.read_only = matches!(
+        suffix,
+        "/browser/screenshot" | "/browser/inspect" | "/browser/console" | "/browser/network"
+    );
+    tool
+}
+
+/// A browser answer as MCP content: the JSON as text and, when it holds a screenshot, the picture
+/// as an image block after it. No structuredContent: ChatGPT then shows the model only that
+/// (S4.0). A picture that does not fit next to the text is left out, with a note.
+pub(super) fn browser_result(mut value: Value, limit: usize) -> Value {
+    let image = value
+        .get_mut("screenshot")
+        .and_then(Value::as_object_mut)
+        .and_then(|shot| shot.remove("image"));
+    let data_len = image
+        .as_ref()
+        .and_then(|image| image["data"].as_str())
+        .map_or(0, str::len);
+    let fits = data_len + 1024 < limit;
+    if image.is_some() && !fits {
+        value["screenshot"]["inline"] = json!(false);
+        value["screenshot"]["note"] = json!(
+            "Too large for one answer; kept on the device. Use a selector or a smaller viewport."
+        );
+    }
+    let room = if fits {
+        limit - data_len - 1024
+    } else {
+        limit - 1024
+    };
+    let mut text = value.to_string();
+    if text.len() > room {
+        let mut end = room.saturating_sub(120);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push_str(" … [truncated: ask for less, e.g. a selector, limit or maxBytes]");
+    }
+    let mut content = vec![json!({"type":"text","text":text})];
+    if let (Some(image), true) = (image, fits) {
+        content.push(json!({"type":"image","data":image["data"],"mimeType":image["mimeType"]}));
+    }
+    json!({"content":content,"isError":false})
+}
+
 /// The text says nothing about the picture's content, so a right description proves it was seen.
-pub(super) fn image_result(seed: &str) -> Value {
-    let png = crate::image_probe::png(&crate::image_probe::probe(seed));
-    let value = json!({"seed":seed,"mimeType":"image/png","width":crate::image_probe::WIDTH,
-        "height":crate::image_probe::HEIGHT,"size":png.len(),"sha256":fullrepo_runner::protocol::sha256_hex(&png)});
-    json!({"content":[{"type":"text","text":value.to_string()},
-            {"type":"image","data":STANDARD.encode(&png),"mimeType":"image/png"}],
-        "structuredContent":value,"isError":false})
+/// Each channel is labelled (`channel`), so a model quoting what it received shows which parts reached it.
+/// The tool declares no outputSchema: only `standard` carries structuredContent.
+pub(super) fn image_result(seed: &str, screenshot: bool, variant: &str) -> Value {
+    use crate::image_probe::{
+        png, probe, screenshot_png, HEIGHT, SCREENSHOT_HEIGHT, SCREENSHOT_WIDTH, WIDTH,
+    };
+    let probe = probe(seed);
+    let (png, width, height) = if screenshot {
+        (screenshot_png(&probe), SCREENSHOT_WIDTH, SCREENSHOT_HEIGHT)
+    } else {
+        (png(&probe), WIDTH, HEIGHT)
+    };
+    let sha256 = fullrepo_runner::protocol::sha256_hex(&png);
+    let value = |channel: &str| {
+        json!({"channel":channel,"variant":variant,"seed":seed,"mimeType":"image/png","width":width,
+            "height":height,"size":png.len(),"sha256":sha256})
+    };
+    let text = json!({"type":"text","text":value("content.text").to_string()});
+    let data = STANDARD.encode(&png);
+    let image = json!({"type":"image","data":data,"mimeType":"image/png"});
+    let content = match variant {
+        "image" => json!([image]),
+        "resource" => json!([text, {"type":"resource","resource":{
+            "uri":format!("fullrepo://image-probe/{sha256}.png"),"mimeType":"image/png","blob":data}}]),
+        _ => json!([text, image]),
+    };
+    let mut result = json!({"content":content,"isError":false});
+    if variant == "standard" {
+        result["structuredContent"] = value("structuredContent");
+    }
+    result
 }
