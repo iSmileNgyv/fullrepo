@@ -1,16 +1,58 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { useQueries } from '@tanstack/react-query'
+import { useQueries, useQuery } from '@tanstack/react-query'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import Link from 'next/link'
-import { ChevronRight, Files, FolderTree } from 'lucide-react'
+import { ChevronRight, Files, FolderTree, Search, X } from 'lucide-react'
 import { api } from '../lib/api'
 import type { TreeEntry } from '../lib/api'
 import { blobUrl, treeUrl } from '../lib/refs'
 import { FileGlyph } from './FileGlyph'
 import { SplitView } from './SplitView'
+
+/** "Go to file": the repository's path search on this ref, so files in closed folders are found too. */
+function GoToFile({ repo, refName, onNavigate }: { repo: string; refName: string; onNavigate: () => void }) {
+  const [value, setValue] = useState('')
+  const [query, setQuery] = useState('')
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery(value.trim()), 200)
+    return () => clearTimeout(timer)
+  }, [value])
+  const found = useQuery({
+    queryKey: ['search', repo, refName, 'path', query],
+    queryFn: () => api.search(repo, { q: query, type: 'path', ref: refName, limit: 30 }),
+    enabled: query.length >= 2,
+    retry: false,
+  })
+  const items = found.data?.path?.items ?? []
+  return (
+    <div className="explorer-find">
+      <label className="explorer-find-input">
+        <Search size={13} aria-hidden />
+        <input value={value} onChange={(event) => setValue(event.target.value)} placeholder="Go to file…" aria-label="Go to file"
+          onKeyDown={(event) => { if (event.key === 'Escape') setValue('') }} />
+        {value && <button type="button" aria-label="Clear" onClick={() => setValue('')}><X size={12} aria-hidden /></button>}
+      </label>
+      {query.length >= 2 && (
+        <div className="explorer-find-results" role="region" aria-label="Matching files">
+          {found.isPending ? <p className="explorer-message" role="status">Searching…</p>
+            : found.isError ? <p className="explorer-message" role="alert">Search is not available.</p>
+            : items.length === 0 ? <p className="explorer-message">No file matches “{query}”.</p>
+            : items.map((item) => (
+              <Link key={item.path} className="explorer-find-hit" prefetch={false} href={blobUrl(repo, refName, item.path)} title={item.path}
+                onClick={() => { setValue(''); onNavigate() }}>
+                <FileGlyph path={item.path} folder={false} />
+                <span>{item.path.split('/').pop()}</span>
+                <small>{item.path.split('/').slice(0, -1).join('/')}</small>
+              </Link>
+            ))}
+        </div>
+      )}
+    </div>
+  )
+}
 
 type ExplorerRow = { entry: TreeEntry; depth: number; branchStatus?: 'pending' | 'error' }
 
@@ -90,6 +132,7 @@ function Explorer({ repo, refName, currentPath, isFile, ready, onNavigate }: {
         </Link>
         {ready && <span className="truncate" title={refName}>{refName}</span>}
       </div>
+      {ready && <GoToFile repo={repo} refName={refName} onNavigate={onNavigate} />}
       <div className="explorer-scroll" ref={viewport}>
         {!ready || queries[0]?.isPending ? <p className="explorer-message" role="status">Loading files…</p> : queries[0]?.isError
           ? <p className="explorer-message" role="alert">Files could not load.</p>

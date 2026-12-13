@@ -67,7 +67,7 @@
   .explorer-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; padding: 0 9px 0 11px; border-bottom: 1px solid var(--line); color: var(--workbench-hint); font: 10px var(--font-mono); }
   .explorer-title a { display: inline-flex; align-items: center; gap: 6px; color: var(--fg); font: 580 12px var(--font-sans); }
   .explorer-title svg { color: var(--accent); }
-  .explorer-scroll { max-height: calc(100dvh - 92px); overflow: auto; padding-block: 5px; }
+  .explorer-scroll { max-height: calc(100dvh - 140px); overflow: auto; padding-block: 5px; }
   .explorer-row { display: flex; min-width: 0; align-items: center; box-sizing: border-box; height: 29px; border: 1px solid transparent; padding-inline-end: 5px; }
   .explorer-row:hover { background: var(--inset); }
   .explorer-row[data-current='true'] { background: var(--accent-soft); box-shadow: inset 2px 0 var(--accent); }

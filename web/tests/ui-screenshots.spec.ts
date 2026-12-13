@@ -18,7 +18,8 @@ const screens = [
   { name: '11-tasks-repository', path: '/orbit-api/tasks', ready: 'text=ORB-131' },
   { name: '12-task-checkpoint-detail', path: '/orbit-api/tasks/ORB-142', ready: 'text=Continue in another AI client' },
   { name: '13-code-explorer', path: '/orbit-api/blob/main/src/dispatch.ts', ready: 'table.code .tok' },
-  { name: '14-pull-request', path: '/orbit-api/pulls/17', ready: 'text=Add dispatch retries', indexing: true },
+  { name: '14-pull-request-files', path: '/orbit-api/pulls/17', ready: 'text=Ready to merge' },
+  { name: '15-pull-request-overview', path: '/orbit-api/pulls/17?tab=overview', ready: 'text=Merge pull request', indexing: true },
 ]
 const viewports = [
   { label: 'desktop', width: 1440, height: 960 },
@@ -40,7 +41,7 @@ for (const viewport of viewports) {
           await page.goto(screen.path)
           await expect(page.locator(screen.ready).first()).toBeVisible()
           // The fixture answers the impact graph with 202 (still indexing): that status stays on the pull page.
-          if (!('indexing' in screen)) await expect(page.locator('[role="status"]:visible')).toHaveCount(0)
+          if (!('indexing' in screen)) await expect(page.locator('[role="status"]:visible:not(.review-bar)')).toHaveCount(0)
           else await page.waitForLoadState('networkidle')
           await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
           await page.evaluate(() => document.fonts.ready)

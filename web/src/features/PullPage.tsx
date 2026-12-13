@@ -3,9 +3,9 @@
 import { lazy, Suspense, useState } from 'react'
 import type { FormEvent } from 'react'
 import Link from 'next/link'
-import { useParams } from 'next/navigation'
+import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Check } from 'lucide-react'
+import { AlertTriangle, Check, CircleCheck, CircleX, GitMerge, Loader2, Pencil, ShieldCheck } from 'lucide-react'
 import { ApiError, api } from '../lib/api'
 import type { Finding, MergeConflict, MergeStrategy, PullChecks, PullRequest } from '../lib/api'
 import { fullDate, shortId, timeAgo } from '../lib/format'
@@ -19,7 +19,7 @@ import { useRepoCtx } from '../components/RepoLayout'
 import { runName, RunOutputs } from '../components/automationRuns'
 import { RunStatusBadge } from '../components/automationParts'
 import { RuleDetailList, ruleLabels } from '../components/ruleParts'
-import { Badge, Box, btn, btnPrimary, CommitLink, Empty, ErrorBox, input, Spinner } from '../components/ui'
+import { Badge, Box, btn, btnPrimary, CommitLink, Empty, ErrorBox, input, PageHeader, Spinner } from '../components/ui'
 
 const DiffView = dynamic(() => import('../components/DiffView').then((module) => module.DiffView), {
   loading: () => <Spinner label="Loading diff viewer" />,
@@ -34,7 +34,7 @@ const strategies: { value: MergeStrategy; label: string }[] = [
   { value: 'rebase', label: 'Rebase' },
 ]
 
-const tabs = ['files', 'merge', 'findings'] as const
+const tabs = ['files', 'overview', 'merge', 'findings'] as const
 type Tab = (typeof tabs)[number]
 
 const approvalErrors: Record<string, string> = {
@@ -411,12 +411,38 @@ function EditForm({ repo, pr, onDone, onCancel }: { repo: string; pr: PullReques
   )
 }
 
+/** One line that answers "can this merge?" without leaving the diff. Reads the same checks as the Overview tab. */
+function ReviewBar({ repo, pr, onOpen }: { repo: string; pr: PullRequest; onOpen: () => void }) {
+  const checks = useQuery({
+    queryKey: ['pull-checks', repo, pr.id, pr.sourceHeadCommitId, pr.targetHeadCommitId, pr.status],
+    queryFn: () => api.pullChecks(repo, pr.id),
+  })
+  if (pr.status !== 'OPEN') return null
+  const failing = checks.data?.checks.filter((check) => !check.passed).length ?? 0
+  const approvals = checks.data?.approvals
+  return (
+    <div className="review-bar" role="status" aria-label="Merge readiness">
+      {checks.isPending ? <span className="status"><Loader2 size={14} className="animate-spin" aria-hidden /> Checking</span>
+        : checks.isError ? <span className="status text-bad"><CircleX size={14} aria-hidden /> Checks could not be verified</span>
+        : checks.data.mergeable ? <span className="status text-good"><CircleCheck size={14} aria-hidden /> Ready to merge</span>
+        : <span className="status text-bad"><CircleX size={14} aria-hidden /> {failing ? `${failing} ${failing === 1 ? 'check blocks' : 'checks block'} the merge` : 'Not mergeable yet'}</span>}
+      {approvals && <span className="status text-muted"><ShieldCheck size={14} aria-hidden /> {approvals.valid} of {approvals.required} required approvals</span>}
+      <span className="toolbar-spacer" />
+      <button type="button" className="button button--sm" onClick={onOpen}><GitMerge size={13} aria-hidden /> Review and merge</button>
+    </div>
+  )
+}
+
 export default function PullPage() {
   const { key, perms } = useRepoCtx()
   const { id: idParam = '' } = useParams<{ id: string }>()
   const id = Number(idParam)
   const qc = useQueryClient()
-  const [tab, setTab] = useState<Tab>('files')
+  const router = useRouter()
+  const params = useSearchParams()
+  const requested = params.get('tab')
+  const tab: Tab = tabs.includes(requested as Tab) ? requested as Tab : 'files'
+  const setTab = (next: Tab) => router.replace(next === 'files' ? '?' : `?tab=${next}`, { scroll: false })
   const [editing, setEditing] = useState(false)
   const pull = useQuery({
     queryKey: ['pull', key, id],
@@ -442,20 +468,25 @@ export default function PullPage() {
   const pr = pull.data
   const p = perms?.permissions
   const open = pr.status === 'OPEN'
-  const tabLabels: Record<Tab, string> = { files: 'Files changed', merge: 'Merge analysis', findings: 'Findings' }
+  const tabLabels: Record<Tab, string> = { files: 'Files changed', overview: 'Overview', merge: 'Merge analysis', findings: 'Findings' }
+  const actions = !editing && p?.canPush && (
+    <>
+      {open && <button type="button" className="button" onClick={() => setEditing(true)}><Pencil size={14} aria-hidden /> Edit</button>}
+      {open && <button type="button" className="button" disabled={setStatus.isPending} onClick={() => setStatus.mutate('close')}>Close</button>}
+      {pr.status === 'CLOSED' && <button type="button" className="button" disabled={setStatus.isPending} onClick={() => setStatus.mutate('reopen')}>Reopen</button>}
+    </>
+  )
 
   return (
-    <div className="space-y-4">
-      <div>
-        <div className="mb-1 text-sm"><Link href={pullsUrl(key)}>Pull requests</Link></div>
-        {editing ? (
-          <EditForm repo={key} pr={pr} onDone={refresh} onCancel={() => setEditing(false)} />
-        ) : (
-          <>
-            <h1 className="wrap-anywhere page-title">
-              {pr.title} <span className="font-normal text-muted">#{pr.id}</span>
-            </h1>
-            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted">
+    <div className="stack" style={{ gap: 16 }}>
+      {editing ? (
+        <div className="panel panel-body"><EditForm repo={key} pr={pr} onDone={refresh} onCancel={() => setEditing(false)} /></div>
+      ) : (
+        <PageHeader
+          eyebrow={<><Link className="link-quiet" href={pullsUrl(key)}>Pull requests</Link><span className="text-hint">/</span><span>#{pr.id}</span></>}
+          title={<>{pr.title} <span className="font-normal text-muted">#{pr.id}</span></>}
+          subtitle={
+            <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px]">
               <PullStatusBadge status={pr.status} />
               <BranchFlow source={pr.sourceBranch} target={pr.targetBranch} />
               <span className="wrap-anywhere">opened by {pr.createdBy}</span>
@@ -467,55 +498,43 @@ export default function PullPage() {
                 </span>
               )}
               {pr.status === 'CLOSED' && pr.closedAt && <span title={fullDate(pr.closedAt)}>closed {timeAgo(pr.closedAt)}</span>}
-            </div>
-          </>
-        )}
-      </div>
-
-      {!editing && (
-        <Box
-          title="Description"
-          right={
-            <>
-              {open && p?.canPush && <button type="button" className={btn} onClick={() => setEditing(true)}>Edit</button>}
-              {open && p?.canPush && (
-                <button type="button" className={btn} disabled={setStatus.isPending} onClick={() => setStatus.mutate('close')}>Close</button>
-              )}
-              {pr.status === 'CLOSED' && p?.canPush && (
-                <button type="button" className={btn} disabled={setStatus.isPending} onClick={() => setStatus.mutate('reopen')}>Reopen</button>
-              )}
-            </>
+            </span>
           }
-        >
-          <div className="p-3">
-            {pr.description ? <Suspense fallback={<Spinner />}><Markdown text={pr.description} /></Suspense> : <span className="text-sm text-muted">No description provided.</span>}
-          </div>
-        </Box>
+          actions={actions}
+        />
       )}
       {setStatus.isError && <ErrorBox error={setStatus.error} />}
+      <ReviewBar repo={key} pr={pr} onOpen={() => setTab('overview')} />
 
-      <ReviewRuns repo={key} pr={pr} />
-      <PullImpact repo={key} pr={pr} />
-      <ReviewControls key={`${key}/${pr.id}`} repo={key} pr={pr} canPush={p?.canPush === true} canMerge={p?.canMerge === true} onDone={refresh} />
-      {open && perms && !p?.canMerge && <p className="text-sm text-muted">You do not have permission to merge this pull request.</p>}
-
-      <div className="flex gap-1 overflow-x-auto border-b border-line" role="tablist">
+      <div className="tabs" role="tablist" aria-label="Pull request sections">
         {tabs.map((t) => (
-          <button
-            key={t}
-            type="button"
-            role="tab"
-            aria-selected={tab === t}
-            onClick={() => setTab(t)}
-            className={`shrink-0 border-b-2 px-3 py-2 text-sm hover:bg-inset ${tab === t ? 'border-accent font-semibold' : 'border-transparent text-muted'}`}
-          >
+          <button key={t} type="button" role="tab" id={`tab-${t}`} aria-selected={tab === t} aria-controls="pull-tabpanel" onClick={() => setTab(t)}>
             {tabLabels[t]}
           </button>
         ))}
       </div>
-      {tab === 'files' && <FilesChanged repo={key} pr={pr} />}
-      {tab === 'merge' && <Analysis repo={key} pr={pr} />}
-      {tab === 'findings' && <FindingsPanel repo={key} pr={pr} />}
+      <div id="pull-tabpanel" role="tabpanel" aria-labelledby={`tab-${tab}`}>
+        {tab === 'files' && <FilesChanged repo={key} pr={pr} />}
+        {tab === 'overview' && (
+          <div className="split">
+            <div className="stack">
+              <Box title="Description">
+                <div className="p-3">
+                  {pr.description ? <Suspense fallback={<Spinner />}><Markdown text={pr.description} /></Suspense> : <span className="text-sm text-muted">No description provided.</span>}
+                </div>
+              </Box>
+              <ReviewRuns repo={key} pr={pr} />
+              <PullImpact repo={key} pr={pr} />
+            </div>
+            <div className="stack">
+              <ReviewControls key={`${key}/${pr.id}`} repo={key} pr={pr} canPush={p?.canPush === true} canMerge={p?.canMerge === true} onDone={refresh} />
+              {open && perms && !p?.canMerge && <p className="text-sm text-muted">You do not have permission to merge this pull request.</p>}
+            </div>
+          </div>
+        )}
+        {tab === 'merge' && <Analysis repo={key} pr={pr} />}
+        {tab === 'findings' && <FindingsPanel repo={key} pr={pr} />}
+      </div>
     </div>
   )
 }
