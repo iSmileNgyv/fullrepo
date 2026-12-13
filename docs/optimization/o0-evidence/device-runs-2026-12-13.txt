@@ -1,0 +1,32 @@
+12-13 08:14:26 7Z7ND6     dur=61.3 gap=None exit=None  out=0 err=1735 
+12-13 12:21:57 G97NT3     dur=0.1 gap=14789.9 exit=0  out=26 err=0 
+12-13 12:22:15 G97NT3     dur=210.2 gap=18.3 exit=0  out=79 err=0 
+12-13 12:23:23 1ECNDD     dur=1.2 gap=-142.0 exit=1  out=0 err=244 
+12-13 12:23:37 1ECNDD     dur=148.7 gap=12.3 exit=0  out=1397 err=0 
+12-13 12:25:49 G97NT3     dur=0.2 gap=-17.0 exit=0  out=159 err=0 
+12-13 15:58:19 YPGHNB     dur=90.1 gap=12750.2 exit=255 TO out=6 err=79 
+12-13 16:00:10 YPGHNB     dur=4.4 gap=20.4 exit=1  out=162 err=79 
+12-13 16:00:28 YPGHNB     dur=24.0 gap=13.8 exit=1  out=495 err=79 
+12-13 16:01:08 YPGHNB     dur=45.1 gap=16.7 exit=255 TO out=0 err=79 
+12-13 19:09:39 XX6QC5     dur=0.7 gap=11265.7 exit=0  out=352 err=0 
+12-13 19:09:52 XX6QC5     dur=0.2 gap=11.7 exit=0  out=5344 err=0 
+12-13 19:10:01 XX6QC5     dur=0.2 gap=9.0 exit=0  out=2376 err=0 
+12-13 19:17:51 XX6QC5     dur=1.7 gap=470.5 exit=0  out=6217 err=0 
+12-13 19:18:02 XX6QC5     dur=0.1 gap=8.6 exit=0  out=1078 err=0 
+12-13 19:23:19 XX6QC5     dur=0.2 gap=316.9 exit=0  out=12675 err=114 
+12-13 19:23:29 XX6QC5     dur=1.3 gap=9.9 exit=0  out=2883 err=0 
+12-13 19:23:37 XX6QC5     dur=0.1 gap=6.8 exit=0  out=9062 err=43 
+12-13 19:23:47 XX6QC5     dur=0.2 gap=10.3 exit=0  out=4155 err=0 
+12-13 19:25:30 XX6QC5     dur=135.9 gap=102.3 exit=0  out=2293 err=8231 
+12-13 19:32:15 XX6QC5     dur=0.1 gap=268.8 exit=0  out=7454 err=74 
+12-13 19:32:24 XX6QC5     dur=0.1 gap=9.5 exit=0  out=10526 err=82 
+12-13 19:32:33 XX6QC5     dur=0.2 gap=8.3 exit=0  out=5310 err=0 
+12-13 19:32:42 XX6QC5     dur=0.2 gap=8.7 exit=2  out=4269 err=139 
+12-13 19:33:09 XX6QC5     dur=0.2 gap=27.0 exit=0  out=5826 err=53 
+12-13 19:33:19 XX6QC5     dur=0.3 gap=10.1 exit=0  out=4862 err=0 
+12-13 19:33:28 XX6QC5     dur=0.7 gap=8.4 exit=0  out=845 err=0 
+12-13 19:33:38 XX6QC5     dur=1.2 gap=9.0 exit=0  out=159 err=0 
+12-13 19:33:45 XX6QC5     dur=27.1 gap=6.0 exit=0  out=6850 err=0 
+12-13 19:35:45 XX6QC5     dur=0.7 gap=93.5 exit=0  out=2012 err=0 
+12-13 19:37:21 XX6QC5     dur=0.2 gap=95.3 exit=0  out=126 err=0 
+runs 31 exec_s 757.2 span_s 40976.0

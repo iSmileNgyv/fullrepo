@@ -453,8 +453,11 @@ async fn tools_are_listed_with_annotations_and_the_image_probe_hides_its_answer(
             .send()
             .ok();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 45 + 27);
+        // O1 added run_batch and get_batch.
+        assert_eq!(tools.len(), 45 + 29);
         for (name, read_only, destructive) in [
+            ("run_batch", false, json!(false)),
+            ("get_batch", true, Value::Null),
             ("list_runners", true, Value::Null),
             ("get_workspace", true, Value::Null),
             ("read_workspace_file", true, Value::Null),
@@ -5246,3 +5249,1146 @@ import time
 time.sleep(3)
 print(json.dumps(out))
 "#;
+
+// ------------------------------------------------------------------ O1 batches
+
+/// O1: a sandbox runner without a sandbox whose commands say what happens. Every command logs
+/// `ran <command>` first; then `exit N` ends with exit code N, `hang` runs until cancelled, `drop`
+/// is accepted and never reported, `sleep MS` ends after MS milliseconds, anything else ends with
+/// exit code 0. Every exec assignment it received is kept, to prove nothing ran twice.
+#[derive(Clone, Default)]
+struct Scripted {
+    execs: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    /// `gate` execs wait, neither accepted nor answered, until `release` is called.
+    gate: std::sync::Arc<tokio::sync::Notify>,
+    /// The job ids a cancellation was received for.
+    cancels: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+type Sink = std::sync::Arc<tokio::sync::Mutex<futures_util::stream::SplitSink<Socket, Frame>>>;
+
+async fn send(sink: &Sink, message: Message) {
+    let text = serde_json::to_string(&message).unwrap();
+    let _ = sink.lock().await.send(Frame::text(text)).await;
+}
+
+fn exec_result(job: JobRef, seq: u64, status: protocol::Status, code: Option<i64>) -> Message {
+    Message::JobResult {
+        reference: SeqRef { job, seq },
+        status,
+        output: Some(json!({"exit_code":code,"duration_ms":3,"log_truncated":false})),
+        error: None,
+    }
+}
+
+impl Scripted {
+    fn start(socket: Socket) -> Self {
+        let this = Self::default();
+        let me = this.clone();
+        let (sink, mut stream) = socket.split();
+        let sink: Sink = std::sync::Arc::new(tokio::sync::Mutex::new(sink));
+        tokio::spawn(async move {
+            let mut hung: std::collections::HashMap<String, JobRef> = Default::default();
+            while let Some(Ok(frame)) = stream.next().await {
+                let Frame::Text(text) = frame else { continue };
+                let Ok(message) = serde_json::from_str::<Message>(&text) else {
+                    continue;
+                };
+                match message {
+                    Message::JobCancel { job, .. } => {
+                        me.cancels.lock().unwrap().push(job.job_id.clone());
+                        if let Some(job) = hung.remove(&job.job_id) {
+                            send(
+                                &sink,
+                                exec_result(job, 2, protocol::Status::Cancelled, None),
+                            )
+                            .await;
+                        }
+                    }
+                    Message::JobAssign(assignment) => {
+                        let job = assignment.job.clone();
+                        let gated = assignment.tool == protocol::tool::EXEC
+                            && assignment.input["command"].as_str() == Some("gate");
+                        if !gated {
+                            send(&sink, Message::JobAccept { job: job.clone() }).await;
+                        }
+                        if assignment.tool != protocol::tool::EXEC {
+                            let output = match assignment.tool.as_str() {
+                                protocol::tool::RECONCILE => json!({"present":[],"removed":[]}),
+                                protocol::tool::CREATE => {
+                                    json!({"limits":{"cpus":1.0,"memory_mb":256,"disk_mb":1024}})
+                                }
+                                _ => json!({}),
+                            };
+                            send(
+                                &sink,
+                                Message::JobResult {
+                                    reference: SeqRef { job, seq: 1 },
+                                    status: protocol::Status::Succeeded,
+                                    output: Some(output),
+                                    error: None,
+                                },
+                            )
+                            .await;
+                            continue;
+                        }
+                        me.execs.lock().unwrap().push(assignment.input.clone());
+                        let command = assignment.input["command"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned();
+                        if !gated {
+                            send(
+                                &sink,
+                                Message::JobEvent {
+                                    reference: SeqRef {
+                                        job: job.clone(),
+                                        seq: 1,
+                                    },
+                                    at: String::new(),
+                                    kind: "log".into(),
+                                    stream: Some("stdout".into()),
+                                    text: Some(format!("ran {command}\n")),
+                                },
+                            )
+                            .await;
+                        }
+                        let mut words = command.split_whitespace();
+                        match (words.next(), words.next()) {
+                            (Some("gate"), _) => {
+                                // Held: no accept yet. Once released it accepts and, when a
+                                // cancellation arrived meanwhile, ends the job as cancelled.
+                                let (sink, me) = (sink.clone(), me.clone());
+                                tokio::spawn(async move {
+                                    me.gate.notified().await;
+                                    send(&sink, Message::JobAccept { job: job.clone() }).await;
+                                    let cancelled =
+                                        me.cancels.lock().unwrap().contains(&job.job_id);
+                                    let (status, code) = if cancelled {
+                                        (protocol::Status::Cancelled, None)
+                                    } else {
+                                        (protocol::Status::Succeeded, Some(0))
+                                    };
+                                    send(&sink, exec_result(job, 2, status, code)).await;
+                                });
+                            }
+                            (Some("hang"), _) => {
+                                hung.insert(job.job_id.clone(), job);
+                            }
+                            (Some("drop"), _) => {}
+                            (Some("sleep"), Some(ms)) => {
+                                let ms: u64 = ms.parse().unwrap();
+                                let sink = sink.clone();
+                                tokio::spawn(async move {
+                                    tokio::time::sleep(Duration::from_millis(ms)).await;
+                                    send(
+                                        &sink,
+                                        exec_result(job, 2, protocol::Status::Succeeded, Some(0)),
+                                    )
+                                    .await;
+                                });
+                            }
+                            (Some("exit"), Some(code)) => {
+                                let code = code.parse().unwrap();
+                                send(
+                                    &sink,
+                                    exec_result(job, 2, protocol::Status::Succeeded, Some(code)),
+                                )
+                                .await;
+                            }
+                            _ => {
+                                send(
+                                    &sink,
+                                    exec_result(job, 2, protocol::Status::Succeeded, Some(0)),
+                                )
+                                .await
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+        this
+    }
+
+    /// Lets a held `gate` exec go on.
+    fn release(&self) {
+        self.gate.notify_one();
+    }
+
+    fn cancelled_jobs(&self) -> Vec<String> {
+        self.cancels.lock().unwrap().clone()
+    }
+
+    /// The commands it was asked to run, in order.
+    fn commands(&self) -> Vec<String> {
+        self.execs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|input| input["command"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+/// A server with runners, a repository with one commit, its owner's AI token, a scripted runner and
+/// a ready workspace on it.
+async fn batch_setup(
+    tweak: impl FnOnce(&mut fullrepo_server::config::Config),
+) -> (Server, Http, Repo, Mcp, Scripted, String) {
+    let (server, http) = start_with(tweak).await;
+    let (repo, client, fake) = blocking({
+        let http = http.clone();
+        move || {
+            let repo = http.new_repo();
+            common::push1(&repo, "main", None, "base", &[("a.txt", b"a\n".as_slice())]);
+            let fake = Fake::enroll(
+                &http,
+                &enrollment(&http, &repo.owner, &repo.key),
+                1,
+                &protocol::tool::ALL,
+            )
+            .2;
+            (repo.clone(), owner(&http, &repo), fake)
+        }
+    })
+    .await;
+    let runner = Scripted::start(connected(&fake).await.0);
+    status(&client, &fake.id, "online").await;
+    let workspace = workspace(&client, &fake.id).await;
+    (server, http, repo, client, runner, workspace)
+}
+
+fn steps(commands: &[&str]) -> Value {
+    json!(commands
+        .iter()
+        .map(|command| json!({"command":command}))
+        .collect::<Vec<_>>())
+}
+
+async fn batch_status(pool: &sqlx::PgPool, id: &str) -> String {
+    sqlx::query_scalar("SELECT status FROM fullrepo_execution_batches WHERE id=$1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn o1_ten_short_commands_run_in_order_through_one_batch() {
+    let (server, _http, _repo, client, runner, workspace) = batch_setup(|_| {}).await;
+    let commands: Vec<String> = (1..=10).map(|n| format!("echo step-{n}")).collect();
+    let refs: Vec<&str> = commands.iter().map(String::as_str).collect();
+    let batch = client
+        .call(
+            "run_batch",
+            json!({"workspaceId":workspace,"steps":steps(&refs),"idempotencyKey":"ten","waitSeconds":20}),
+        )
+        .await;
+    assert_eq!(batch["status"], "completed", "one call: {batch}");
+    assert_eq!(batch["stepCount"], 10);
+    assert_eq!(batch["failedSteps"], 0);
+    assert_eq!(runner.commands(), commands, "in order, each once");
+    let mut ids = std::collections::HashSet::new();
+    for (index, step) in batch["steps"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(step["status"], "completed", "{step}");
+        assert_eq!(step["exitCode"], 0);
+        assert!(step["durationMs"].is_number());
+        assert_eq!(step["tail"], format!("ran echo step-{}", index + 1));
+        assert!(ids.insert(step["executionId"].as_str().unwrap().to_owned()));
+        // Every step is an execution of its own, in the existing history.
+        let execution = client
+            .call("get_execution", json!({"executionId":step["executionId"]}))
+            .await;
+        assert_eq!(execution["batchId"], batch["id"]);
+        assert_eq!(execution["batchStep"], index);
+        assert_eq!(execution["command"], commands[index]);
+    }
+    let listed = client
+        .call("get_batch", json!({"batchId":batch["id"]}))
+        .await;
+    assert_eq!(listed["steps"], batch["steps"]);
+    assert!(listed.to_string().len() <= 24 * 1024);
+    evidence(
+        "O1 ten commands",
+        "one run_batch call, 10 executions in order",
+    );
+    server.close().await;
+}
+
+#[tokio::test]
+async fn o1_failed_steps_follow_stop_on_error_and_repeats_are_idempotent() {
+    let (server, _http, _repo, client, runner, workspace) = batch_setup(|_| {}).await;
+    let stopped = client
+        .call(
+            "run_batch",
+            json!({"workspaceId":workspace,"steps":steps(&["echo one","exit 3","echo three"]),
+                "idempotencyKey":"stop","waitSeconds":20}),
+        )
+        .await;
+    assert_eq!(stopped["status"], "failed", "{stopped}");
+    assert_eq!(stopped["steps"][1]["status"], "failed");
+    assert_eq!(stopped["steps"][1]["reason"], "exit_code");
+    assert_eq!(stopped["steps"][1]["exitCode"], 3);
+    assert_eq!(stopped["steps"][2]["status"], "skipped");
+    assert!(stopped["error"].as_str().unwrap().contains("exited with 3"));
+    assert_eq!(runner.commands(), ["echo one", "exit 3"]);
+
+    let continued = client
+        .call(
+            "run_batch",
+            json!({"workspaceId":workspace,"idempotencyKey":"continue","waitSeconds":20,
+                "steps":[{"command":"exit 4","continueOnError":true,"name":"allowed to fail"},
+                         {"command":"echo after"}]}),
+        )
+        .await;
+    assert_eq!(continued["status"], "completed", "{continued}");
+    assert_eq!(continued["failedSteps"], 1);
+    assert_eq!(continued["steps"][0]["name"], "allowed to fail");
+    assert_eq!(continued["steps"][1]["status"], "completed");
+
+    // The same request again: the same batch, nothing started.
+    let before = runner.commands().len();
+    let again = client
+        .call(
+            "run_batch",
+            json!({"workspaceId":workspace,"steps":steps(&["echo one","exit 3","echo three"]),
+                "idempotencyKey":"stop","waitSeconds":5}),
+        )
+        .await;
+    assert_eq!(again["id"], stopped["id"]);
+    assert_eq!(runner.commands().len(), before);
+    let executions: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM fullrepo_executions WHERE batch_id IS NOT NULL")
+            .fetch_one(&server.state.pool)
+            .await
+            .unwrap();
+    assert_eq!(executions, 4);
+    // Bounds are checked before anything starts.
+    let many: Vec<String> = (0..21).map(|n| format!("echo {n}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let answer = blocking({
+        let (client, arguments) = (
+            client.clone(),
+            json!({"workspaceId":workspace,"steps":steps(&many),"idempotencyKey":"too-many"}),
+        );
+        move || client.result("run_batch", arguments)
+    })
+    .await;
+    assert_eq!(answer["error"]["code"], -32602, "{answer}");
+    assert_eq!(runner.commands().len(), before);
+    server.close().await;
+}
+
+#[tokio::test]
+async fn o1_short_commands_answer_in_one_call_and_long_ones_return_their_id() {
+    let (server, _http, _repo, client, _runner, workspace) = batch_setup(|_| {}).await;
+    let short = client
+        .call(
+            "start_execution",
+            json!({"workspaceId":workspace,"command":"echo hi","waitSeconds":5}),
+        )
+        .await;
+    assert_eq!(short["status"], "completed", "{short}");
+    assert_eq!(short["exitCode"], 0);
+    assert_eq!(short["logTail"], "ran echo hi\n");
+
+    let started = std::time::Instant::now();
+    let long = client
+        .call(
+            "start_execution",
+            json!({"workspaceId":workspace,"command":"hang","waitSeconds":1}),
+        )
+        .await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(long["status"], "running", "{long}");
+    let id = long["id"].as_str().unwrap().to_owned();
+    // The wait ended; the command did not.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let state = client
+        .call("get_execution", json!({"executionId":id}))
+        .await;
+    assert_eq!(state["status"], "running");
+    // Without waitSeconds the answer is as before: at once, running.
+    let cancelled = client
+        .call("cancel_execution", json!({"executionId":id}))
+        .await;
+    assert_eq!(cancelled["status"], "cancelled");
+    let plain = client
+        .call(
+            "start_execution",
+            json!({"workspaceId":workspace,"command":"hang"}),
+        )
+        .await;
+    assert_eq!(plain["status"], "running");
+    assert!(plain.get("logTail").is_none());
+    client
+        .call("cancel_execution", json!({"executionId":plain["id"]}))
+        .await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn o1_cancellation_stops_the_batch_and_nothing_slips_in_between() {
+    let (server, _http, _repo, client, runner, workspace) = batch_setup(|_| {}).await;
+    let batch = client
+        .call(
+            "run_batch",
+            json!({"workspaceId":workspace,"steps":steps(&["echo one","hang","echo three"]),
+                "idempotencyKey":"cancel","waitSeconds":2}),
+        )
+        .await;
+    assert_eq!(batch["status"], "running");
+    assert_eq!(batch["steps"][1]["status"], "running", "{batch}");
+    // While a batch runs, nothing else starts in its workspace.
+    let code = client
+        .refused(
+            "start_execution",
+            json!({"workspaceId":workspace,"command":"echo x"}),
+        )
+        .await;
+    assert_eq!(code, "execution_running");
+    let code = client
+        .refused(
+            "run_batch",
+            json!({"workspaceId":workspace,"steps":steps(&["echo x"]),"idempotencyKey":"other"}),
+        )
+        .await;
+    assert_eq!(code, "execution_running");
+
+    let cancelled = client
+        .call("cancel_execution", json!({"batchId":batch["id"]}))
+        .await;
+    assert_eq!(cancelled["status"], "cancelled", "{cancelled}");
+    assert_eq!(cancelled["steps"][1]["status"], "cancelled");
+    assert_eq!(cancelled["steps"][2]["status"], "skipped");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(
+        runner.commands(),
+        ["echo one", "hang"],
+        "step 3 never started"
+    );
+    // Cancelling again does nothing; the workspace takes work again.
+    let again = client
+        .call("cancel_execution", json!({"batchId":batch["id"]}))
+        .await;
+    assert_eq!(again["status"], "cancelled");
+    let next = client
+        .call(
+            "start_execution",
+            json!({"workspaceId":workspace,"command":"echo free","waitSeconds":5}),
+        )
+        .await;
+    assert_eq!(next["status"], "completed");
+    server.close().await;
+}
+
+#[tokio::test]
+async fn o1_lost_steps_are_never_repeated_and_restarts_resume_without_duplicates() {
+    let (server, _http, _repo, client, runner, workspace) = batch_setup(|_| {}).await;
+    let pool = &server.state.pool;
+    // 1. A step the runner never reports is lost; the batch stops and nothing runs again.
+    let batch = client
+        .call(
+            "run_batch",
+            json!({"workspaceId":workspace,"steps":steps(&["echo one","drop","echo three"]),
+                "idempotencyKey":"lost","waitSeconds":2}),
+        )
+        .await;
+    assert_eq!(batch["steps"][1]["status"], "running", "{batch}");
+    sqlx::query("UPDATE fullrepo_executions SET lease_expires_at=(now() AT TIME ZONE 'UTC')-interval '1 second' WHERE status='running'")
+        .execute(pool).await.unwrap();
+    fullrepo_server::runners::tick(&server.state).await.unwrap();
+    let id = batch["id"].as_str().unwrap().to_owned();
+    eventually("the batch ends", || async {
+        batch_status(pool, &id).await != "running"
+    })
+    .await;
+    let ended = client.call("get_batch", json!({"batchId":id})).await;
+    assert_eq!(ended["status"], "interrupted", "{ended}");
+    assert_eq!(ended["steps"][1]["status"], "interrupted");
+    assert_eq!(ended["steps"][2]["status"], "skipped");
+    assert!(ended["error"]
+        .as_str()
+        .unwrap()
+        .contains("never started again"));
+    fullrepo_server::runners::tick(&server.state).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(runner.commands(), ["echo one", "drop"]);
+
+    // 2. A server that stopped after step 1 ended: the next process resumes with step 2 only.
+    let (user_id, runner_id): (i64, String) =
+        sqlx::query_as("SELECT user_id,runner_id FROM fullrepo_workspaces WHERE id=$1")
+            .bind(&workspace)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let crafted = |id: &str, env: &[&str], sensitive: bool| {
+        let steps = json!([
+            {"name":"a","command":format!("echo {id}-a"),"sensitive":false,"workingDirectory":null,
+             "timeoutSeconds":60,"continueOnError":false,"tailLines":20},
+            {"name":"b","command":format!("echo {id}-b"),"sensitive":sensitive,"workingDirectory":null,
+             "timeoutSeconds":60,"continueOnError":false,"tailLines":20}]);
+        sqlx::query(
+            "INSERT INTO fullrepo_execution_batches (id,workspace_id,user_id,token_id,auth_method,actor_kind,agent,
+                 status,steps,env_names,output_bytes,current_step,idempotency_key,created_at)
+             VALUES ($1,$2,$3,NULL,'bearer','human',NULL,'running',$4,$5,1048576,0,$1,now() AT TIME ZONE 'UTC')",
+        )
+        .bind(id.to_owned())
+        .bind(workspace.clone())
+        .bind(user_id)
+        .bind(steps)
+        .bind(env.iter().map(|name| name.to_string()).collect::<Vec<_>>())
+    };
+    crafted("bat_r1", &[], false).execute(pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO fullrepo_executions (id,workspace_id,runner_id,command,timeout_seconds,status,exit_code,
+             lease_expires_at,created_at,finished_at,batch_id,batch_step)
+         VALUES ('job_r1a',$1,$2,'echo bat_r1-a',60,'completed',0,now() AT TIME ZONE 'UTC',
+                 now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC','bat_r1',0)",
+    )
+    .bind(&workspace)
+    .bind(&runner_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    fullrepo_server::runners::tick(&server.state).await.unwrap();
+    fullrepo_server::runners::tick(&server.state).await.unwrap();
+    eventually("the resumed batch ends", || async {
+        batch_status(pool, "bat_r1").await != "running"
+    })
+    .await;
+    assert_eq!(batch_status(pool, "bat_r1").await, "completed");
+    fullrepo_server::runners::tick(&server.state).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let commands = runner.commands();
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|c| c.as_str() == "echo bat_r1-b")
+            .count(),
+        1
+    );
+    assert!(
+        !commands.iter().any(|c| c == "echo bat_r1-a"),
+        "a finished step never runs again"
+    );
+
+    // 3. Values that were only in memory are gone after a restart: interrupted, not run without them.
+    for (id, env, sensitive) in [
+        ("bat_r2", vec!["API_TOKEN"], false),
+        ("bat_r3", vec![], true),
+    ] {
+        crafted(id, &env, sensitive).execute(pool).await.unwrap();
+        // Step a already ran in the old process.
+        sqlx::query(
+            "INSERT INTO fullrepo_executions (id,workspace_id,runner_id,command,timeout_seconds,status,exit_code,
+                 lease_expires_at,created_at,finished_at,batch_id,batch_step)
+             VALUES ($3,$1,$2,'echo',60,'completed',0,now() AT TIME ZONE 'UTC',
+                     now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC',$4,0)",
+        )
+        .bind(&workspace)
+        .bind(&runner_id)
+        .bind(format!("job_{id}"))
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+        fullrepo_server::runners::tick(&server.state).await.unwrap();
+        eventually("it ends", || async {
+            batch_status(pool, id).await != "running"
+        })
+        .await;
+        assert_eq!(batch_status(pool, id).await, "interrupted", "{id}");
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!runner
+        .commands()
+        .iter()
+        .any(|c| c.starts_with("echo bat_r2") || c.starts_with("echo bat_r3")));
+    evidence(
+        "O1 restart",
+        "finished steps not repeated; lost step ends the batch interrupted",
+    );
+    server.close().await;
+}
+
+#[tokio::test]
+async fn o1_revoked_tokens_stop_the_batch_and_task_tokens_keep_their_scope() {
+    let (server, http, repo, _client, runner, _workspace) = batch_setup(|_| {}).await;
+    let pool = &server.state.pool;
+    // A token revoked while step 1 runs: step 2 never starts.
+    let created = blocking({
+        let (http, repo) = (http.clone(), repo.clone());
+        move || {
+            http.req("POST", "/api/auth/tokens")
+                .auth(&repo.owner.jwt())
+                .json(&json!({"tokenName":"revoked later","kind":"ai"}))
+                .send()
+                .ok()
+        }
+    })
+    .await;
+    let revocable = Mcp {
+        http: http.clone(),
+        token: created["rawToken"].as_str().unwrap().to_owned(),
+        repo: repo.key.clone(),
+    };
+    let runner_id: String = sqlx::query_scalar("SELECT id FROM fullrepo_runners")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let mine = workspace(&revocable, &runner_id).await;
+    let batch = revocable
+        .call(
+            "run_batch",
+            json!({"workspaceId":mine,"steps":steps(&["sleep 1500","echo after revocation"]),
+                "idempotencyKey":"revoke"}),
+        )
+        .await;
+    blocking({
+        let (http, repo, id) = (http.clone(), repo.clone(), created["id"].clone());
+        move || {
+            http.req("DELETE", &format!("/api/auth/tokens/{id}"))
+                .auth(&repo.owner.jwt())
+                .send()
+                .expect(204);
+        }
+    })
+    .await;
+    let id = batch["id"].as_str().unwrap().to_owned();
+    eventually("the batch stops", || async {
+        batch_status(pool, &id).await != "running"
+    })
+    .await;
+    let error: String =
+        sqlx::query_scalar("SELECT error FROM fullrepo_execution_batches WHERE id=$1")
+            .bind(&id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(batch_status(pool, &id).await, "failed");
+    assert!(error.starts_with("authorization_revoked:"), "{error}");
+    assert!(!runner
+        .commands()
+        .iter()
+        .any(|c| c == "echo after revocation"));
+
+    // Task tokens may run batches in their own workspaces, and see nothing of another's.
+    let tasks = blocking({
+        let repo = repo.clone();
+        move || {
+            ["T-1", "T-2"].map(|task| {
+                repo.post(
+                    "/task-tokens",
+                    &json!({"name":task,"writablePaths":["src/"],"taskRef":task}),
+                )
+                .send()
+                .expect(201)
+                .json()["token"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+        }
+    })
+    .await;
+    let [first, second] = tasks.map(|token| Mcp {
+        http: http.clone(),
+        token,
+        repo: repo.key.clone(),
+    });
+    let own = workspace(&first, &runner_id).await;
+    let done = first
+        .call(
+            "run_batch",
+            json!({"workspaceId":own,"steps":steps(&["echo task"]),"idempotencyKey":"task","waitSeconds":10}),
+        )
+        .await;
+    assert_eq!(done["status"], "completed", "{done}");
+    assert_eq!(
+        second
+            .refused("get_batch", json!({"batchId":done["id"]}))
+            .await,
+        "batch_not_found"
+    );
+    assert_eq!(
+        second
+            .refused("cancel_execution", json!({"batchId":done["id"]}))
+            .await,
+        "batch_not_found"
+    );
+    assert_eq!(
+        second
+            .refused(
+                "run_batch",
+                json!({"workspaceId":own,"steps":steps(&["echo intruder"]),"idempotencyKey":"x"}),
+            )
+            .await,
+        "workspace_not_found"
+    );
+    assert!(!runner.commands().iter().any(|c| c == "echo intruder"));
+    server.close().await;
+}
+
+#[tokio::test]
+async fn o1_batches_count_every_step_against_the_execution_rate() {
+    let (server, _http, _repo, client, runner, workspace) =
+        batch_setup(|config| config.fullrepo.runners.max_executions_per_minute = 3).await;
+    let pool = &server.state.pool;
+    let batch = client
+        .call(
+            "run_batch",
+            json!({"workspaceId":workspace,"steps":steps(&["echo 1","echo 2","echo 3","echo 4","echo 5"]),
+                "idempotencyKey":"rate","waitSeconds":3}),
+        )
+        .await;
+    // Three starts in the minute: step 4 waits; it does not start beyond the limit.
+    assert_eq!(batch["status"], "running", "{batch}");
+    assert_eq!(batch["steps"][2]["status"], "completed");
+    assert_eq!(batch["steps"][3]["status"], "pending");
+    assert_eq!(runner.commands(), ["echo 1", "echo 2", "echo 3"]);
+    let code = client
+        .refused(
+            "start_execution",
+            json!({"workspaceId":workspace,"command":"echo single"}),
+        )
+        .await;
+    assert_eq!(code, "execution_rate_limited");
+    let cancelled = client
+        .call("cancel_execution", json!({"batchId":batch["id"]}))
+        .await;
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(cancelled["steps"][3]["status"], "skipped");
+    // A batch whose first step the rate refuses is not created at all.
+    let code = client
+        .refused(
+            "run_batch",
+            json!({"workspaceId":workspace,"steps":steps(&["echo late"]),"idempotencyKey":"late"}),
+        )
+        .await;
+    assert_eq!(code, "execution_rate_limited");
+    let batches: i64 = sqlx::query_scalar("SELECT count(*) FROM fullrepo_execution_batches")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(batches, 1);
+    assert_eq!(runner.commands().len(), 3);
+    evidence(
+        "O1 rate",
+        "5-step batch with 3/min: 3 steps started, step 4 waited, then cancelled",
+    );
+    server.close().await;
+}
+
+#[tokio::test]
+async fn o1_credentials_and_environment_values_are_not_stored() {
+    let (server, _http, _repo, client, runner, workspace) = batch_setup(|_| {}).await;
+    let pool = &server.state.pool;
+    let batch = client
+        .call(
+            "run_batch",
+            json!({"workspaceId":workspace,"idempotencyKey":"secret","waitSeconds":10,
+                "steps":[{"command":"echo AKIAIOSFODNN7EXAMPLE"},{"command":"echo next"}],
+                "env":{"API_TOKEN":"hunter2-value-xyz"}}),
+        )
+        .await;
+    assert_eq!(batch["status"], "completed", "{batch}");
+    assert_eq!(batch["envNames"], json!(["API_TOKEN"]));
+    // The runner got the command as given and the value.
+    let execs = runner.execs.lock().unwrap().clone();
+    assert_eq!(execs[0]["command"], "echo AKIAIOSFODNN7EXAMPLE");
+    assert_eq!(execs[1]["env"]["API_TOKEN"], "hunter2-value-xyz");
+    let stored: Vec<String> = sqlx::query_scalar(
+        "SELECT row_to_json(b)::text FROM fullrepo_execution_batches b
+         UNION ALL SELECT row_to_json(e)::text FROM fullrepo_executions e
+         UNION ALL SELECT details::text FROM fullrepo_audit_events",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    for row in &stored {
+        assert!(!row.contains("AKIAIOSFODNN7EXAMPLE"), "{row}");
+        assert!(!row.contains("hunter2-value-xyz"), "{row}");
+    }
+    server.close().await;
+}
+
+// ------------------------------------------------------------------ O1 follow-up: authority over time
+
+async fn batch_error(pool: &sqlx::PgPool, id: &str) -> String {
+    sqlx::query_scalar("SELECT coalesce(error,'') FROM fullrepo_execution_batches WHERE id=$1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Starts `sleep 1200` + `echo after` as a PAT caller and returns the batch id once step 1 runs.
+async fn two_step_batch(client: &Mcp, workspace: &str, key: &str) -> String {
+    let batch = client
+        .call(
+            "run_batch",
+            json!({"workspaceId":workspace,"steps":steps(&["sleep 1200","echo after"]),
+                "idempotencyKey":key}),
+        )
+        .await;
+    batch["id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn o1_bearer_expiry_stops_the_batch_between_steps_and_no_credential_is_stored() {
+    let (server, http, repo, client, runner, workspace) = batch_setup(|_| {}).await;
+    let pool = &server.state.pool;
+    let jwt = repo.owner.access.clone();
+    // A real Keycloak bearer starts the batch (REST): only its `exp` is kept.
+    let started = blocking({
+        let (http, repo, workspace) = (http.clone(), repo.clone(), workspace.clone());
+        move || {
+            http.req(
+                "POST",
+                &format!("/api/repositories/{}/workspaces/{workspace}/batches", repo.key),
+            )
+            .auth(&repo.owner.jwt())
+            .json(&json!({"idempotencyKey":"bearer","steps":steps(&["sleep 1200","echo after expiry"])}))
+            .send()
+            .expect(201)
+            .json()
+        }
+    })
+    .await;
+    let id = started["id"].as_str().unwrap().to_owned();
+    let (method, expires, session, deadline, created): (
+        String,
+        Option<chrono::NaiveDateTime>,
+        Option<i64>,
+        chrono::NaiveDateTime,
+        chrono::NaiveDateTime,
+    ) = sqlx::query_as(
+        "SELECT auth_method,auth_expires_at,session_id,deadline_at,created_at
+         FROM fullrepo_execution_batches WHERE id=$1",
+    )
+    .bind(&id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(method, "bearer");
+    assert_eq!(session, None);
+    let left = (expires.expect("the bearer's exp") - created).num_seconds();
+    assert!((3000..=3700).contains(&left), "exp kept: {left}");
+    assert_eq!((deadline - created).num_hours(), 24, "default lifetime");
+    // The token expires while step 1 runs: it finishes, step 2 never starts.
+    sqlx::query("UPDATE fullrepo_execution_batches SET auth_expires_at=(now() AT TIME ZONE 'UTC')-interval '1 second' WHERE id=$1")
+        .bind(&id).execute(pool).await.unwrap();
+    eventually("the batch stops", || async {
+        batch_status(pool, &id).await != "running"
+    })
+    .await;
+    assert_eq!(batch_status(pool, &id).await, "failed");
+    assert!(batch_error(pool, &id)
+        .await
+        .starts_with("authorization_expired:"));
+    let view = client.call("get_batch", json!({"batchId":id})).await;
+    assert_eq!(view["endReason"], "authorization_expired", "{view}");
+    assert_eq!(
+        view["steps"][0]["status"], "completed",
+        "a running step finishes"
+    );
+    assert_eq!(view["steps"][1]["status"], "skipped");
+    assert!(!runner.commands().iter().any(|c| c == "echo after expiry"));
+    // No credential in the API views, the batch rows, the executions or the audit trail.
+    let secrets = [jwt, client.token.clone()];
+    let mut texts = vec![started.to_string(), view.to_string()];
+    texts.extend(
+        sqlx::query_scalar::<_, String>(
+            "SELECT row_to_json(b)::text FROM fullrepo_execution_batches b
+             UNION ALL SELECT row_to_json(e)::text FROM fullrepo_executions e
+             UNION ALL SELECT details::text FROM fullrepo_audit_events",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap(),
+    );
+    for text in &texts {
+        for secret in &secrets {
+            assert!(!text.contains(secret.as_str()), "a credential leaked");
+        }
+    }
+    server.close().await;
+}
+
+#[tokio::test]
+async fn o1_web_session_expiry_and_revocation_stop_the_batch_between_steps() {
+    let (server, _http, _repo, client, runner, workspace) = batch_setup(|_| {}).await;
+    let pool = &server.state.pool;
+    let user_id: i64 = sqlx::query_scalar("SELECT user_id FROM fullrepo_workspaces WHERE id=$1")
+        .bind(&workspace)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    // Valid session: the batch completes. Then one revoked (row gone) and one expired.
+    for (case, expected) in [
+        ("valid", None),
+        ("revoked", Some("authorization_revoked")),
+        ("expired", Some("authorization_expired")),
+    ] {
+        let session: i64 = sqlx::query_scalar(
+            "INSERT INTO fullrepo_sessions (token_hash,user_id,access_expires_at,created_at,expires_at)
+             VALUES ($1,$2,now() AT TIME ZONE 'UTC'+interval '1 hour',now() AT TIME ZONE 'UTC',
+                     now() AT TIME ZONE 'UTC'+interval '1 hour') RETURNING id",
+        )
+        .bind(format!("{case}-{}", uuid_like()))
+        .bind(user_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let id = two_step_batch(&client, &workspace, case).await;
+        sqlx::query(
+            "UPDATE fullrepo_execution_batches SET auth_method='session',session_id=$2 WHERE id=$1",
+        )
+        .bind(&id)
+        .bind(session)
+        .execute(pool)
+        .await
+        .unwrap();
+        match case {
+            "revoked" => {
+                sqlx::query("DELETE FROM fullrepo_sessions WHERE id=$1")
+                    .bind(session)
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            }
+            "expired" => {
+                sqlx::query("UPDATE fullrepo_sessions SET expires_at=(now() AT TIME ZONE 'UTC')-interval '1 second' WHERE id=$1")
+                    .bind(session).execute(pool).await.unwrap();
+            }
+            _ => {}
+        }
+        eventually("the batch ends", || async {
+            batch_status(pool, &id).await != "running"
+        })
+        .await;
+        match expected {
+            None => assert_eq!(batch_status(pool, &id).await, "completed"),
+            Some(code) => {
+                assert_eq!(batch_status(pool, &id).await, "failed", "{case}");
+                assert!(batch_error(pool, &id)
+                    .await
+                    .starts_with(&format!("{code}:")));
+            }
+        }
+        let after = runner
+            .commands()
+            .iter()
+            .filter(|c| *c == "echo after")
+            .count();
+        assert_eq!(
+            after, 1,
+            "{case}: only the valid session ran its second step"
+        );
+    }
+    server.close().await;
+}
+
+fn uuid_like() -> String {
+    format!(
+        "{:x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    )
+}
+
+#[tokio::test]
+async fn o1_absolute_lifetime_blocks_new_steps_but_lets_the_running_step_finish() {
+    let (server, _http, _repo, client, runner, workspace) =
+        batch_setup(|config| config.fullrepo.runners.batch_max_lifetime_seconds = 1).await;
+    let pool = &server.state.pool;
+    let id = two_step_batch(&client, &workspace, "short").await;
+    eventually("the batch ends", || async {
+        batch_status(pool, &id).await != "running"
+    })
+    .await;
+    assert_eq!(batch_status(pool, &id).await, "failed");
+    assert!(batch_error(pool, &id).await.starts_with("batch_expired:"));
+    let view = client.call("get_batch", json!({"batchId":id})).await;
+    assert_eq!(view["endReason"], "batch_expired");
+    assert_eq!(
+        view["steps"][0]["status"], "completed",
+        "step 1 ran to its end"
+    );
+    assert_eq!(view["steps"][1]["status"], "skipped");
+    assert!(!runner.commands().iter().any(|c| c == "echo after"));
+    server.close().await;
+}
+
+#[tokio::test]
+async fn o1_an_expired_batch_never_resumes_after_a_restart() {
+    let (server, _http, _repo, client, runner, workspace) = batch_setup(|_| {}).await;
+    let pool = &server.state.pool;
+    let (user_id, runner_id): (i64, String) =
+        sqlx::query_as("SELECT user_id,runner_id FROM fullrepo_workspaces WHERE id=$1")
+            .bind(&workspace)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let steps_json = |id: &str| {
+        json!([
+            {"name":"a","command":format!("echo {id}-a"),"sensitive":false,"workingDirectory":null,
+             "timeoutSeconds":60,"continueOnError":false,"tailLines":20},
+            {"name":"b","command":format!("echo {id}-b"),"sensitive":false,"workingDirectory":null,
+             "timeoutSeconds":60,"continueOnError":false,"tailLines":20}])
+    };
+    // One row with an explicit deadline in the past, one old row without a deadline (created before
+    // the column existed, 25 h ago): neither resumes; a row with a future deadline does.
+    for (id, created, deadline) in [
+        ("bat_x1", "26 hours", Some("1 hour")),
+        ("bat_x2", "25 hours", None),
+    ] {
+        sqlx::query(&format!(
+            "INSERT INTO fullrepo_execution_batches (id,workspace_id,user_id,token_id,auth_method,actor_kind,agent,
+                 status,steps,env_names,output_bytes,current_step,idempotency_key,created_at,deadline_at)
+             VALUES ($1,$2,$3,NULL,'pat','human',NULL,'running',$4,NULL,1048576,1,$1,
+                 now() AT TIME ZONE 'UTC'-interval '{created}',{})",
+            deadline.map_or("NULL".to_owned(), |d| format!("now() AT TIME ZONE 'UTC'-interval '{d}'"))
+        ))
+        .bind(id)
+        .bind(&workspace)
+        .bind(user_id)
+        .bind(steps_json(id))
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO fullrepo_executions (id,workspace_id,runner_id,command,timeout_seconds,status,exit_code,
+                 lease_expires_at,created_at,finished_at,batch_id,batch_step)
+             VALUES ($1,$2,$3,$4,60,'completed',0,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC',
+                     now() AT TIME ZONE 'UTC',$5,0)",
+        )
+        .bind(format!("job_{id}"))
+        .bind(&workspace)
+        .bind(&runner_id)
+        .bind(format!("echo {id}-a"))
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+        // The "restart": the supervisor finds the running row and gives it a driver.
+        fullrepo_server::runners::tick(&server.state).await.unwrap();
+        eventually("the expired batch ends", || async {
+            batch_status(pool, id).await != "running"
+        })
+        .await;
+        assert_eq!(batch_status(pool, id).await, "failed", "{id}");
+        assert!(
+            batch_error(pool, id).await.starts_with("batch_expired:"),
+            "{id}"
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(
+        !runner.commands().iter().any(|c| c.contains("bat_x")),
+        "nothing of an expired batch runs: {:?}",
+        runner.commands()
+    );
+    let _ = client;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn o1_a_cancellation_during_the_step_transition_wins_over_the_next_step() {
+    let (server, _http, _repo, client, runner, workspace) = batch_setup(|_| {}).await;
+    let pool = &server.state.pool;
+    let id = two_step_batch(&client, &workspace, "race").await;
+    // Hold the batch row, as a cancellation does, while step 1 ends: the driver reaches the start of
+    // step 2 and has to wait for the lock; the cancellation committed under it must be seen.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM fullrepo_execution_batches WHERE id=$1 FOR UPDATE")
+        .bind(&id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    eventually("step 1 ends", || async {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT status='completed' FROM fullrepo_executions WHERE batch_id=$1 AND batch_step=0",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    })
+    .await;
+    // The driver waits for the lock to advance or to start step 2.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    sqlx::query("UPDATE fullrepo_execution_batches SET cancel_requested_at=now() AT TIME ZONE 'UTC' WHERE id=$1")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    eventually("the batch ends", || async {
+        batch_status(pool, &id).await != "running"
+    })
+    .await;
+    assert_eq!(batch_status(pool, &id).await, "cancelled");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(
+        !runner.commands().iter().any(|c| c == "echo after"),
+        "step 2 never started"
+    );
+    server.close().await;
+}
+
+#[tokio::test]
+async fn o1_cancel_between_step_record_and_dispatch_is_not_lost() {
+    let (server, _http, _repo, client, runner, workspace) = batch_setup(|_| {}).await;
+    let pool = &server.state.pool;
+    let batch = client
+        .call(
+            "run_batch",
+            json!({"workspaceId":workspace,"steps":steps(&["gate","echo later","echo last"]),
+                "idempotencyKey":"window"}),
+        )
+        .await;
+    let id = batch["id"].as_str().unwrap().to_owned();
+    // The step is recorded and its job assigned, but the runner has not accepted it yet: the window.
+    eventually("the first job reaches the runner", || async {
+        runner.commands() == ["gate"]
+    })
+    .await;
+    let job: String = sqlx::query_scalar(
+        "SELECT id FROM fullrepo_executions WHERE batch_id=$1 AND batch_step=0",
+    )
+    .bind(&id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let cancelled = client.call("cancel_execution", json!({"batchId":id})).await;
+    assert_eq!(cancelled["cancelRequested"], true, "{cancelled}");
+    runner.release();
+    eventually("the batch ends", || async {
+        batch_status(pool, &id).await != "running"
+    })
+    .await;
+    assert_eq!(batch_status(pool, &id).await, "cancelled");
+    assert!(
+        runner.cancelled_jobs().contains(&job),
+        "the runner was told to cancel the job"
+    );
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(runner.commands(), ["gate"], "no later step was assigned");
+    let rows: Vec<(i32, String)> = sqlx::query_as(
+        "SELECT batch_step, status FROM fullrepo_executions WHERE batch_id=$1 ORDER BY batch_step",
+    )
+    .bind(&id)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1, "one execution per started step: {rows:?}");
+    assert_eq!(rows[0].0, 0);
+    assert_eq!(rows[0].1, "cancelled");
+    server.close().await;
+}

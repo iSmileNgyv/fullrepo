@@ -45,6 +45,9 @@ pub struct Claims {
     pub scope: Option<Value>,
     #[serde(default)]
     pub azp: Option<String>,
+    /// Expiry (seconds since the epoch); validated by `validate_access`.
+    #[serde(default)]
+    pub exp: Option<i64>,
 }
 
 /// Who the token says the caller is.
@@ -344,11 +347,7 @@ impl Oidc {
                     .map_err(|error| TokenError::Unavailable(error.to_string())),
                 Err(ureq::Error::Status(status, response)) => {
                     let body: Value = response.into_json().unwrap_or(Value::Null);
-                    let message = body["error_description"]
-                        .as_str()
-                        .or(body["error"].as_str())
-                        .unwrap_or("rejected")
-                        .to_owned();
+                    let message = idp_error_message(&body);
                     if (400..500).contains(&status) {
                         Err(TokenError::Rejected(message))
                     } else {
@@ -360,6 +359,36 @@ impl Oidc {
         })
         .await
         .map_err(|error| TokenError::Unavailable(error.to_string()))?
+    }
+}
+
+/// The identity provider's error, safe to log and return: the OAuth `error` code only when it is
+/// a plain code, and `error_description` with secret-shaped text redacted and cut to 200 chars.
+fn idp_error_message(body: &Value) -> String {
+    let code = body["error"]
+        .as_str()
+        .filter(|code| {
+            !code.is_empty()
+                && code.len() <= 64
+                && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+        .unwrap_or("rejected");
+    match body["error_description"].as_str() {
+        Some(description) => {
+            // Long opaque words (JWTs, refresh tokens, codes) are dropped as well as the
+            // built-in secret patterns.
+            let description: String = crate::rules::redact_secrets(description)
+                .split_whitespace()
+                .map(|word| if word.len() >= 32 { "[REDACTED]" } else { word })
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(200)
+                .collect();
+            format!("{code}: {description}")
+        }
+        None => code.to_owned(),
     }
 }
 
@@ -375,4 +404,28 @@ pub fn idp_unavailable() -> ApiError {
 pub fn pkce_challenge(verifier: &str) -> String {
     use sha2::{Digest, Sha256};
     URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
+#[cfg(test)]
+mod idp_error_tests {
+    use super::idp_error_message;
+    use serde_json::json;
+
+    #[test]
+    fn idp_errors_are_reduced_to_a_code_and_a_redacted_description() {
+        assert_eq!(
+            idp_error_message(&json!({"error":"invalid_grant"})),
+            "invalid_grant"
+        );
+        assert_eq!(
+            idp_error_message(&json!({"error":"bad\ncode secret"})),
+            "rejected"
+        );
+        let token = format!("eyJhbGciOiJSUzI1NiJ9.{}.sig", "a".repeat(40));
+        let message = idp_error_message(&json!({
+            "error":"invalid_grant","error_description":format!("refresh {token}\n{}", "x".repeat(500))}));
+        assert!(!message.contains(&token), "{message}");
+        assert!(!message.contains('\n'));
+        assert!(message.len() < 300);
+    }
 }

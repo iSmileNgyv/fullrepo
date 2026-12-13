@@ -49,7 +49,7 @@ async fn repositoryless_calls_and_invalid_arguments_are_audited_once() {
         Option<String>,
         serde_json::Value,
     );
-    let rows: Vec<AuditRow> = sqlx::query_as(
+    let mut rows: Vec<AuditRow> = sqlx::query_as(
         "SELECT target,repository_id,outcome,reason,details FROM fullrepo_audit_events
              WHERE action='mcp.call' ORDER BY id",
     )
@@ -57,6 +57,11 @@ async fn repositoryless_calls_and_invalid_arguments_are_audited_once() {
     .await
     .unwrap();
     server.close().await;
+    // O1: every call records how long it took on the server.
+    for row in &mut rows {
+        let duration = row.4.as_object_mut().unwrap().remove("durationMs");
+        assert!(duration.is_some_and(|ms| ms.is_u64()), "{:?}", row.4);
+    }
     assert_eq!(rows.len(), 2);
     assert_eq!(
         rows[0],

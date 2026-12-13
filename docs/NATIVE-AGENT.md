@@ -91,7 +91,10 @@ Discovery and sessions use the workspace tools ([MCP.md](MCP.md)):
 4. Commands: `start_execution` (`workingDirectory`, `env`, `timeoutSeconds` up to 86400, `pty`), `get_execution`
    (`waitSeconds`), `get_execution_logs` (cursor `after`/`nextAfter`), `read_execution_output` (full output on the
    device, by byte range), `send_execution_input` (text, `interrupt`, `eof`, `terminate`, `kill`), `cancel_execution`.
-   One command at a time per session; open another session for parallel work (up to 16 per user).
+   One command at a time per session; open another session for parallel work (up to 16 per user). Several commands in
+   a row: `run_batch` (O1, up to 20 steps, one call; see [RUNNERS.md](RUNNERS.md#batches-o1)); a short command answers
+   in one call with `start_execution` `waitSeconds`. Batch steps are ordinary commands to the agent: no agent update
+   is needed.
 5. `destroy_workspace` ends the session; the files stay.
 
 ### Large data stays on the machine

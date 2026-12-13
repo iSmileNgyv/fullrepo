@@ -123,3 +123,43 @@ DO $$ BEGIN
             ('running','completed','failed','timed_out','cancelled','lost','interrupted'));
     END IF;
 END $$;
+
+-- O1: batches (docs/optimization/O1-IMPLEMENTATION-PLAN.md). A batch is an ordered list of commands
+-- in one workspace that the server starts one after another; each started step is an ordinary
+-- execution (batch_id, batch_step). Additive: an older server ignores them.
+CREATE TABLE IF NOT EXISTS fullrepo_execution_batches (
+    id                  varchar(40) PRIMARY KEY,
+    workspace_id        varchar(40) NOT NULL REFERENCES fullrepo_workspaces(id) ON DELETE CASCADE,
+    user_id             bigint NOT NULL REFERENCES fullrepo_users(id),
+    token_id            bigint,                   -- the caller's token; checked again before each step
+    auth_method         varchar(16) NOT NULL,     -- how the caller authenticated (pat, bearer, session)
+    actor_kind          varchar(16) NOT NULL,
+    agent               varchar(100),
+    status              varchar(16) NOT NULL CHECK (status IN
+                            ('running','completed','failed','cancelled','interrupted')),
+    steps               jsonb NOT NULL,           -- step definitions; commands redacted, no env values
+    env_names           text[],                   -- names only; values live in memory while it runs
+    output_bytes        integer NOT NULL,
+    current_step        integer NOT NULL DEFAULT 0,
+    idempotency_key     varchar(100) NOT NULL,
+    cancel_requested_at timestamp,
+    error               varchar(600),
+    created_at          timestamp NOT NULL,
+    finished_at         timestamp
+);
+-- One running batch per workspace.
+CREATE UNIQUE INDEX IF NOT EXISTS execution_batches_running_idx
+    ON fullrepo_execution_batches (workspace_id) WHERE status='running';
+CREATE UNIQUE INDEX IF NOT EXISTS execution_batches_idempotency_idx
+    ON fullrepo_execution_batches (workspace_id, idempotency_key);
+CREATE INDEX IF NOT EXISTS execution_batches_finished_idx
+    ON fullrepo_execution_batches (finished_at) WHERE finished_at IS NOT NULL;
+-- O1 follow-up: absolute lifetime and the caller's non-secret credential expiry. Never a token or cookie.
+ALTER TABLE fullrepo_execution_batches ADD COLUMN IF NOT EXISTS deadline_at timestamp;
+ALTER TABLE fullrepo_execution_batches ADD COLUMN IF NOT EXISTS auth_expires_at timestamp; -- bearer `exp`
+ALTER TABLE fullrepo_execution_batches ADD COLUMN IF NOT EXISTS session_id bigint;         -- web session row id
+ALTER TABLE fullrepo_executions ADD COLUMN IF NOT EXISTS batch_id varchar(40);
+ALTER TABLE fullrepo_executions ADD COLUMN IF NOT EXISTS batch_step integer;
+-- A step is started at most once, whatever restarts or repeats happen.
+CREATE UNIQUE INDEX IF NOT EXISTS executions_batch_step_idx
+    ON fullrepo_executions (batch_id, batch_step) WHERE batch_id IS NOT NULL;
