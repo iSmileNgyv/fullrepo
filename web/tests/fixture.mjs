@@ -297,6 +297,11 @@ async function handle(req, res) {
     const input = await body()
     return send({ id: runnerRepos[1], repositories: input.repositories })
   }
+  if (pathname === '/api/runners/enrollments' && req.method === 'POST') {
+    const input = await body()
+    if (!input.name || !input.repositories?.length) return send({ error: 'invalid_request', message: 'name: Use 1-100 characters' }, 400)
+    return send({ enrollToken: 'fre_synthetic-enrollment-token', name: input.name, expiresAt: hoursAgo(-0.25) }, 201)
+  }
   if (pathname === '/api/version') return send(version)
   if (pathname === '/api/downloads') return send(downloads)
   if (pathname === '/api/workspaces') return send({ workspaces: listWorkspaces(searchParams), nextBefore: null })
@@ -441,6 +446,17 @@ async function handle(req, res) {
     if (workspaceMatch[2]) return send({ workspaceId: found.id, base: { commit: head, branch: found.source.branch }, counts: { added: 1, modified: 2, deleted: 0 },
       changes: [{ path: 'src/dispatch.ts', status: 'modified' }, { path: 'src/transport.ts', status: 'modified' }, { path: 'test/retry.test.ts', status: 'added' }], truncated: false, unsupported: [] })
     return send({ ...found, executions: executions.filter((item) => item.workspaceId === found.id) })
+  }
+  const filesMatch = /^\/workspaces\/([^/]+)\/(tree|files|destroy)$/.exec(key)
+  if (filesMatch) {
+    if (filesMatch[2] === 'destroy' && req.method === 'POST') return send({ id: filesMatch[1], status: 'destroying' })
+    const path = searchParams.get('path') ?? ''
+    if (filesMatch[2] === 'tree') {
+      const listing = path === '' ? [['src', 'dir'], ['test', 'dir'], ['package.json', 'file', 61]] : path === 'src'
+        ? [['src/dispatch.ts', 'file', 610], ['src/transport.ts', 'file', 2048]] : [['test/retry.test.ts', 'file', 412]]
+      return send({ path, entries: listing.map(([entry, type, size]) => ({ path: entry, type, size })), truncated: false })
+    }
+    if (filesMatch[2] === 'files') return send({ path, size: 610, hash: 'c0ffee', binary: false, content: files.has(path) ? fileText(path) : '{"name":"orbit-api"}\n' })
   }
   const browserMatch = /^\/workspaces\/([^/]+)\/browser\/([a-z]+)$/.exec(key)
   if (browserMatch && req.method === 'POST') {

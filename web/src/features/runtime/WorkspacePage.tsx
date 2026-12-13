@@ -1,9 +1,13 @@
 'use client'
 
 import Link from 'next/link'
+import { useState } from 'react'
 import { useParams } from 'next/navigation'
-import { useQuery } from '@tanstack/react-query'
-import { Box as BoxIcon, FileDiff, Globe2, SquareTerminal } from 'lucide-react'
+import * as Dialog from '@radix-ui/react-dialog'
+import { toast } from 'sonner'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Box as BoxIcon, FileDiff, Globe2, Power, SquareTerminal } from 'lucide-react'
+import { WorkspaceFiles } from './WorkspaceFiles'
 import { api, ApiError } from '../../lib/api'
 import { fullDate, shortId, timeAgo } from '../../lib/format'
 import { commitUrl, treeUrl } from '../../lib/refs'
@@ -25,6 +29,17 @@ export default function WorkspacePage() {
     retry: false,
   })
 
+  const client = useQueryClient()
+  const [ending, setEnding] = useState(false)
+  const end = useMutation({
+    mutationFn: () => api.destroyWorkspace(repo, id),
+    onSuccess: () => {
+      toast.success('The workspace is being removed')
+      setEnding(false)
+      for (const queryKey of [['workspace', repo, id], ['workspaces']]) void client.invalidateQueries({ queryKey })
+    },
+  })
+
   if (workspace.isPending) return <Skeleton label="Loading workspace" />
   if (workspace.isError) return <ErrorBox error={workspace.error} />
   const w = workspace.data
@@ -39,6 +54,7 @@ export default function WorkspacePage() {
         actions={<>
           {w.backend === 'native' && <Link className="button" href={`${workspaceUrl(repo, w.id)}/browser`}><Globe2 size={15} aria-hidden /> Browser Studio</Link>}
           <Link className="button" href={`/${encodeURIComponent(repo)}/executions?workspace=${encodeURIComponent(w.id)}`}><SquareTerminal size={15} aria-hidden /> All executions</Link>
+          {['creating', 'ready', 'failed'].includes(w.status) && <button type="button" className="button" onClick={() => setEnding(true)}><Power size={15} aria-hidden /> End workspace</button>}
         </>}
       />
       <div className="split">
@@ -68,6 +84,7 @@ export default function WorkspacePage() {
               </ul>
             )}
           </section>
+          <WorkspaceFiles repo={repo} id={w.id} ready={ready} />
           <Collapsible title={<><FileDiff size={15} aria-hidden /> Changed files</>}
             meta={changes.data && `${changes.data.counts.added} added · ${changes.data.counts.modified} modified · ${changes.data.counts.deleted} deleted`}>
             {!ready ? (
@@ -106,6 +123,26 @@ export default function WorkspacePage() {
           </div>
         </aside>
       </div>
+      {ending && (
+        <Dialog.Root open onOpenChange={(open) => { if (!open) setEnding(false) }}>
+          <Dialog.Portal>
+            <Dialog.Overlay className="dialog-overlay" />
+            <Dialog.Content className="form-dialog p-5">
+              <Dialog.Title className="text-base font-semibold">End this workspace?</Dialog.Title>
+              <Dialog.Description className="mt-2 text-sm text-muted">
+                {w.backend === 'native'
+                  ? 'The session ends and what runs in it stops. Files in the shared project folder stay on the device.'
+                  : 'The sandbox and its uncommitted changes are removed. Commit what you need first.'}
+              </Dialog.Description>
+              {end.isError && <ErrorBox error={end.error} />}
+              <div className="mt-4 flex justify-end gap-2">
+                <button type="button" className="button" onClick={() => setEnding(false)}>Cancel</button>
+                <button type="button" className="button button--danger" disabled={end.isPending} onClick={() => end.mutate()}>End workspace</button>
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+      )}
     </>
   )
 }

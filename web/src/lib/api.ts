@@ -1054,6 +1054,9 @@ export interface BrowserState {
 export interface BrowserConsoleEntry { seq: number; at: string; level: string; text: string; source?: string }
 export interface BrowserNetworkEntry { seq: number; at: string; method: string; url: string; type: string; status: number | null; mimeType?: string; ms?: number; failure?: string; pending?: boolean }
 
+export interface WorkspaceTree { path: string; entries: { path: string; type: string; size?: number; ignored?: boolean }[]; truncated: boolean }
+export interface WorkspaceFile { path: string; size: number; hash: string; binary: boolean; content: string | null; message?: string }
+
 export interface WorkspaceQuery { status?: string; runnerId?: string; before?: string; limit?: number }
 export interface ExecutionQuery { status?: string; workspaceId?: string; before?: string; limit?: number }
 
@@ -1660,6 +1663,13 @@ export const api = {
     post<unknown>(`${repoBase(key)}/executions/${encodeURIComponent(id)}/input`, body),
   browser: (key: string, workspaceId: string, op: BrowserOp, body: Record<string, unknown> = {}) =>
     post<BrowserState>(`${repoBase(key)}/workspaces/${encodeURIComponent(workspaceId)}/browser/${op}`, body),
+  workspaceTree: (key: string, id: string, path = '') =>
+    json<WorkspaceTree>(`${repoBase(key)}/workspaces/${encodeURIComponent(id)}/tree${qs({ path: path || undefined, depth: 1, limit: 1000 })}`),
+  workspaceFile: (key: string, id: string, path: string) =>
+    json<WorkspaceFile>(`${repoBase(key)}/workspaces/${encodeURIComponent(id)}/files${qs({ path })}`),
+  destroyWorkspace: (key: string, id: string) => post<unknown>(`${repoBase(key)}/workspaces/${encodeURIComponent(id)}/destroy`, {}),
+  createEnrollment: (body: { name: string; repositories: string[] }) =>
+    post<{ enrollToken: string; name: string; expiresAt: string }>('/api/runners/enrollments', body),
   revokeRunner: (id: string) => del(`/api/runners/${encodeURIComponent(id)}`),
   workspaces: (q: WorkspaceQuery = {}) => json<{ workspaces: Workspace[]; nextBefore: string | null }>(`/api/workspaces${qs({ ...q })}`),
   executions: (q: ExecutionQuery = {}) => json<{ executions: Execution[]; nextBefore: string | null }>(`/api/executions${qs({ ...q })}`),
