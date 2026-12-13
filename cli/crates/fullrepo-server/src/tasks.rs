@@ -150,10 +150,13 @@ async fn detail(
         })
         .collect();
     let reports = crate::docs::task_reports(&mut conn, repo.id, &task_ref).await?;
+    // S5: the caller's own latest checkpoint of the task (get_checkpoint has the rest).
+    let checkpoint =
+        crate::checkpoints::latest_for_task(&state.pool, repo.id, user.user_id, &task_ref).await?;
     Ok(Json(json!({
         "taskRef":task_ref,"branch":branch,"branchHead":head,"defaultBranch":repo.default_branch,
         "tokens":tokens,"changes":changes,"blocked":blocked,"findings":findings,
-        "pulls":pulls,"reports":reports
+        "pulls":pulls,"reports":reports,"checkpoint":checkpoint
     })))
 }
 

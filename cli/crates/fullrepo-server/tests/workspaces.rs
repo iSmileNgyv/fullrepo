@@ -393,7 +393,7 @@ async fn the_feature_is_off_by_default() {
             .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
             .send()
             .ok();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 42);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 45);
         for tool in [
             "create_workspace",
             "commit_workspace",
@@ -453,7 +453,7 @@ async fn tools_are_listed_with_annotations_and_the_image_probe_hides_its_answer(
             .send()
             .ok();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 42 + 27);
+        assert_eq!(tools.len(), 45 + 27);
         for (name, read_only, destructive) in [
             ("list_runners", true, Value::Null),
             ("get_workspace", true, Value::Null),

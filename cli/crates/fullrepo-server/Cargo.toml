@@ -56,3 +56,8 @@ libc = "0.2"
 [[test]]
 name = "native"
 harness = false
+
+# S5: handoff tests drive the same in-process native agent.
+[[test]]
+name = "handoff"
+harness = false
