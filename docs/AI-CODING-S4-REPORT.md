@@ -228,3 +228,21 @@ the older `tests/native.rs` warning. Unrelated suites were not repeated, sandbox
 - Docs: this report, [AI-CODING-S4.0-REPORT.md](AI-CODING-S4.0-REPORT.md), [NATIVE-AGENT.md](NATIVE-AGENT.md#browser),
   [MCP.md](MCP.md), [AI-CODING-PLAN.md](AI-CODING-PLAN.md), [AI-CODING-THREAT-MODEL.md](AI-CODING-THREAT-MODEL.md),
   [AI-CODING-MCP-COMPATIBILITY.md](AI-CODING-MCP-COMPATIBILITY.md), `ROADMAP.md`.
+
+## Deployment (2026-12-13)
+
+| Item | Result |
+| --- | --- |
+| Merge | `feat/s4-browser` into `main` without fast-forward: `d028c90`, pushed normally (`9cd12ce..d028c90`). `feat/modern-ui` and `feat/workbench-design` not included (`web/` unchanged) |
+| Before | Host 66 % disk (134 GB free), load ≈ 13–20 from other projects; `fullrepo-server` healthy on `19aa002dbe35` (`35a812c`, S4.0b diagnostic, 0.2.0); 64 containers snapshotted |
+| Image | Built on the host from `git archive d028c90`, `FULLREPO_BUILD_VERSION=0.3.0`, `FULLREPO_BUILD_COMMIT=d028c9098f02`: `fullrepo:d028c90` = `abc5a63a0063` |
+| Backup | `backups/fullrepo-20261213T080628Z-pre-d028c90/`: `database.dump` (84.7 MB, 52 table-data sections) and `blobs.tar.gz` (456.6 MB), `sha256sum -c` OK |
+| Switch | `fullrepo:prev` = `19aa002dbe35` (`35a812c`), `latest` = `abc5a63a0063`, `docker compose up -d --no-deps --no-build --force-recreate server`. **Downtime 3.0 s** (0.1 s probes of `/healthz`: last 200 before to first 200 after) |
+| After | healthy, 0 restarts, 0 error lines; `/api/version` 0.3.0 `d028c9098f02`; `/healthz`, `/login` 200; anonymous `/api/auth/self`, `/api/runners`, `POST /mcp` 401; runner WebSocket 101; `/api/downloads` 200. Only `fullrepo-server` changed among the 64 containers. No migration, no configuration change |
+| Release | 0.3.0 (stable) built on the Mac with `release/build.sh 0.3.0 --clean` (5 platforms + VSIX 0.5.0, verified), published with `fullrepo-release publish` to `downloads`; `latest` stable and beta = 0.3.0; 0.2.0 unchanged (7 artifacts) |
+| Mac | `fr self-update`: 0.2.0 → 0.3.0, SHA-256 verified, `fr.previous` kept. Agent identity key, agent configuration and CLI credentials byte-identical before and after (SHA-256). `fr agent browser install`: Playwright 1.66.0, Chromium ready. Acceptance project `s4-browser-demo` shared (exec, browser); agent started, connected with 0.3.0; the server records `browser.op` and the project flags |
+| MCP | Tool count of the deployed commit: 69 (runners on), asserted by its test. A live `tools/list` and a native session through production MCP were **not** run: minting a temporary AI token directly in the production database (the S4.0b method) was blocked by this session's permission policy. The connector refresh in ChatGPT shows the live list |
+| Rollback | `docker tag fullrepo:prev fullrepo:latest && docker compose up -d --no-deps --no-build --force-recreate server` (back to `35a812c`); no database restore needed (no migration). Release: `DELETE /api/repositories/downloads/releases/0.3.0/publish`; Mac: `fr self-update --rollback`. Data: the backup above |
+
+Known cosmetic issue in 0.3.0: the help line of `fr agent browser` still says "install Playwright's Chromium"; the
+`install` subcommand's help names all engines.

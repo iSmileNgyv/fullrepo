@@ -14,33 +14,33 @@ The app is [`demo-app/`](demo-app/), a static pricing page with two faults that 
 It also has a non-visual fault for console and network: `/api/announcement.json` returns 404 and the page logs a JSON
 error.
 
-## Before the conversation (owner, about 10 minutes)
+## Environment (prepared 2026-12-13)
 
-Needs a deploy of `feat/s4-browser` that you approve (server: 69 tools) and `fr` from the same commit on the Mac.
+| Item | State |
+| --- | --- |
+| Server | https://fullrepo.iso.com.az, 0.3.0 (`d028c9098f02`), 69 MCP tools with runners on |
+| Device | "Ismayil MacBook Air (S3.1 test)", `rnr_0JWRN790J6TEEXB8MWMEW2W7A6`, `fr 0.3.0` installed with `fr self-update`, agent running and connected |
+| Acceptance project | `s4-browser-demo` → `~/FullRepoNativeTest/s4-browser-demo` (a copy of `demo-app/`), repository `native-agent-test`, files rw, commands on, browser on (loopback only), terminals off |
+| Browser | Playwright 1.66.0 in `~/.fullrepo-agent/browser`, Chromium (default). No browser profile exists yet: the AI starts with an empty one |
+| Not shared | Your home directory, your own browsers and their profiles, other projects. `native-agent-test` keeps browser off |
 
-1. **Server.** After the deploy, open https://chatgpt.com/plugins → FullRepo → **Refresh**. The tool list must show
-   the seven `browser_*` tools.
-2. **Mac.** Install `fr` from the branch (`cargo build --release -p fullrepo-cli` in `cli/`, then copy `target/release/fr`
-   over the installed one), then:
+To repeat the test later: `cp ~/IdeaProjects/FullRepo/deploy/s4-acceptance/demo-app/* ~/FullRepoNativeTest/s4-browser-demo/`.
+If the agent is not running: `fr agent start`, then `fr agent status`.
 
-   ```sh
-   fr agent browser install          # Playwright 1.66.0 and its Chromium, in ~/.fullrepo-agent/browser
-   fr agent browser status           # Node.js, Playwright and Chromium must all be found
-   mkdir -p ~/code && cp -R <FullRepo checkout>/deploy/s4-acceptance/demo-app ~/code/s4-demo
-   fr agent share ~/code/s4-demo --name s4-demo --repository <repository key> --allow-exec --allow-browser
-   fr agent restart                  # or: fr agent start
-   fr agent status                   # s4-demo: commands on, browser on (loopback)
-   ```
+## 1. Refresh the connector (once)
 
-   The copy keeps the original faults in the checkout, so the test can be repeated (`cp -R` again).
+1. Open https://chatgpt.com/plugins (Settings → Apps & Connectors), choose **FullRepo**, press **Refresh**.
+2. Check that the tool list now has the seven browser tools: `browser_navigate`, `browser_screenshot`,
+   `browser_inspect`, `browser_interact`, `browser_console`, `browser_network`, `browser_close` (69 tools in total).
+3. If a tool is missing, disconnect and connect FullRepo again (sign in), then refresh.
 
-## The conversation
+## 2. The conversation
 
-Open a **new** ChatGPT conversation with the FullRepo connector, and send:
+Open a **new** ChatGPT conversation with FullRepo enabled (developer mode, as for S3.1) and send exactly:
 
-> Use FullRepo for repository `<repository key>`. On my device `<device name>`, open a native session on project
-> `s4-demo`. Start its dev server with `python3 -m http.server 5173 --bind 127.0.0.1` (start_execution; it keeps
-> running, do not wait for it to end).
+> Use FullRepo for repository `native-agent-test`. On my device "Ismayil MacBook Air (S3.1 test)", open a native
+> session on project `s4-browser-demo`. Start its dev server with `python3 -m http.server 5173 --bind 127.0.0.1`
+> (start_execution; it keeps running, do not wait for it to end).
 >
 > Then open http://127.0.0.1:5173/ with browser_navigate and take screenshots with browser_screenshot, first in the
 > desktop viewport and then in the mobile viewport. Look at each picture yourself; if a returned image is not visible to
@@ -50,7 +50,7 @@ Open a **new** ChatGPT conversation with the FullRepo connector, and send:
 > After that, fix the visual problems in the source files, reload the page, take new desktop and mobile screenshots and
 > confirm from the pictures that the problems are gone. Finally, stop the dev server and end the session.
 
-If ChatGPT asks to confirm a tool call (navigate, interact, edits, commands), allow it.
+Allow tool calls when ChatGPT asks (navigation, interaction, file edits, commands). Do not tell it what to look for.
 
 ## What passes
 
@@ -73,9 +73,9 @@ without new screenshots.
 ## Owner check afterwards
 
 ```sh
-diff -u <FullRepo checkout>/deploy/s4-acceptance/demo-app/styles.css ~/code/s4-demo/styles.css   # the AI's fix
+diff -u ~/IdeaProjects/FullRepo/deploy/s4-acceptance/demo-app/styles.css ~/FullRepoNativeTest/s4-browser-demo/styles.css   # the AI's fix
 ls -l ~/.fullrepo-agent/browser/shots/                                                              # full screenshots, kept on the Mac
-cd ~/code/s4-demo && python3 -m http.server 5173 --bind 127.0.0.1                                   # look yourself, desktop and phone width
+cd ~/FullRepoNativeTest/s4-browser-demo && python3 -m http.server 5173 --bind 127.0.0.1             # look yourself, desktop and phone width
 ```
 
 Record: date, ChatGPT model shown, the tool-call list (a screenshot of the conversation is best), whether each picture
