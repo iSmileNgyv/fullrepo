@@ -818,9 +818,8 @@ async fn start_step(
     )
     .await?;
     let Some(user) = user else {
-        return Ok(Err(Refusal::NotAllowed(
-            "the account is disabled or the token was revoked or expired".into(),
-        )));
+        // The account was disabled or the PAT/task token revoked, expired or orphaned.
+        return Ok(Err(Refusal::Over("authorization_revoked")));
     };
     let refused = |error: ApiError| -> sqlx::Result<std::result::Result<(), Refusal>> {
         if error.code() == "internal_error" {

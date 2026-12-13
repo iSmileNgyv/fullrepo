@@ -169,7 +169,7 @@ Notes:
     `usable`/`check_workspace`.
   - **Terminal reasons.** Status `failed` (the status set is unchanged, so an older server can still read the row),
     `error` starts with the code, and the view has `endReason`: `batch_expired`, `authorization_expired`,
-    `authorization_revoked` (besides the existing `step_not_allowed`, `execution_rate_limited`, `runner_offline`).
+    `authorization_revoked` (also for a disabled account or a revoked PAT/task token; besides the existing `step_not_allowed`, `execution_rate_limited`, `runner_offline`).
   - **Running step at expiry.** A step already dispatched runs to its end or its own timeout, as a single execution
     does when its token expires; only new steps are blocked. The worst case is one step beyond the deadline.
   - **Order before dispatch.** The batch row is locked first (`FOR UPDATE`); cancel flag, current step, deadline,
@@ -270,6 +270,27 @@ installed binary), fake identity provider, throwaway database `fullrepo_o1_acc_*
 | - | Bearer `exp`, web session | Not rerun | covered by integration tests |
 | - | Sandbox batch | Outstanding | no local FullRepo sandbox images; none built |
 
-Notes: a revoked PAT reports `endReason=step_not_allowed` (the PAT path goes through `reload_user`), not
-`authorization_revoked`, which is for the Bearer/web-session credentials. No server defects found; the first script
+Notes: the acceptance run showed a revoked PAT ending with `endReason=step_not_allowed`. It was changed afterwards so
+that a disabled account or a revoked, expired or orphaned PAT/task token ends with `authorization_revoked`, like the
+Bearer/web-session cases (covered by `o1_` tests; the acceptance run was not repeated for this one-line change). No server defects found; the first script
 runs failed only on script errors (a missing `idempotencyKey`, which the schema requires).
+
+## Final security review (credential exposure, cancellation race)
+
+- **Platform logs:** the 53 `tracing` sites were reviewed. None logs a bearer token, PAT, task token, session cookie,
+  refresh/id token or environment value. Token-related sites (`web_auth.rs`, `oidc.rs`) log the IdP's error text or a
+  JWT decode error only. A residual risk: an IdP that echoes a secret in `error_description` would be logged.
+- **Errors to callers:** internal errors return a fixed "Internal server error". Batch and step errors pass through
+  `redact_secrets`.
+- **Batch summaries, audit, DB rows:** only environment variable *names* are stored, audited or returned; values live
+  in memory for the batch and are cleared when it ends. A batch row holds `auth_method`, `token_id`,
+  `auth_expires_at` and `session_id`, never a secret.
+- **Command output is user data.** stdout/stderr of a command are stored as produced. `redact_secrets` is
+  pattern-based, so a command that prints a secret (e.g. `echo $SECRET`) can still place it in the execution log. This
+  is not claimed to be redactable.
+- **Cancellation race:** `o1_cancel_between_step_record_and_dispatch_is_not_lost` holds the step's job at the fake
+  runner (assigned, not accepted), cancels, then releases. It asserts the batch ends `cancelled`, the runner received
+  `JobCancel` for that job, later steps never reached the runner, and exactly one execution row exists. Passed 5/5.
+  Limitation: the hold is after dispatch, not between the DB commit and the send inside `start_step` (that would need
+  a production seam); a cancel landing before the runner knows the job is covered by the post-dispatch cancel re-send.
+- The log review was static (code review), not a dynamic capture of log output.

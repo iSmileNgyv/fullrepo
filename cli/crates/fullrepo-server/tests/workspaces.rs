@@ -5869,7 +5869,7 @@ async fn o1_revoked_tokens_stop_the_batch_and_task_tokens_keep_their_scope() {
             .await
             .unwrap();
     assert_eq!(batch_status(pool, &id).await, "failed");
-    assert!(error.starts_with("step_not_allowed: step 2"), "{error}");
+    assert!(error.starts_with("authorization_revoked:"), "{error}");
     assert!(!runner
         .commands()
         .iter()
