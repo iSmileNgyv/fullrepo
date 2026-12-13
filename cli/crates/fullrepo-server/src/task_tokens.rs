@@ -63,7 +63,7 @@ struct Create {
     from: Option<String>,
 }
 
-fn valid_task_ref(task_ref: &str) -> bool {
+pub(crate) fn valid_task_ref(task_ref: &str) -> bool {
     let mut chars = task_ref.chars();
     task_ref.len() <= 100
         && chars

@@ -8,6 +8,7 @@ pub mod automations;
 pub mod backoff;
 mod branches;
 mod browse;
+pub mod checkpoints;
 mod commits;
 pub mod config;
 mod context;
@@ -74,6 +75,7 @@ impl AppState {
             .await?;
         MIGRATOR.run(&pool).await?;
         releases::prepare(&pool).await?;
+        checkpoints::prepare(&pool).await?;
         if config.fullrepo.runners.enabled {
             runners::prepare(&pool).await?;
         }
@@ -207,6 +209,7 @@ impl AppState {
             .merge(access::routes())
             .merge(authoring::routes())
             .merge(branches::routes())
+            .merge(checkpoints::routes())
             .merge(files::routes())
             .merge(findings::routes())
             .merge(docs::routes())

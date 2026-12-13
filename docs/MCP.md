@@ -16,7 +16,7 @@ Streamable HTTP (`POST /mcp`, hər sorğuya JSON cavab, sessiya və SSE yoxdur; 
 
 ## Alətlər
 
-Cəmi 42 alət (runner-lər açıq olduqda 59). Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (`list_repositories`, `get_task_scope`,
+Cəmi 45 alət (runner-lər açıq olduqda 72: S3 workspace, S3.1 native, S4 brauzer alətləri ilə). Bütün alətlər `repo` arqumenti ilə repozitoriyanı seçir (`list_repositories`, `get_task_scope`,
 `finish_task` istisnadır); `repo` `list_repositories`-dəki `key`-dir. `ref` (və `list_commits`-in `branch`-ı)
 verilməsə repozitoriyanın default branch-ı götürülür. Yazma alətləri `readOnlyHint: false` ilə işarələnir və REST ilə eyni icazə/qayda yoxlamalarından keçir.
 
@@ -164,6 +164,27 @@ Tipik axın: `start_execution` (dev server) → `browser_navigate {url, screensh
 | `get_task_scope` | - | Task token üçün: repozitoriya, task referansı, dəyişə biləcəyiniz yeganə branch, yazıla bilən path-lər, merge icazəsi, bitmə vaxtı. Task token olmayanda xəta verir. |
 | `finish_task` | `status` (done, failed, cancelled), `summary` | Task-ı bitirir: xülasə hesabat səhifəsi kimi saxlanır, task token ləğv olunur, webhook-lar bildirilir. Yalnız task referansı olan task token üçün. |
 | `get_task` | `repo`, `taskRef` | Task-ın repozitoriya tərəfi: branch, token-lər, dəyişən fayllar, bloklanmış cəhdlər, finding-lər, PR-lər, hesabat səhifələri. |
+
+### Checkpoint və handoff (S5)
+
+İstifadəçi istənilən AI klientini seçə bilir (ChatGPT, Claude Code, Codex, Gemini...); növbəti klient köhnə söhbəti görmədən
+işi davam etdirir. Checkpoint istifadəçinin özünə məxsusdur (başqası və ya başqa task-ın task token-i 404 alır), dəyişməzdir
+və `taskRef` üzrə nömrələnir. `verified` hissəsini server doldurur (branch head, workspace, cihaz, dəyişən faylların
+hash-ləri, execution-lar); `summary` AI-nin yazdığıdır (məhdud ölçü, sirr yoxlaması). Söhbət tarixçəsi, sərbəst qeyd və
+fayl məzmunu saxlanmır. Müqavilə: [AI-CODING-S5-REPORT.md](AI-CODING-S5-REPORT.md).
+
+| Alət | Arqumentlər | Nə edir |
+|---|---|---|
+| `save_checkpoint` | `repo`, `taskRef` (task token-də özününkü), `expectedVersion` (oxuduğunuz son versiya, ilk üçün 0), `summary` {`objective`, `acceptanceCriteria`, `completed`, `remaining`, `decisions` [{`decision`,`reason`}], `blockers`, `evidence` [{`label`,`ref`}], `nextAction`}, `branch?`, `workspaceId?`, `executionIds?`, `expectedChangesHash?` | Yeni versiya yazır (`push`). Başqa klient arada yazıbsa `checkpoint_conflict`; workspace `expectedChangesHash`-dan sonra dəyişibsə `workspace_changed`; sirr kimi görünən mətn `secret_in_checkpoint`. İşləyən execution özü əlavə olunur. |
+| `get_checkpoint` | `repo`, `taskRef`, `version?`, `workspaceId?` | Son (və ya verilən) versiya + indi yoxlanan `freshness`: `verdict` (`current`/`changed`/`unknown`), branch-da sonradan gələn commit-lər, workspace dəyişikliklərinin hash müqayisəsi və fərqli path-lər, hər execution-ın indiki statusu və nə etmək lazım olduğu (işləyirsə izləyin; `lost`/`interrupted` heç vaxt avtomatik təkrarlanmır), checkpoint-dən sonra başlanan execution-lar. `workspaceId` başqa sessiya ilə müqayisə edir (köhnə sessiya bitəndən sonra bərpa). Heç nəyi sıfırlamır, stash etmir, yenidən işə salmır. |
+| `list_checkpoints` | `repo`, `taskRef?`, `before?`, `limit?` (1-50, default 20) | `taskRef` olmadan hər task-ın son checkpoint-i; `taskRef` ilə versiyalar (tarixçə), `before`/`nextBefore` ilə səhifələmə. |
+
+**Checkpoint-i tez-tez saxlayın.** Hər mənalı mərhələdən sonra (fayllar yazıldı, test işlədi, uzun əmr başladı) yeni
+versiya saxlayın, yalnız işin sonunda yox: klient xəbərdarlıqsız dayana bilər (məsələn, istifadə limiti), və sonuncu
+checkpoint nə qədər təzədirsə, növbəti klient o qədər az iş itirir. Hər cavabda `provenance` hansı hissəni kimin
+yazdığını deyir: `verified` (server, saxlananda), `summary` (AI, yalnız ölçü və sirr yoxlanılıb), `freshness` (server, indi).
+
+`get_task` cavabında çağıranın son checkpoint-i (`checkpoint`) də var. Checkpoint-lər 90 gün saxlanır.
 
 ### Reports
 

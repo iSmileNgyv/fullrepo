@@ -1,7 +1,8 @@
 # AI Coding: S4 report, browser and visual development
 
 Date: 2026-12-13. Branch `feat/s4-browser` (worktree `../FullRepo-s4`), released as **0.3.0**; see
-[Final checks](#final-checks-before-deployment) and [Deployment](#deployment-2026-12-13). S5 not started.
+[Final checks](#final-checks-before-deployment), [Deployment](#deployment-2026-12-13) and the
+[production acceptance](#production-acceptance-result-owner-2026-12-13-pass) (passed). S5 is on `feat/s5-handoff`.
 
 S4.0 was accepted after test C. An ordinary ChatGPT Plus conversation saw tool images returned as `content` (text and
 image blocks, no `outputSchema`, no `structuredContent`) at 480×320 and at 1280×800, and both answers were exact
@@ -20,7 +21,7 @@ read its console and network traffic, change the code and verify the result visu
 | Interaction (click, fill, type, press, select, check, scroll, wait) | Implemented; click tested end to end, others smoke-tested in the driver only |
 | Console errors and network requests, response bodies | Implemented, tested |
 | Reload and visual verification after code changes | Implemented, tested end to end |
-| Real ChatGPT acceptance scenario | **Prepared, not run**: [CHATGPT-ACCEPTANCE.md](../deploy/s4-acceptance/CHATGPT-ACCEPTANCE.md); needs a deploy you approve |
+| Real ChatGPT acceptance scenario | **Passed in production, 10/10** ([result](#production-acceptance-result-owner-2026-12-13-pass)); procedure: [CHATGPT-ACCEPTANCE.md](../deploy/s4-acceptance/CHATGPT-ACCEPTANCE.md) |
 | Linux device | Tested on Ubuntu 24.04 x86_64 (Playwright's image): install, all three engines, focused checks ([Final checks](#final-checks-before-deployment)) |
 | Engines: Chromium (default), Firefox, WebKit | Implemented through the same tools (`engine` on `browser_navigate`); Firefox does not start on macOS 27 ([limits](NATIVE-AGENT.md#browser-engine-limitations)) |
 | Browser for sandbox workspaces | Not built |
@@ -154,6 +155,24 @@ text or accessibility tree, so a correct description before reading the source s
 
 What the deploy involves: server image from this branch (no migration, no configuration change; 7 new tools, so the
 ChatGPT connector needs a **Refresh**), and `fr` from this branch on the Mac with `fr agent browser install`.
+
+## Production acceptance result (owner, 2026-12-13): PASS
+
+Run by the owner in an ordinary ChatGPT Plus conversation against production (`d028c90`, 0.3.0), with the Mac's agent on
+0.3.0. Reported by the owner; recorded here as given.
+
+| Check | Result |
+| --- | --- |
+| MCP tools | All 69 tools verified in the conversation (connector refreshed) |
+| Visual development scenario | **10/10 PASS** |
+| Screenshots reach the model | Actual desktop and mobile screenshots were visible to ChatGPT |
+| Faults seen before reading source | ChatGPT named the invisible CTA text and the horizontal mobile overflow **before** reading any file |
+| Fix and visual verification | CSS corrections applied and verified from new screenshots |
+| Mobile layout | Viewport width and document scroll width both 390 px after the fix |
+| Console and network | Inspection found the announcement API 404 |
+| Clean-up | Browser, dev server and native session closed |
+| Source kept | Corrected source files preserved on the device |
+| Intentional API error | Diagnosed, deliberately not fixed (not part of the task) |
 
 ## Final checks before deployment
 

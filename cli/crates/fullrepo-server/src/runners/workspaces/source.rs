@@ -392,6 +392,21 @@ async fn compute(state: &AppState, repo: &Repository, workspace: &Workspace) -> 
     })
 }
 
+/// S5 handoff: every change of the workspace against its base commit as (path, status, hash),
+/// sorted by path; the hash is absent for deletions.
+pub(super) async fn change_list(
+    state: &AppState,
+    repo: &Repository,
+    workspace: &Workspace,
+) -> Result<Vec<(String, &'static str, Option<String>)>> {
+    Ok(compute(state, repo, workspace)
+        .await?
+        .changes
+        .into_iter()
+        .map(|change| (change.path, change.status, change.hash))
+        .collect())
+}
+
 fn within(path: &str, prefix: &str) -> bool {
     path == prefix
         || path

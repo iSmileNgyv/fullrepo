@@ -7,6 +7,8 @@
 
 mod workspaces;
 
+pub(crate) use workspaces::{handoff_executions, handoff_workspace};
+
 use crate::{
     api_date, audit,
     auth::{now, random_token, ActorKind, User, Via},
@@ -128,7 +130,7 @@ fn offline() -> JobError {
 }
 
 /// `<prefix>_<26 characters>`: 128 random bits in Crockford Base32.
-fn new_id(prefix: &str) -> String {
+pub(crate) fn new_id(prefix: &str) -> String {
     let mut bits = uuid::Uuid::new_v4().as_u128() ^ uuid::Uuid::new_v4().as_u128().rotate_left(64);
     let mut text = [0; 26];
     for digit in text.iter_mut().rev() {

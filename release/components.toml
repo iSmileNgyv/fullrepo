@@ -17,7 +17,7 @@ artifacts = ["docker image fullrepo:{commit} (built on the deployment host; not 
 compatibility = [
   "Serves CLI and agent versions >= releases.minimum-client (FULLREPO_RELEASES_MINIMUM_CLIENT, advertised at /api/version)",
   "Runner protocol 1 (fullrepo-runner::protocol::PROTOCOL); the agent handshake refuses other protocols",
-  "Schema: numbered migrations at start, plus the idempotent runner and release schemas, so the previous image keeps working on the same database",
+  "Schema: numbered migrations at start, plus the idempotent runner, release and checkpoint (S5) schemas, so the previous image keeps working on the same database",
 ]
 version_check = "fullrepo-release status release/components.toml --target production (GET {url}/api/version: version = {version}, commit = {commit})"
 

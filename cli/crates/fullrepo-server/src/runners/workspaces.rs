@@ -1417,3 +1417,126 @@ async fn image_probe_answer(
     Ok(Json(json!({"seed":seed,"number":probe.number,
         "topLeft":a,"topRight":b,"bottomLeft":c,"bottomRight":d})))
 }
+
+// ------------------------------------------------------------------ S5 handoff
+
+/// Changed files a checkpoint lists; `count` and `hash` always cover all of them.
+const HANDOFF_FILES: usize = 500;
+
+/// The order-independent fingerprint of a workspace's changes: what a later read compares.
+fn changes_hash(changes: &[(String, &str, Option<String>)]) -> String {
+    let mut text = String::new();
+    for (path, status, hash) in changes {
+        text.push_str(&format!(
+            "{status}\t{path}\t{}\n",
+            hash.as_deref().unwrap_or("-")
+        ));
+    }
+    fullrepo_runner::protocol::sha256_hex(text.as_bytes())
+}
+
+/// S5: one of the caller's workspaces as a checkpoint records it and a later read compares it:
+/// where it is (device, project, base commit) and its changed files with their hashes, taken now.
+/// The files are taken only when the workspace can be reached; `changes.state` says why not.
+/// Errors only for a workspace that is not the caller's (404, as everywhere).
+pub(crate) async fn handoff_workspace(
+    state: &AppState,
+    repo: &Repository,
+    user: &User,
+    id: &str,
+) -> Result<Value> {
+    let workspace = find(state, repo, user, id).await?;
+    let (kind, host): (String, Value) =
+        sqlx::query_as("SELECT kind,host FROM fullrepo_runners WHERE id=$1")
+            .bind(&workspace.runner_id)
+            .fetch_one(&state.pool)
+            .await?;
+    let running: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM fullrepo_executions WHERE workspace_id=$1 AND status='running'",
+    )
+    .bind(&workspace.id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let online = state.runners.online(&workspace.runner_id);
+    let status = current_status(&workspace);
+    let unavailable = |reason: &str| json!({"state":"unavailable","reason":reason});
+    let changes = if !workspace.runner_allowed {
+        unavailable("the runner may no longer run code of this repository")
+    } else if status != "ready" {
+        unavailable(&format!("the workspace is {status}"))
+    } else if !online {
+        unavailable("the device is offline")
+    } else {
+        match source::change_list(state, repo, &workspace).await {
+            Ok(list) => {
+                let count = |wanted: &str| {
+                    list.iter()
+                        .filter(|(_, status, _)| *status == wanted)
+                        .count()
+                };
+                json!({"state":"captured","hash":changes_hash(&list),"count":list.len(),
+                    "counts":{"added":count("added"),"modified":count("modified"),"deleted":count("deleted")},
+                    "files":list.iter().take(HANDOFF_FILES)
+                        .map(|(path, status, hash)| json!({"path":path,"status":status,"hash":hash}))
+                        .collect::<Vec<_>>(),
+                    "truncated":list.len() > HANDOFF_FILES,
+                    // Files may still be changing while a command runs.
+                    "whileRunning":running.is_some()})
+            }
+            Err(error) => unavailable(error.message()),
+        }
+    };
+    let native = workspace.profile == native::PROFILE;
+    Ok(
+        json!({"id":workspace.id,"status":status,"backend":if native {"native"} else {"sandbox"},
+        "profile":workspace.profile,"project":workspace.project,
+        "device":{"runnerId":workspace.runner_id,"name":workspace.runner_name,"kind":kind,
+            "os":host["os"],"arch":host["arch"],"online":online},
+        "source":{"ref":workspace.source_ref,"branch":workspace.branch,"commit":workspace.base_commit},
+        "expiresAt":api_date::format(workspace.expires_at),"runningExecution":running,
+        "changes":changes}),
+    )
+}
+
+/// S5: executions as a checkpoint records them, from the rows the runner gateway keeps current
+/// (a lost device ends them `lost`, a restarted agent reports `interrupted` or recovers them).
+/// `ids` must all be the caller's (404 otherwise); with `after`, also every execution of the
+/// workspace started since then.
+pub(crate) async fn handoff_executions(
+    state: &AppState,
+    repo: &Repository,
+    user: &User,
+    ids: &[String],
+    after: Option<(&str, NaiveDateTime)>,
+) -> Result<Vec<Value>> {
+    let mut rows = Vec::new();
+    for id in ids {
+        rows.push(find_execution(state, repo, user, id).await?);
+    }
+    if let Some((workspace, since)) = after {
+        let later: Vec<Execution> = sqlx::query_as(
+            "SELECT e.* FROM fullrepo_executions e JOIN fullrepo_workspaces w ON w.id=e.workspace_id
+             WHERE w.repository_id=$1 AND w.user_id=$2 AND ($3::bigint IS NULL OR w.task_token_id=$3)
+               AND e.workspace_id=$4 AND e.created_at>$5 ORDER BY e.created_at LIMIT 20",
+        )
+        .bind(repo.id)
+        .bind(user.user_id)
+        .bind(task_token(user))
+        .bind(workspace)
+        .bind(since)
+        .fetch_all(&state.pool)
+        .await?;
+        rows.extend(later.into_iter().filter(|row| !ids.contains(&row.id)));
+    }
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let command = crate::rules::redact_secrets(&row.command);
+            json!({"id":row.id,"workspaceId":row.workspace_id,
+                "command":command.chars().take(300).collect::<String>(),
+                "status":row.status,"exitCode":row.exit_code,"durationMs":row.duration_ms,
+                "recovered":row.recovered_at.is_some(),"runnerOnline":state.runners.online(&row.runner_id),
+                "createdAt":api_date::format(row.created_at),"finishedAt":row.finished_at.map(api_date::format)})
+        })
+        .collect())
+}

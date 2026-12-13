@@ -82,13 +82,14 @@ pub(super) fn registry(state: &AppState) -> impl Iterator<Item = &'static Tool> 
     TOOLS.iter().chain(experimental)
 }
 
-static TOOLS: LazyLock<[Tool; 42]> = LazyLock::new(|| {
+static TOOLS: LazyLock<[Tool; 45]> = LazyLock::new(|| {
     let string = json!({"type":"string"});
     let segment = json!({"type":"string","minLength":1});
     let reference = json!({"type":"string","description":"Branch, tag or commit ID; default branch if omitted."});
     let array = json!({"type":"array","items":{"type":"object"}});
     let nullable_string = json!({"anyOf":[{"type":"string"},{"type":"null"}]});
     let integer = json!({"type":"integer"});
+    let texts = json!({"type":"array","maxItems":30,"items":{"type":"string","minLength":1}});
     let line_number = json!({"type":"integer","minimum":1});
     let object = json!({"type":"object"});
     let skip_reason = json!({"type":"string","enum":["binary","too_large","error"]});
@@ -613,6 +614,48 @@ static TOOLS: LazyLock<[Tool; 42]> = LazyLock::new(|| {
                 json!({"taskRef":string,"branch":string,"changes":{"type":"object"}}),
             ),
         ),
+        write(
+            read(
+                "save_checkpoint",
+                "Save where a task stands after each milestone, not only at the end (a client can stop at any time, e.g. a usage limit), so any AI client can continue without this conversation. The server records branch head, workspace, device, changed files (hashes) and executions; you add a short summary. expectedVersion: the latest version you read, 0 for the first; checkpoint_conflict means another client saved meanwhile. No secrets, logs or file contents: refer to commits, files, executions.",
+                ("/checkpoints", None, &[], Shape::Json),
+                (
+                    &["repo", "expectedVersion", "summary"],
+                    json!({"repo":segment,"taskRef":segment,"expectedVersion":{"type":"integer","minimum":0},
+                        "branch":segment,"workspaceId":segment,"expectedChangesHash":segment,
+                        "executionIds":{"type":"array","maxItems":20,"items":segment,"description":"Test runs; a running one is added."},
+                        "summary":{"type":"object","required":["objective","nextAction"],"properties":{
+                            "objective":segment,"acceptanceCriteria":texts,"completed":texts,"remaining":texts,
+                            "decisions":{"type":"array","maxItems":30,"items":{"type":"object","required":["decision","reason"],
+                                "properties":{"decision":segment,"reason":segment}}},
+                            "blockers":texts,
+                            "evidence":{"type":"array","maxItems":30,"items":{"type":"object","required":["label","ref"],
+                                "properties":{"label":segment,"ref":segment}}},
+                            "nextAction":segment}}}),
+                ),
+                (&["id", "version"], json!({"id":string,"version":integer})),
+            ),
+            Access::Push,
+            "",
+            &["taskRef", "expectedVersion", "branch", "workspaceId", "executionIds", "expectedChangesHash", "summary"],
+        ),
+        read(
+            "get_checkpoint",
+            "Continue a task: its latest checkpoint (or version) with freshness checked now: branch commits since, whether uncommitted workspace changes still match by hash, each execution's status (running, lost and interrupted are never repeated). Trust freshness over the summary; never reset or discard changes to match it. workspaceId compares another session.",
+            ("/checkpoints/", Some("taskRef"), &["version", "workspaceId"], Shape::Json),
+            (
+                &["repo", "taskRef"],
+                json!({"repo":segment,"taskRef":segment,"version":integer,"workspaceId":segment}),
+            ),
+            (&["id", "version", "freshness"], json!({"id":string,"version":integer,"freshness":object})),
+        ),
+        read(
+            "list_checkpoints",
+            "Your checkpoints: without taskRef the latest of each task, with taskRef its history (before pages back).",
+            ("/checkpoints", None, &["taskRef", "before", "limit"], Shape::Json),
+            (&["repo"], json!({"repo":segment,"taskRef":segment,"before":integer,"limit":integer})),
+            (&["checkpoints"], json!({"checkpoints":array})),
+        ),
         read(
             "get_repo_stats",
             "Get repository numbers for an inclusive UTC date period (default the last 7 days, at most 366). Call this before writing report commentary and use only numbers that these stats contain.",
@@ -884,6 +927,17 @@ impl Tool {
                                         || number.is_i64()
                                         || number.is_u64())
                             })
+                        })
+                    }
+                    // A document with required fields (save_checkpoint summary): its REST handler
+                    // checks every field, size and secret.
+                    Some("object") if field["required"].is_array() => {
+                        value.as_object().is_some_and(|fields| {
+                            field["required"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .all(|key| fields.contains_key(key.as_str().unwrap()))
                         })
                     }
                     Some("object") => value.as_object().is_some_and(|fields| {
@@ -1560,9 +1614,10 @@ mod tests {
                 assert!(reference["description"].is_string(), "{}", tool.name);
             }
         }
-        // tools/list is read by every client session; keep it from growing unnoticed.
         let listed: Vec<_> = TOOLS.iter().map(|tool| tool.wire(true)).collect();
-        assert!(json!({"tools":listed}).to_string().len() < 56_000);
+        // tools/list is read by every client session; keep it from growing unnoticed. 55.3 KB before S5;
+        // the three checkpoint tools add 4.4 KB.
+        assert!(json!({"tools":listed}).to_string().len() < 60_000);
     }
 
     #[test]
@@ -1829,6 +1884,23 @@ mod tests {
                 "get_task",
                 json!({"repo":"r","taskRef":"MT-1"}),
                 json!({"taskRef":"MT-1","branch":"ai/MT-1","changes":{}}),
+            ),
+            (
+                "save_checkpoint",
+                json!({"repo":"r","taskRef":"MT-1","expectedVersion":0,
+                    "summary":{"objective":"o","nextAction":"n"}}),
+                json!({"id":"ckp_1","taskRef":"MT-1","version":1,"verified":{},"summary":{}}),
+            ),
+            (
+                "get_checkpoint",
+                json!({"repo":"r","taskRef":"MT-1","version":1}),
+                json!({"id":"ckp_1","taskRef":"MT-1","version":1,"verified":{},"summary":{},
+                    "freshness":{}}),
+            ),
+            (
+                "list_checkpoints",
+                json!({"repo":"r"}),
+                json!({"checkpoints":[]}),
             ),
             (
                 "get_repo_stats",
