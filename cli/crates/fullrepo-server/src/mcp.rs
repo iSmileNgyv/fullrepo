@@ -346,6 +346,7 @@ async fn call(
     let empty = json!({});
     let args = params.get("arguments").unwrap_or(&empty);
     let tool = registry(state).find(|tool| tool.name == name && tool.accepts(args));
+    let started = std::time::Instant::now();
     let result = tokio::time::timeout(state.mcp_timeout, async {
         if !admit(state, user.user_id, user.token_id)
             .await
@@ -392,9 +393,10 @@ async fn call(
     let clean = |text: &str| text.replace('\0', "\u{fffd}");
     let repo = args["repo"].as_str().filter(|key| !key.contains('\0'));
     let target = clean(name);
-    let mut details = json!({"tool":target});
+    // O1: how long the call took on the server, for measuring real AI sessions.
+    let mut details = json!({"tool":target,"durationMs":started.elapsed().as_millis() as u64});
     if tool.is_some() {
-        for key in ["ref", "path", "id", "workspaceId", "executionId"] {
+        for key in ["ref", "path", "id", "workspaceId", "executionId", "batchId"] {
             if let Some(value) = args.get(key) {
                 details[key] = value
                     .as_str()
@@ -419,6 +421,10 @@ async fn call(
             let paths = changes.iter().filter_map(|change| change["path"].as_str());
             details["paths"] = paths.take(20).map(clean).collect();
             details["changes"] = json!(changes.len());
+        }
+        // How many commands a batch asked for; never the commands.
+        if let Some(steps) = args["steps"].as_array() {
+            details["steps"] = json!(steps.len());
         }
     }
     audit::mcp_call(&state.pool, user, repo, &target, status, reason, details).await;

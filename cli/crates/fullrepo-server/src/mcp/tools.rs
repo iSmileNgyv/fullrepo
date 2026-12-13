@@ -895,8 +895,13 @@ impl Tool {
                                                             n >= property["minimum"]
                                                                 .as_i64()
                                                                 .unwrap_or(i64::MIN)
+                                                                && n <= property["maximum"]
+                                                                    .as_i64()
+                                                                    .unwrap_or(i64::MAX)
                                                         })
                                                     }
+                                                    // O1: run_batch steps (continueOnError).
+                                                    Some("boolean") => value.is_boolean(),
                                                     _ => false,
                                                 }
                                             })
@@ -1097,6 +1102,10 @@ impl Tool {
             _ => self.rest.method.clone(),
         };
         uri.push_str(self.rest.suffix);
+        // O1: cancel_execution with batchId stops a batch.
+        if let (true, Some(batch)) = (self.name == "cancel_execution", args["batchId"].as_str()) {
+            uri = format!("{repo}/batches/{}/cancel", segment(batch));
+        }
         let query = if matches!(self.rest.shape, Shape::Graph | Shape::Context) {
             graph_query(self.name, args)
         } else {

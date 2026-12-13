@@ -44,6 +44,7 @@ fn main() {
         the_device_owner_ends_sessions_and_unshares_projects,
         a_browser_on_the_device_finds_a_visual_fault_and_verifies_the_fix,
         browser_forms_origin_boundary_redaction_cleanup_and_engines,
+        o1_native_batches_run_on_the_device_and_survive_an_agent_restart,
     ];
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(8)
@@ -1470,4 +1471,74 @@ async fn browser_forms_origin_boundary_redaction_cleanup_and_engines() {
     ] {
         std::env::remove_var(name);
     }
+}
+
+/// O1: a batch in a native session runs its steps on the device in order; an agent that restarts
+/// during a step neither repeats it nor loses the rest.
+async fn o1_native_batches_run_on_the_device_and_survive_an_agent_restart() {
+    let (_server, http) = start(true).await;
+    let repo = http.new_repo();
+    let client = owner(&http, &repo);
+    let mut device = Device::setup(&http, &repo.owner, &[&repo.key]).await;
+    let path = device.share("app", &repo.key, true, false, true);
+    device.start();
+    online(&client, &device.id).await;
+    let session = client.open(&device.id, "app").await;
+    let batch = client
+        .call(
+            "run_batch",
+            json!({"workspaceId":session,"idempotencyKey":"native","waitSeconds":20,"env":{"FR_X":"value"},
+                "steps":[{"command":"pwd","workingDirectory":"src"},
+                         {"command":"false","continueOnError":true},
+                         {"command":"echo $FR_X >> batch.txt"}]}),
+        )
+        .await;
+    evidence("native batch", &batch);
+    assert_eq!(batch["status"], "completed", "{batch}");
+    let codes: Vec<Value> = batch["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| step["exitCode"].clone())
+        .collect();
+    assert_eq!(codes, [json!(0), json!(1), json!(0)]);
+    assert!(
+        batch["steps"][0]["tail"]
+            .as_str()
+            .unwrap()
+            .ends_with("/src"),
+        "{batch}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.join("batch.txt")).unwrap(),
+        "value\n"
+    );
+
+    let batch = client
+        .call(
+            "run_batch",
+            json!({"workspaceId":session,"idempotencyKey":"restart",
+                "steps":[{"command":"sleep 3; echo one >> once.txt"},{"command":"echo two >> once.txt"}]}),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    device.crash().await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    device.start();
+    let mut ended = Value::Null;
+    for _ in 0..6 {
+        ended = client
+            .call("get_batch", json!({"batchId":batch["id"],"waitSeconds":20}))
+            .await;
+        if ended["status"] != "running" {
+            break;
+        }
+    }
+    evidence("native batch after an agent restart", &ended);
+    assert_eq!(ended["status"], "completed", "{ended}");
+    assert_eq!(
+        std::fs::read_to_string(path.join("once.txt")).unwrap(),
+        "one\ntwo\n",
+        "each step ran exactly once"
+    );
 }
