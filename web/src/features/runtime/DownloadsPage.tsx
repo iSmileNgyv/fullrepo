@@ -102,7 +102,7 @@ export default function DownloadsPage() {
         <Stat icon={Terminal} label="fr CLI" value={released('cli')} meta={latestOf('cli') && `Latest ${latestOf('cli')!.channel} release`} />
         <Stat icon={Cpu} label="Native agent" value={agent ? `v${agent.version}` : downloads.data ? 'None' : downloads.isError ? '—' : undefined}
           meta={agent && `Inside fr for ${[...new Set(agent.artifacts.filter((item) => item.agent).map((item) => osLabel[item.os] ?? item.os))].join(', ')}`} />
-        <Stat icon={Puzzle} label="VS Code extension" value={released('vscode')} meta={latestOf('vscode') && `Needs CLI ${latestOf('vscode')!.compatibility.minimumCli ?? 'any'}`} />
+        <Stat icon={Puzzle} label="VS Code extension" value={released('vscode')} meta={latestOf('vscode')?.compatibility.minimumCli && `Needs fr ${latestOf('vscode')!.compatibility.minimumCli} or newer`} />
       </div>
 
       {downloads.data && <section className="panel section" aria-labelledby="install-title">

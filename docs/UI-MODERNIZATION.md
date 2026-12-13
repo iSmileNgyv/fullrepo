@@ -31,19 +31,18 @@ redone in its phase; **API only** = backend exists, no UI yet; **gap** = no back
 | Main dashboard and activity | `/` | repositories, runners, `/api/workspaces`, `/api/executions`, per-repo pulls + checkpoints | **new** (running executions, open workspaces, activity feed) | A, revised |
 | Repositories, repository overview | `/`, `/{repo}` | info, refs, tree, commits, `stats`, `checkpoints` | **new** | A |
 | Code explorer and file management | `tree/*`, `blob/*`, `blame/*` | tree, content, blame, outline, graph, path search | **new**: go to file across closed folders | B |
-| Branches, tags, commit history | `branches`, `tags`, `commits/*`, `commit/:id`, `compare/*` | branches, sync/refs, commits, compare | styled | B (remaining) |
+| Branches, tags, commit history | `branches`, `tags`, `commits/*`, `commit/:id`, `compare/*` | branches, sync/refs, commits, compare | styled, page headings added | B |
 | Pull requests, code review, diffs | `pulls`, `pulls/new`, `pulls/:id` | pull-requests, checks, analysis | detail **new**: review bar, tabs with `?tab=`, overview with checks and merge; list styled | B |
-| Global and repository code search | `search`, command palette | search | styled | B (remaining) |
+| Global and repository code search | `search`, command palette | search | styled, page heading added | B |
 | Tasks | `/tasks`, `/{repo}/tasks`, `tasks/:ref` | tasks, checkpoints | **new** (account-wide and per repository) | A, revised |
 | Automation | `automations`, `settings/automations` | automations, automation-runs | styled | D |
 | AI checkpoints and cross-client handoff | `/checkpoints`, `tasks/:ref`, overview, dashboard | `checkpoints`, `checkpoints/:ref?version=` | **new**: continuation prompt, links, freshness, version comparison (read-only) | A, revised |
-| Devices and runners | `/devices`, dashboard | `/api/runners`, pause, resume, revoke | **new** (enrollment stays in `fr agent setup`) | C |
-| Native and sandbox workspaces | `/workspaces`, `/{repo}/workspaces`, `/{repo}/workspaces/:id` | **new** list endpoints; read, changes | **new** | C |
-| Executions, terminal output, logs | `/executions`, `/{repo}/executions`, `/{repo}/executions/:id` | **new** list endpoints; read, logs, cancel | **new** (log follows while running) | C |
-| Interactive terminal input | — | `executions/:id/input`, `output` (native PTY) | API only | C (remaining) |
-| Browser sessions, screenshots, diagnostics | — | `workspaces/:id/browser/{op}` (POST, MCP-driven, nothing stored) | gap: no session list or stored screenshots to show | D |
+| Devices and runners | `/devices`, `/devices/:id`, dashboard | `/api/runners`, pause, resume, revoke, repositories, enrollments | **new**: detail with shared projects and file/command/PTY/browser permissions, repository assignment, Add device (one-time token with both setup commands) | C |
+| Native and sandbox workspaces | `/workspaces`, `/{repo}/workspaces`, `/{repo}/workspaces/:id` | **new** list endpoints; read, changes, tree, files, destroy | **new**: names first, file browser, end workspace | C |
+| Executions, terminal output, logs | `/executions`, `/{repo}/executions`, `/{repo}/executions/:id` | **new** list endpoints; read, logs, cancel, input, output | **new**: followed log, full screen, terminal input and Ctrl-C/Ctrl-D, complete output read from the device | C |
+| Browser sessions, screenshots, diagnostics | `/{repo}/workspaces/:id/browser` | `workspaces/:id/browser/{op}` | **new**: Browser Studio drives the native session's browser (navigate, history, viewport, screenshot, console, network, accessibility, close). No history of past sessions: the server stores none | D |
 | AI connections, MCP, tokens | `/connect` (nav: AI connections), `settings/task-tokens` | auth/tokens, task-tokens | styled | E |
-| Releases and downloads | `/downloads`, `releases`, `settings/releases` | `/api/version`, `/api/downloads`, releases | downloads **new**; releases styled | E |
+| Releases and downloads | `/downloads`, `releases`, `settings/releases` | `/api/version`, `/api/downloads`, releases | downloads **new** (server, fr CLI, native agent and VS Code versions told apart); releases styled | E |
 | Findings, docs, context, map | `findings*`, `docs*`, `map` | findings, docs, context, graph | styled | E |
 | Permissions, security, audit, settings | `settings/*`, `activity` | permissions, rules, path-rules, members, webhooks, audit | styled | E |
 
@@ -76,7 +75,7 @@ No route was removed. `features/RepoList.tsx` became the dashboard repository ta
 cd web
 npm run lint && npm run typecheck
 FULLREPO_SERVER=http://127.0.0.1:4190 npm run build
-FULLREPO_TEST_PRODUCTION=1 npx playwright test                       # 18 passed against the production build
+FULLREPO_TEST_PRODUCTION=1 npx playwright test                       # 35 passed against the production build
 FULLREPO_UI_SCREENSHOTS=../review-screenshots npx playwright test ui-screenshots
 ```
 
@@ -85,7 +84,7 @@ list, S5 checkpoint list/detail with freshness, task detail `checkpoint`, and re
 `review-screenshots/{desktop,tablet,mobile}/{light,dark}/` (1440, 900 and 390 px), 15 screens, captured against the
 production build. `quality.spec.ts` checks token contrast (≥ 4.5:1 in both themes), keyboard paths (skip link, sidebar,
 collapsible sections, copy controls, visible focus on every control) and overflow with very long names, commands and
-branches at 390, 900 and 1440 px. `phase-b.spec.ts` covers the pull request tabs, review bar and go to file. Server:
+branches at 390, 900 and 1440 px. `phase-b.spec.ts` covers the pull request tabs, review bar and go to file; `ux-followups.spec.ts` the device detail, names, full-screen log, terminal input, PR tabs on phones and Downloads versions; `phase-d.spec.ts` Browser Studio, workspace files, ending a workspace and adding a device; `sweep.spec.ts` opens all 45 routes at 390 and 900 px and fails on any page error or horizontal overflow. Server:
 `cargo test -p fullrepo-server --test workspaces workspaces_and_executions_are_listed` and `--test repos`. With the dev server, the existing
 suite is flaky under two workers on both this branch and `feat/modern-ui`; against the production build it passes.
 
@@ -94,10 +93,12 @@ suite is flaky under two workers on both this branch and `feat/modern-ui`; again
 Checkpoint for the next client. The FullRepo checkpoint API needs an AI task token, which this session does not have, so
 this section is the handoff.
 
-- Done: Phase A (approved with revisions); revisions 1–5 and 7 (typography and contrast, global navigation, live
-  dashboard, checkpoint handoff, mobile collapsing, keyboard/contrast/overflow checks); list endpoints for workspaces and
-  executions; Phase C pages (devices, workspaces, executions, execution logs); Phase B pull request detail and go to file.
-- Next: Phase B remaining (pull list, commits, branches, search on `.dt`/`.page-header`); Phase D (automations; Browser
-  Studio needs stored sessions or screenshots on the server before a page can show anything); Phase E (settings,
-  AI connections page, releases, findings, docs); Phase F (full visual pass, remaining unmigrated pages).
+- Approved: the 15 screens of the previous review and their responsive variants (do not redesign them again).
+- Done since: device detail, readable names, full-screen log and terminal input, PR tabs on phones, component versions on
+  Downloads; Browser Studio; workspace file browser and ending; Add device; page headings on Branches, Tags, Search, Map
+  and Blame; sweep of every route at 390 and 900 px.
+- Remaining, functional: nothing known without backend work. Backend-dependent: a history of browser sessions or kept
+  screenshots (the device keeps artifacts, the server stores none); an account-wide audit view (audit is per repository).
+- Remaining, cosmetic (lower priority by instruction): pull list, commits, commit, compare, findings, docs, automations and
+  settings pages still use their earlier layouts under the new tokens and shell.
 - Not merged, not deployed, S7 not started.

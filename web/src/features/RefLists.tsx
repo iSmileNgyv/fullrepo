@@ -8,7 +8,7 @@ import { api } from '../lib/api'
 import { firstLine, shortId, timeAgo } from '../lib/format'
 import { commitUrl, compareUrl, repoPath, treeUrl } from '../lib/refs'
 import { useRepoCtx } from '../components/RepoLayout'
-import { Badge, Box, btn, Empty, ErrorBox, Spinner } from '../components/ui'
+import { Badge, Box, btn, Empty, ErrorBox, Spinner, PageHeader } from '../components/ui'
 
 function Switch({ repo, active }: { repo: string; active: 'branches' | 'tags' }) {
   const cls = (on: boolean) =>
@@ -47,6 +47,7 @@ export function BranchesPage() {
   const list = [...q.data.branches].sort((a, b) => Number(b.default) - Number(a.default) || a.branchName.localeCompare(b.branchName))
   return (
     <div>
+      <PageHeader title="Branches" subtitle="Branches of this repository, how far each is from the default branch" />
       <Switch repo={key} active="branches" />
       {del.isError && <ErrorBox error={del.error} repo={key} />}
       <Box>
@@ -124,6 +125,7 @@ export function TagsPage() {
   const tags = Object.entries(refs?.tags ?? {}).sort(([a], [b]) => b.localeCompare(a, undefined, { numeric: true }))
   return (
     <div>
+      <PageHeader title="Tags" subtitle="Named points in history, newest first" />
       <Switch repo={key} active="tags" />
       <Box>
         {tags.length === 0 ? (

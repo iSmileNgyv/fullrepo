@@ -8,7 +8,7 @@ import { treeUrl } from '../lib/refs'
 import { BuildingNotice, CoverageLine, FileLink, graphPoll, isBuilding } from '../components/graphParts'
 import { useRepoCtx } from '../components/RepoLayout'
 import { RefSelector } from '../components/RefSelector'
-import { Box, ErrorBox, Spinner } from '../components/ui'
+import { Box, ErrorBox, Spinner, PageHeader } from '../components/ui'
 
 const th = 'px-3 py-1.5 text-left text-xs font-semibold text-muted'
 const td = 'px-3 py-1.5 align-top'
@@ -44,6 +44,7 @@ export default function MapPage() {
 
   return (
     <div className="space-y-4">
+      <PageHeader title="Map" subtitle="How the code is laid out and what depends on what" />
       <div className="flex flex-wrap items-center gap-3">
         <RefSelector refs={refs} current={ref} onSelect={(r) => update({ ref: r === info.defaultBranch ? null : r })} />
         <nav className="flex flex-wrap items-center gap-1 text-sm" aria-label="Map path">

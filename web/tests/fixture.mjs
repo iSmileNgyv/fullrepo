@@ -251,7 +251,8 @@ function fileText(file) {
 const open = (workspace) => ['creating', 'ready', 'destroying'].includes(workspace.status)
 function listWorkspaces(params, repo) {
   const status = params.get('status')
-  return workspaces.filter((item) => (!repo || item.repository === repo)
+  const runnerId = params.get('runnerId')
+  return workspaces.filter((item) => (!repo || item.repository === repo) && (!runnerId || item.runner.id === runnerId)
     && (!status || (status === 'open' ? open(item) : status === 'closed' ? !open(item) : item.status === status)))
 }
 function listExecutions(params, repo) {

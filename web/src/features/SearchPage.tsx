@@ -13,7 +13,7 @@ import { blobUrl, commitUrl, docsUrl, findingsUrl, pullsUrl, repoPath, searchUrl
 import { FindingSeverityBadge, FindingStatusBadge } from '../components/findingParts'
 import { useRepoCtx } from '../components/RepoLayout'
 import { RefSelector } from '../components/RefSelector'
-import { Badge, Box, btn, btnPrimary, Empty, ErrorBox, input, Spinner } from '../components/ui'
+import { Badge, Box, btn, btnPrimary, Empty, ErrorBox, input, Spinner, PageHeader } from '../components/ui'
 
 function fmtBytes(n: number): string {
   if (n >= 1024 * 1024) return `${+(n / (1024 * 1024)).toFixed(1)} MiB`
@@ -420,6 +420,7 @@ export default function SearchPage() {
 
   return (
     <div className="space-y-4">
+      <PageHeader title="Search" subtitle="Code, files, symbols and docs of this repository" />
       <form onSubmit={submit} className="space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative min-w-[200px] flex-1">

@@ -64,6 +64,7 @@ export default function BlamePage() {
 
   return (
     <div>
+      <h1 className="sr-only">Blame of {path}</h1>
       <div className="mb-3 flex flex-wrap items-center gap-3">
         <RefSelector refs={refs} current={ref} onSelect={(r) => switchRef(r, path)} />
         <Breadcrumb repo={key} name={info.name} refName={ref} path={path} isFile />
