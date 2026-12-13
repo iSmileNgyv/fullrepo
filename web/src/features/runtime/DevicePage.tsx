@@ -11,7 +11,7 @@ import { api, ApiError } from '../../lib/api'
 import type { Runner } from '../../lib/api'
 import { fullDate, timeAgo } from '../../lib/format'
 import { ErrorBox, PageHeader, Skeleton, StatusDot } from '../../components/ui'
-import { RuntimeOff, WorkspaceState, runnerTones, runtimeUnavailable, useRepoNames, workspaceTitle, workspaceUrl } from '../../components/runtimeParts'
+import { RuntimeOff, WorkspaceState, hostLabel, runnerTones, runtimeUnavailable, useRepoNames, workspaceTitle, workspaceUrl } from '../../components/runtimeParts'
 
 function Capability({ on, label }: { on: boolean; label: string }) {
   return (
@@ -97,7 +97,7 @@ export default function DevicePage() {
       <PageHeader
         eyebrow={<><Link className="link-quiet" href="/devices">Devices</Link><span className="text-hint">/</span><span className="mono">{runner.id}</span></>}
         title={runner.name}
-        subtitle={<span className="flex flex-wrap items-center gap-3"><StatusDot tone={tone}>{label}</StatusDot><span className="chip">{native ? 'Native agent' : 'Sandbox runner'}</span>{runner.host && <span className="text-muted">{runner.host}</span>}</span>}
+        subtitle={<span className="flex flex-wrap items-center gap-3"><StatusDot tone={tone}>{label}</StatusDot><span className="chip">{native ? 'Native agent' : 'Sandbox runner'}</span>{hostLabel(runner.host) && <span className="text-muted">{hostLabel(runner.host)}</span>}</span>}
         actions={runner.status === 'paused'
           ? <button type="button" className="button" disabled={toggle.isPending} onClick={() => toggle.mutate('resume')}><Play size={14} aria-hidden /> Resume</button>
           : <button type="button" className="button" disabled={toggle.isPending} onClick={() => toggle.mutate('pause')}><Pause size={14} aria-hidden /> Pause</button>}
@@ -169,7 +169,7 @@ export default function DevicePage() {
               {runner.isolation.engine && <><dt>Engine</dt><dd>{runner.isolation.engine}</dd></>}
               {runner.isolation.runtime && <><dt>Runtime</dt><dd>{runner.isolation.runtime}</dd></>}
               {runner.isolation.network && <><dt>Network</dt><dd>{runner.isolation.network}</dd></>}
-              {Array.isArray(runner.profiles) && runner.profiles.length > 0 && <><dt>Profiles</dt><dd className="mono">{(runner.profiles as string[]).join(', ')}</dd></>}
+              {runner.profiles.length > 0 && <><dt>Profiles</dt><dd className="mono">{runner.profiles.join(', ')}</dd></>}
               <dt>Connected</dt><dd>{runner.connected ? 'Now' : runner.lastSeenAt ? <time dateTime={runner.lastSeenAt} title={fullDate(runner.lastSeenAt)}>Last seen {timeAgo(runner.lastSeenAt)}</time> : 'Never'}</dd>
               <dt>Registered</dt><dd><time dateTime={runner.createdAt} title={fullDate(runner.createdAt)}>{timeAgo(runner.createdAt)}</time></dd>
               {runner.keyRotatedAt && <><dt>Key rotated</dt><dd>{timeAgo(runner.keyRotatedAt)}</dd></>}

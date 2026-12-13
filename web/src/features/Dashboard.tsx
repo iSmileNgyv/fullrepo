@@ -9,7 +9,7 @@ import type { CheckpointBrief, Execution, RepositoryInfo } from '../lib/api'
 import { fullDate, timeAgo } from '../lib/format'
 import { tasksUrl, repoHome } from '../lib/refs'
 import { ErrorBox, PageHeader, Skeleton, Stat, StatusDot } from '../components/ui'
-import { Collapsible, ExecutionState, RuntimeOff, WorkspaceState, duration, executionUrl, runnerTones, runtimeUnavailable, workspaceTitle, workspaceUrl } from '../components/runtimeParts'
+import { Collapsible, ExecutionState, RuntimeOff, WorkspaceState, duration, executionUrl, hostLabel, runnerTones, runtimeUnavailable, workspaceTitle, workspaceUrl } from '../components/runtimeParts'
 import { NewRepositoryDialog } from './NewRepositoryDialog'
 
 /** Per-repository figures are fetched for the most recently updated repositories only. */
@@ -280,7 +280,7 @@ export default function Dashboard() {
                     <div className="grow">
                       <div className="row-title"><span>{runner.name}</span><span className="chip">{runner.kind === 'native' ? 'Native' : 'Sandbox'}</span></div>
                       <div className="row-meta">
-                        {runner.host && <span className="truncate">{runner.host}</span>}
+                        {hostLabel(runner.host) && <span className="truncate">{hostLabel(runner.host)}</span>}
                         {runner.version && <span className="mono">v{runner.version}</span>}
                         <span>{runner.connected ? 'Connected now' : runner.lastSeenAt ? `Seen ${timeAgo(runner.lastSeenAt)}` : 'Never connected'}</span>
                       </div>

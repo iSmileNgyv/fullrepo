@@ -861,18 +861,24 @@ export interface DocPage extends DocPageSummary {
 // ---- runners (S2/S3): devices that run workspaces for this user ----
 export type RunnerStatus = 'online' | 'offline' | 'paused' | 'unsupported'
 
+export interface RunnerHost {
+  os?: string | null
+  arch?: string | null
+}
+
 export interface Runner {
   id: string
   name: string
   status: RunnerStatus
-  host: string | null
+  /** What the device reported when it enrolled (`runners.rs`): operating system and CPU architecture. */
+  host: RunnerHost | null
   version: string | null
   createdAt: string
   lastSeenAt: string | null
   connected: boolean
   kind: 'native' | 'sandbox'
   isolation: { engine?: string; runtime?: string; network?: string }
-  profiles: unknown
+  profiles: string[]
   projects: { name: string; repository: string | null; write: boolean; exec: boolean; pty: boolean; browser: boolean }[]
   keyRotatedAt: string | null
   pausedAt: string | null

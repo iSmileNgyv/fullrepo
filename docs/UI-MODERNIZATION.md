@@ -221,6 +221,17 @@ No database restore is needed (no schema change); data backup: `backups/fullrepo
 Prepared, not run: [deploy/s6-acceptance/PRODUCTION-ACCEPTANCE.md](../deploy/s6-acceptance/PRODUCTION-ACCEPTANCE.md). The
 synthetic frontend acceptance and the real native-device E2E above are not production acceptance.
 
+## Hotfix web 0.5.1 (2026-12-13): React error #31 on runner hosts
+
+| Item | Detail |
+| --- | --- |
+| Symptom | Production pages with devices (Dashboard, Devices, device detail) failed with *Minified React error #31: object with keys {os, arch}* |
+| Root cause | The server answers a runner's `host` as an object, `{"os":"macos","arch":"aarch64"}` (`runners.rs`, enrollment and list). The web typed it as `string \| null`, the synthetic fixture used strings (`'macOS 26 · arm64'`), and three components rendered it as a React child (`Dashboard.tsx`, `DevicesPage.tsx`, `DevicePage.tsx`); device search also called `toLowerCase()` on it |
+| Fix | `RunnerHost` type (`os`, `arch`, both optional) and `hostLabel()` ("macOS · arm64", empty when unknown) used everywhere; `profiles` typed `string[]`. With the right type, TypeScript rejects rendering the object |
+| Audit of other new responses | Workspace `source.files`/`bytes` numbers, `runner` objects rendered by field, execution fields, checkpoint `verified.workspace.device` (rendered by `name`), freshness executions, downloads manifests, browser answers, workspace tree entries: consistent with the Rust shapes |
+| Fixture | Runner hosts now use the server's object shape |
+| Regression test | `web/tests/host-shape.spec.ts` serves the production runner (plus a host without `arch` and a `null` host): fails on the deployed 0.5.0 source (error boundary), passes with the fix |
+
 ## Progress and handoff
 
 Checkpoint for the next client. The FullRepo checkpoint API needs an AI task token, which this session does not have, so

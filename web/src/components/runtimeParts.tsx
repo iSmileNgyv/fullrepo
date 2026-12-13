@@ -7,7 +7,7 @@ import Link from 'next/link'
 import { ChevronRight } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { api, ApiError } from '../lib/api'
-import type { Execution, ExecutionStatus, Runner, Workspace, WorkspaceStatus } from '../lib/api'
+import type { Execution, ExecutionStatus, Runner, RunnerHost, Workspace, WorkspaceStatus } from '../lib/api'
 import { StatusDot } from './ui'
 import type { Tone } from './ui'
 
@@ -30,6 +30,17 @@ const executionTones: Record<ExecutionStatus, [Tone, string]> = {
   timed_out: ['bad', 'Timed out'],
   cancelled: ['idle', 'Cancelled'],
   lost: ['warn', 'Lost'],
+}
+
+const osNames: Record<string, string> = { macos: 'macOS', darwin: 'macOS', linux: 'Linux', windows: 'Windows' }
+const archNames: Record<string, string> = { aarch64: 'arm64', arm64: 'arm64', x86_64: 'x86_64', amd64: 'x86_64' }
+
+/** "macOS · arm64" from the host the device reported; empty when it reported nothing. */
+export function hostLabel(host: RunnerHost | null | undefined): string {
+  if (!host) return ''
+  const os = host.os ? osNames[host.os.toLowerCase()] ?? host.os : ''
+  const arch = host.arch ? archNames[host.arch.toLowerCase()] ?? host.arch : ''
+  return [os, arch].filter(Boolean).join(' · ')
 }
 
 export const runnerTones: Record<Runner['status'], [Tone, string]> = {

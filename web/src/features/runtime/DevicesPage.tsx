@@ -11,7 +11,7 @@ import { api } from '../../lib/api'
 import type { Runner } from '../../lib/api'
 import { fullDate, timeAgo } from '../../lib/format'
 import { CopyButton, ErrorBox, PageHeader, Skeleton, Stat, StatusDot, input } from '../../components/ui'
-import { RuntimeOff, runnerTones, runtimeUnavailable } from '../../components/runtimeParts'
+import { RuntimeOff, hostLabel, runnerTones, runtimeUnavailable } from '../../components/runtimeParts'
 import { useSelf } from '../../lib/queries'
 
 function RevokeDialog({ runner, onClose }: { runner: Runner; onClose: () => void }) {
@@ -117,7 +117,7 @@ export default function DevicesPage() {
   const human = self.data !== undefined
   const devices = runners.data?.runners ?? []
   const q = query.trim().toLowerCase()
-  const shown = devices.filter((runner) => !q || [runner.name, runner.host ?? '', ...(runner.repositories ?? [])].some((text) => text.toLowerCase().includes(q)))
+  const shown = devices.filter((runner) => !q || [runner.name, hostLabel(runner.host), ...(runner.repositories ?? [])].some((text) => text.toLowerCase().includes(q)))
 
   return (
     <>
@@ -167,7 +167,7 @@ export default function DevicesPage() {
                         <td className="fill">
                           <Link className="dt-primary" href={`/devices/${encodeURIComponent(runner.id)}`}>
                             <span className="mark"><Cpu size={15} aria-hidden /></span>
-                            <span className="min-w-0"><strong>{runner.name}</strong><small>{runner.host ?? runner.id}{runner.isolation.engine && ` · ${runner.isolation.engine}`}{runner.isolation.network && `, network ${runner.isolation.network}`}</small></span>
+                            <span className="min-w-0"><strong>{runner.name}</strong><small>{hostLabel(runner.host) || runner.id}{runner.isolation.engine && ` · ${runner.isolation.engine}`}{runner.isolation.network && `, network ${runner.isolation.network}`}</small></span>
                           </Link>
                         </td>
                         <td><StatusDot tone={tone}>{label}</StatusDot></td>

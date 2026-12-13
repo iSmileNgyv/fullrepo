@@ -35,10 +35,10 @@ const runner = (id, name, status, kind, host, version, seen) => ({
   projects: [], keyRotatedAt: null, pausedAt: status === 'paused' ? date : null, repositories: [repoKey],
 })
 const runners = [
-  { ...runner('rnr_mac', 'sam-macbook', 'online', 'native', 'macOS 26 · arm64', '0.4.0', hoursAgo(0)), profiles: ['native'],
+  { ...runner('rnr_mac', 'sam-macbook', 'online', 'native', { os: 'macos', arch: 'aarch64' }, '0.4.0', hoursAgo(0)), profiles: ['native'],
     projects: [{ name: 'orbit', repository: repoKey, write: true, exec: true, pty: true, browser: true }, { name: 'notes', repository: null, write: false, exec: false, pty: false, browser: false }] },
-  runner('rnr_build', 'build-linux-01', 'online', 'sandbox', 'Linux · x86_64', '0.4.0', hoursAgo(0)),
-  runner('rnr_lab', 'qa-lab', 'paused', 'sandbox', 'Linux · x86_64', '0.3.2', hoursAgo(26)),
+  runner('rnr_build', 'build-linux-01', 'online', 'sandbox', { os: 'linux', arch: 'x86_64' }, '0.4.0', hoursAgo(0)),
+  runner('rnr_lab', 'qa-lab', 'paused', 'sandbox', { os: 'linux', arch: 'x86_64' }, '0.3.2', hoursAgo(26)),
 ]
 const author = (agent) => ({ actorKind: 'ai', agent, tokenId: 1 })
 const brief = (id, taskRef, version, at, agent, branch, remaining, nextAction, changedFiles) => ({
