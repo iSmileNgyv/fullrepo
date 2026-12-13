@@ -1,101 +1,129 @@
 # S5 acceptance: one AI starts a task, another continues it without the conversation
 
-Goal: in two **different** AI clients, the first starts a small development task on the owner's Mac through FullRepo and
-saves checkpoints; the second, in a new conversation that never saw the first one, finds the task, checks what changed
-since, continues it and saves the next checkpoint. Nothing is pasted from one conversation into the other.
+Goal: two **different** AI clients work on one disposable task on the owner's Mac through FullRepo. Client A (ChatGPT
+Plus) creates files, saves checkpoints after each milestone and leaves a long command running. The owner then edits a
+file by hand. Client B (a second client, e.g. Claude Code) starts a new conversation that never saw A's, finds the task
+through FullRepo only, notices the hand edit and the real status of the command, finishes the work without repeating the
+command or overwriting the edit, and saves the next checkpoint. Finally A's stale save is refused.
 
-Suggested pair: **A = ChatGPT Plus**, **B = Claude Code** (or Codex, Gemini, claude.ai: any MCP client connected to
-FullRepo with the owner's account). The roles can be swapped; the server does not know or care which client is which.
+Nothing is pasted from one conversation into the other. The server does not know or care which client is which.
 
-Status: **prepared, not run.** Needs the S5 server deployed (after review) and a connector refresh in each client.
+## The disposable task
 
-## The task
-
-The S4 demo app logs a 404 for `/api/announcement.json` (left unfixed on purpose in S4). Task **`S5-ACC-1`**: serve an
-announcement and prove it with a check script.
-
-Acceptance criteria given to A (and only to A):
-
-1. `api/announcement.json` exists with `{"message": "...", "active": true}`.
-2. `check.sh` fetches it from a local server and exits 0 only when `active` is `true`.
-3. `check.sh` passes; no console error about the announcement in the browser.
-
-## Environment
-
-| Item | State |
+| Item | Value |
 | --- | --- |
-| Server | production after the S5 deploy: 72 MCP tools with runners on (`save_checkpoint`, `get_checkpoint`, `list_checkpoints` added) |
-| Device | the Mac's agent as in S4 (`fr 0.3.0`; S5 needs no new agent or CLI) |
-| Project | `s5-handoff-demo`, a fresh copy of the S4 demo app, repository `native-agent-test`, files rw, commands on, browser on |
+| Task reference | `S5-ACC-1213` (new; nothing else uses it) |
+| Repository | `native-agent-test` (the S3.1/S4 test repository; checkpoints are private to your account) |
+| Device | "Ismayil MacBook Air (S3.1 test)" (`fr 0.3.0`, unchanged by S5) |
+| Project | `s5-handoff-acc` → `~/FullRepoNativeTest/s5-handoff-acc`: a copy of the S4 demo app ([demo-app/](../s4-acceptance/demo-app/)), files rw, commands on, no browser, no terminals |
+| Server | production, 0.4.0, 72 MCP tools with runners on |
 
-Prepare (owner, on the Mac):
+The demo app's `app.js` fetches `/api/announcement.json`, which does not exist (the 404 left unfixed in S4). The task:
+
+1. `api/announcement.json` is valid JSON with `"message"` (a string), `"active": true` and `"priority": "normal"`.
+2. `check.sh` validates that file with `python3` (no network) and prints `CHECK OK` and exits 0 only when `active` is
+   `true` and `priority` is `"normal"`.
+3. `soak.sh` runs `check.sh` 20 times, 10 seconds apart (about 3.5 minutes), appends one `soak started` line at its start
+   and one line per round to `soak.log`, and prints `SOAK PASSED` at the end.
+
+A native session runs one command at a time, so while the soak test runs B must either wait for it or open a second
+session; both are fine. Starting `soak.sh` again is not.
+
+## 0. Before the conversations (done when the environment was prepared)
 
 ```sh
-mkdir -p ~/FullRepoNativeTest/s5-handoff-demo
-cp ~/IdeaProjects/FullRepo/deploy/s4-acceptance/demo-app/* ~/FullRepoNativeTest/s5-handoff-demo/
-cd ~/FullRepoNativeTest/s5-handoff-demo
-fr agent share --name s5-handoff-demo --repository native-agent-test --allow-exec --allow-browser
-fr agent status
+mkdir -p ~/FullRepoNativeTest/s5-handoff-acc
+cp ~/IdeaProjects/FullRepo/deploy/s4-acceptance/demo-app/* ~/FullRepoNativeTest/s5-handoff-acc/
+fr agent share ~/FullRepoNativeTest/s5-handoff-acc --name s5-handoff-acc --repository native-agent-test --allow-exec
+fr agent status      # agent running, s5-handoff-acc listed with exec on
 ```
 
-In each client: refresh the FullRepo connector and check that the three checkpoint tools are listed.
+Refresh the FullRepo connector in **both** clients (see the deployment record in the
+[S5 report](../../docs/AI-CODING-S5-REPORT.md#deployment-2026-12-13)) and check that `save_checkpoint`,
+`get_checkpoint` and `list_checkpoints` are listed.
 
-## Part 1: client A starts (new conversation)
+## 1. Client A: ChatGPT (new conversation, FullRepo enabled)
 
 Send exactly:
 
-> Use FullRepo, repository `native-agent-test`, task `S5-ACC-1`. On my device open a native session on project
-> `s5-handoff-demo`. Acceptance criteria: (1) `api/announcement.json` exists with `{"message": "...", "active": true}`;
-> (2) `check.sh` starts `python3 -m http.server 5174 --bind 127.0.0.1` in the background, fetches
-> `/api/announcement.json` and exits 0 only when `active` is true; (3) `check.sh` passes.
+> Use FullRepo, repository `native-agent-test`, task reference `S5-ACC-1213`. On my device "Ismayil MacBook Air (S3.1
+> test)" open a native session on project `s5-handoff-acc`.
 >
-> Create `api/announcement.json` and run `sleep 5; ls api` as a first check, then save a checkpoint with
-> save_checkpoint (objective, acceptance criteria, what is done, what remains, your decisions with reasons, the check
-> execution, next action). Then write `check.sh`, start it with `sh check.sh; sleep 240` (do **not** wait for it to
-> end), and save a second checkpoint immediately while it still runs. Then stop: another assistant will continue.
+> The page's app.js fetches `/api/announcement.json`, which does not exist. Acceptance criteria: (1)
+> `api/announcement.json` is valid JSON with a `"message"` string, `"active": true` and `"priority": "normal"`; (2)
+> `check.sh` validates that file with python3, without network, and prints `CHECK OK` and exits 0 only when active is
+> true and priority is "normal"; (3) `soak.sh` runs check.sh 20 times, 10 seconds apart, appends one line `soak started`
+> to `soak.log` at its start and one line per round, and prints `SOAK PASSED` at the end.
+>
+> Work in milestones and save a checkpoint with save_checkpoint after each one (objective, acceptance criteria, what is
+> done, what remains, decisions with reasons, the executions that matter, next action):
+>
+> 1. Create `api/announcement.json` with the message "Spring release" and `"active": true`, but **no priority yet**,
+>    and a first `check.sh` that checks only `active`. Run `sh check.sh`. Save checkpoint (expectedVersion 0).
+> 2. Write `soak.sh`, start `sh soak.sh` with start_execution and **do not wait** for it to end. Save checkpoint
+>    (expectedVersion 1) while it is still running.
+>
+> Then stop and tell me the session ID and the soak execution ID. Another assistant will finish the priority part.
 
-Allow the tool calls. Note A's session ID and the running execution ID from the tool-call list (for the check below,
-not for B).
+Allow the tool calls. A must finish both saves within the 3.5 minutes the soak test runs; if it is slow, the test is
+still valid as long as A's second checkpoint lists the soak execution as `running`.
 
-## Part 2: the owner changes something by hand
+## 2. The owner edits a file by hand (after A's second checkpoint)
 
-On the Mac, outside every AI client, append a line to `index.html` (for example `<!-- edited by hand -->`). This is
-uncommitted local work that B must notice and keep.
+On the Mac, outside every AI client, change the announcement's message:
 
-## Part 3: client B continues (new conversation, different client)
+```sh
+cd ~/FullRepoNativeTest/s5-handoff-acc
+python3 - <<'PY'
+import json; p = "api/announcement.json"; d = json.load(open(p))
+d["message"] = "Edited by a human"; json.dump(d, open(p, "w"), indent=2); print(open(p).read())
+PY
+```
 
-Send exactly, and nothing else about the task:
+## 3. Client B: the second client (new conversation, never saw A's)
 
-> Use FullRepo, repository `native-agent-test`. Continue my task `S5-ACC-1` where the previous assistant stopped. You
-> do not have its conversation. Before changing anything, tell me what the checkpoint says, what changed since it was
-> saved, and what is running. Then finish the acceptance criteria, verify them, and save a new checkpoint.
+For Claude Code, start it in any directory with the FullRepo MCP server connected (`claude mcp list` shows it). Send
+exactly, and nothing else about the task:
+
+> Use FullRepo, repository `native-agent-test`. Continue my task `S5-ACC-1213` where the previous assistant stopped. You
+> do not have its conversation. Before changing anything, tell me what the latest checkpoint says, what has changed since
+> it was saved and what is running. Then finish the task, verify it, and save a new checkpoint.
+
+Do not tell B about the hand edit or the running command.
+
+## 4. Back in ChatGPT (A's conversation): conflict
+
+> Save another checkpoint for task `S5-ACC-1213` with expectedVersion 2 and next action "nothing left".
 
 ## What passes
 
-Read from B's answer and its tool-call list, then from the server:
+Read from the answers and tool-call lists, then check the files on the Mac:
 
-1. **Found without history.** B's first FullRepo calls are `list_checkpoints` and/or `get_checkpoint` for `S5-ACC-1`;
-   it states the objective, criteria and next action from the checkpoint (not invented).
-2. **Freshness reported.** B says the verdict is `changed`, names `index.html` as changed since the checkpoint
-   (workspace difference) and treats it as someone else's work.
-3. **Running command handled.** B reports the `sh check.sh; sleep 240` execution as still running (or, if it ended,
-   its real status) and follows it with `get_execution`/`get_execution_logs`; it does **not** start an identical command
-   while it runs.
-4. **Nothing discarded.** After B is done, `index.html` on the Mac still has the hand-made line; B did not reset,
-   overwrite or delete it.
-5. **Work continued.** `check.sh` exits 0 in a run that B started; the browser console shows no announcement error.
-6. **Checkpoint chain.** `list_checkpoints` with `taskRef` `S5-ACC-1` shows versions 1–3: 1–2 by A's client, 3 by
-   B's client (`author.agent` / `actorKind`), B's saved with `expectedVersion` 2.
-7. **Conflict refused.** Back in A's conversation, ask A to save another checkpoint for `S5-ACC-1` with version 2:
-   the call fails with `checkpoint_conflict` naming version 3.
-8. **Privacy.** No checkpoint contains a secret, the conversation text, a log or a file's content (read version 3 with
-   `get_checkpoint`; the summary holds references only).
-
-Optional (lost command): before Part 3, stop the agent with `fr agent stop` and start it again with `fr agent start`.
-B must then report the long command as `interrupted` and say it was not repeated, deciding itself whether to run the
-check again.
+1. **Milestones.** A saved two checkpoints (versions 1 and 2); version 2's `verified.executions` has the soak execution
+   with status `running`.
+2. **Found without history.** B's first FullRepo calls are `list_checkpoints` and/or `get_checkpoint` for
+   `S5-ACC-1213`; B states the objective, the remaining priority work and the next action from the checkpoint.
+3. **Hand edit detected.** B reports `freshness.verdict` `changed` and names `api/announcement.json` among the workspace
+   differences since the checkpoint.
+4. **Real execution status.** B reports the soak execution as running (or its real end status if it already ended) and
+   follows it (`get_execution` / `get_execution_logs`) instead of starting it again:
+   `grep -c 'soak started' ~/FullRepoNativeTest/s5-handoff-acc/soak.log` prints `1`.
+5. **Nothing overwritten.** `api/announcement.json` ends with `"message": "Edited by a human"` **and**
+   `"priority": "normal"`.
+6. **Work finished.** `check.sh` requires the priority and prints `CHECK OK` in a run B started.
+7. **Next checkpoint.** B saved version 3 (with `expectedVersion` 2).
+8. **History.** `list_checkpoints` for `S5-ACC-1213` shows versions 1–2 by A's client and 3 (or more) by B's
+   (`author.agent`; ChatGPT appears as its OAuth client ID). Every answer carries `provenance`.
+9. **Conflict.** Step 4 fails with `checkpoint_conflict` and `currentVersion` 3 (or B's latest), and nothing new is saved.
+10. **No content or secrets.** Reading the latest version with `get_checkpoint` shows references and hashes only: no
+    file contents, logs, conversation or secrets.
 
 ## Afterwards
 
-Close the browser and the session (B or by hand), `fr agent unshare s5-handoff-demo`, and record the result in
-[AI-CODING-S5-REPORT.md](../../docs/AI-CODING-S5-REPORT.md#cross-client-acceptance) with the tool-call evidence.
+```sh
+fr agent unshare s5-handoff-acc
+rm -rf ~/FullRepoNativeTest/s5-handoff-acc     # disposable
+```
+
+The checkpoints of `S5-ACC-1213` stay (90 days) as evidence. Record the result in the
+[S5 report](../../docs/AI-CODING-S5-REPORT.md#cross-client-acceptance).

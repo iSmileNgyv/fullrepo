@@ -25,6 +25,14 @@ that were running. FullRepo assigns no work and orchestrates nothing; the user c
 | Real cross-client acceptance | **Prepared, not run**: [CROSS-CLIENT-ACCEPTANCE.md](../deploy/s5-acceptance/CROSS-CLIENT-ACCEPTANCE.md) |
 | Deployment | Not done (requirements [below](#deployment-requirements)) |
 
+## How clients should use it: checkpoint after every milestone
+
+A checkpoint is only as useful as it is recent. A client can stop without warning (a usage limit, a closed tab, a lost
+connection), so the MCP instructions and the `save_checkpoint` description tell clients to save after every meaningful
+milestone (files written, tests run, a long command started), not once at the end. Each save is cheap (one row, hashes
+and references), and the chain of versions is the task's history. The server never saves on a client's behalf and
+never assigns work: no orchestration, no editing lock, no AI memory.
+
 ## Existing infrastructure reviewed and reused
 
 | Existing | Used for |
@@ -112,6 +120,17 @@ Branch default on save: the given one, else the workspace's, else the task token
   that writes, resets or starts a command.
 - Audit: `checkpoint.save` (checkpoint ID, taskRef, version, workspace ID); MCP calls are audited as before.
 
+## Final review before deployment (2026-12-13)
+
+| Point | Finding | Action |
+| --- | --- | --- |
+| Authorization and isolation | Every query filters by the caller's user; workspaces and executions are looked up with the caller's rights; task tokens are bound to their task on save, read and list; repository access is checked on every call | None needed; covered by tests (another user with push, a task token of another task) |
+| Concurrent saves | Per-task advisory lock + version check + unique key; a stale writer gets `checkpoint_conflict` with `currentVersion` | Added a test: six clients save from the same version at once, exactly one wins, five get `currentVersion` 3 |
+| Offline device, expired or ended workspace | `changes: unknown` with the reason (device offline, workspace expired/destroyed); running executions on an offline device stay `running` with that advice until the lease ends | Added a test for an expired session. **Fixed**: comparing with another session that starts from a different base commit could report `same`; it now reports `baseCommitChanged` and `changed`. Executions that cannot be checked because runners were switched off now make the verdict `unknown` |
+| Verified facts vs AI summary | Separate objects; the history list mixed the AI's `nextAction` with server fields | **Fixed**: list items keep AI text under `summary`; every answer carries `provenance` (verified = server at save, summary = AI, checked only for size and secrets, freshness = server now) |
+| Secrets and size | Every summary field checked against the built-in secret patterns, bounded per field, per list and 64 KiB in total; execution commands redacted | None needed. Note: repository-specific extra secret patterns (commit rule) are not applied to checkpoints |
+| Schema and the previous image | Idempotent `CREATE … IF NOT EXISTS`, own advisory lock key, no row in `_sqlx_migrations`; FKs only to repositories (cascade) and users (never deleted by the server); the S4 image never reads the table | Rollback = previous image, no restore |
+
 ## Tests (this Mac, macOS arm64, 2026-12-13)
 
 New focused suite [tests/handoff.rs](../cli/crates/fullrepo-server/tests/handoff.rs) (`harness = false`, the real native
@@ -122,10 +141,10 @@ agent in process, real commands, two AI tokens of one user as two clients):
 | Test (brief scenario) | Result |
 | --- | --- |
 | `uncommitted_native_changes_are_handed_over_and_conflicts_refused`: A edits a native session, runs a check, saves; B lists, resumes (`current`, changes `same`), reads the file, continues, saves v2 (author `Claude Code`); A's save from v1 → `checkpoint_conflict` with `currentVersion` 2 and the author in the message; a hand edit on the device → `workspace_changed` on save and `changed` with the exact path on read; files untouched by reads | ok (3.5 s) |
-| `a_branch_commit_is_handed_over_and_stale_checkpoints_are_detected`: commit on `ai/S5-2`, checkpoint without workspace; B commits → `advanced`, 1 commit with its message; v1 read after v2 → `superseded`, warning names the newer author; branch inherited by v2 | ok (2.4 s) |
+| `a_branch_commit_is_handed_over_and_stale_checkpoints_are_detected`: commit on `ai/S5-2`, checkpoint without workspace; B commits → `advanced`, 1 commit with its message; v1 read after v2 → `superseded`, warning names the newer author; branch inherited by v2; six parallel saves from v2 → one wins, five `checkpoint_conflict` with `currentVersion` 3; `provenance` present | ok (5.0 s) |
 | `running_interrupted_and_lost_executions_are_reported_never_repeated`: running command auto-added, B sees `running` + "do not start it again", then `completed`; an execution started after the checkpoint is flagged; agent stop → `interrupted`; device crash + lease end → `lost`, device offline → workspace `unknown`; every command ran exactly once (files counted) | ok (11.9 s) |
 | `checkpoints_are_private_bounded_and_free_of_secrets`: another user with push: 404 on read, empty list, 404 for the owner's workspace and execution, own chain separate; task token bound to its task (save without taskRef, branch `ai/S5-5`, 404 for other tasks on read and list); `get_task` shows the checkpoint; AWS key → `secret_in_checkpoint`; 4001-char objective, 31 items, invalid taskRef refused | ok (3.8 s) |
-| `history_and_recovery_after_the_session_ended`: session destroyed → `unknown`; compared with a new session on the same project → `same` (uncommitted work still on the device); 3 versions paged 2 + 1 with authors; version 1 readable; version 9 → 404 | ok (2.6 s) |
+| `history_and_recovery_after_the_session_ended`: session destroyed → `unknown`; compared with a new session on the same project → `same` (uncommitted work still on the device); 3 versions paged 2 + 1 with authors; version 1 readable; version 9 → 404; a session on a newer base → `baseCommitChanged`, `changed`; session expired → `unknown` with reason `expired` | ok (2.9 s) |
 | `checkpoints_work_without_runners`: 45 tools listed including the three; `workspaceId` → `runners_disabled`; branch-only checkpoint `current` | ok (1.5 s) |
 
 Regression checks run (only what the change touches):
@@ -144,12 +163,13 @@ Linux host, unchanged code paths), the S4 browser tests and environments (unchan
 
 ## Cross-client acceptance
 
-Prepared: [deploy/s5-acceptance/CROSS-CLIENT-ACCEPTANCE.md](../deploy/s5-acceptance/CROSS-CLIENT-ACCEPTANCE.md). Client A
-(e.g. ChatGPT) starts task `S5-ACC-1` on the Mac (serve the announcement the S4 demo left at 404, with a check script),
-saves two checkpoints and leaves a check running; the owner edits a file by hand; client B (e.g. Claude Code), in a new
-conversation with only "continue my task S5-ACC-1", must find it, report freshness (the hand edit, the running command),
-keep the hand edit, finish and verify the work, and save version 3; A's stale save must fail with
-`checkpoint_conflict`. To be run separately after review and deploy.
+Prepared: [deploy/s5-acceptance/CROSS-CLIENT-ACCEPTANCE.md](../deploy/s5-acceptance/CROSS-CLIENT-ACCEPTANCE.md), disposable
+task `S5-ACC-1213` on project `s5-handoff-acc`. ChatGPT (A) creates `api/announcement.json` and `check.sh`, saves
+version 1, starts a 3.5-minute soak test and saves version 2 while it runs. The owner changes the announcement's message
+by hand. A second client (B, e.g. Claude Code), told only "continue my task S5-ACC-1213", must report the checkpoint,
+the hand edit (`changed`, the path) and the running soak test, finish the priority work without starting the soak test
+again (`soak started` counted once) or losing the hand edit, and save version 3. A's later save from version 2 must fail
+with `checkpoint_conflict`. Run by the owner after the deploy.
 
 ## Limitations
 
@@ -166,6 +186,8 @@ keep the hand edit, finish and verify the work, and save version 3; A's stale sa
 - Runner online status is per server process (single-instance gateway, S2 limitation).
 - Commits since a checkpoint show the author's UID, not an e-mail.
 - Retention: expired checkpoints are invisible at once and deleted at the owner's next save; no separate job.
+- Repository-specific extra secret patterns of the commit rule are not applied to checkpoint summaries (only the
+  built-in ones).
 - `currentChangesHash` of a `workspace_changed` refusal is in the REST body only; over MCP, `get_checkpoint` or
   `get_workspace_changes` shows the current state.
 

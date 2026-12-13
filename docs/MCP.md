@@ -179,6 +179,11 @@ fayl məzmunu saxlanmır. Müqavilə: [AI-CODING-S5-REPORT.md](AI-CODING-S5-REPO
 | `get_checkpoint` | `repo`, `taskRef`, `version?`, `workspaceId?` | Son (və ya verilən) versiya + indi yoxlanan `freshness`: `verdict` (`current`/`changed`/`unknown`), branch-da sonradan gələn commit-lər, workspace dəyişikliklərinin hash müqayisəsi və fərqli path-lər, hər execution-ın indiki statusu və nə etmək lazım olduğu (işləyirsə izləyin; `lost`/`interrupted` heç vaxt avtomatik təkrarlanmır), checkpoint-dən sonra başlanan execution-lar. `workspaceId` başqa sessiya ilə müqayisə edir (köhnə sessiya bitəndən sonra bərpa). Heç nəyi sıfırlamır, stash etmir, yenidən işə salmır. |
 | `list_checkpoints` | `repo`, `taskRef?`, `before?`, `limit?` (1-50, default 20) | `taskRef` olmadan hər task-ın son checkpoint-i; `taskRef` ilə versiyalar (tarixçə), `before`/`nextBefore` ilə səhifələmə. |
 
+**Checkpoint-i tez-tez saxlayın.** Hər mənalı mərhələdən sonra (fayllar yazıldı, test işlədi, uzun əmr başladı) yeni
+versiya saxlayın, yalnız işin sonunda yox: klient xəbərdarlıqsız dayana bilər (məsələn, istifadə limiti), və sonuncu
+checkpoint nə qədər təzədirsə, növbəti klient o qədər az iş itirir. Hər cavabda `provenance` hansı hissəni kimin
+yazdığını deyir: `verified` (server, saxlananda), `summary` (AI, yalnız ölçü və sirr yoxlanılıb), `freshness` (server, indi).
+
 `get_task` cavabında çağıranın son checkpoint-i (`checkpoint`) də var. Checkpoint-lər 90 gün saxlanır.
 
 ### Reports

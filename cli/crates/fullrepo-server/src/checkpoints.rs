@@ -309,6 +309,9 @@ struct Row {
     expires_at: NaiveDateTime,
 }
 
+/// Who stands behind which part of a checkpoint, in every answer.
+const PROVENANCE: &str = "verified: recorded by the server at save time. summary: written by the AI client; the server checked only its size and secrets, not its truth. freshness: computed by the server now.";
+
 const COLUMNS: &str =
     "id,task_ref,version,branch,head_commit,workspace_id,verified,summary,token_id,
     actor_kind,agent,created_at,expires_at";
@@ -323,6 +326,7 @@ impl Row {
             "previousVersion":(self.version > 1).then_some(self.version - 1),
             "createdAt":api_date::format(self.created_at),"expiresAt":api_date::format(self.expires_at),
             "author":self.author(),
+            "provenance":PROVENANCE,
             "verified":self.verified,
             // Written by an AI client; the server checked only its size and secrets.
             "summary":self.summary})
@@ -341,8 +345,9 @@ impl Row {
             "branch":self.branch,"headCommit":self.head_commit,"workspaceId":self.workspace_id,
             "changedFiles":self.verified["workspace"]["changes"]["count"],
             "executions":self.verified["executions"].as_array().map_or(0, Vec::len),
-            "remaining":summary["remaining"].as_array().map_or(0, Vec::len),
-            "nextAction":next})
+            // From the AI-written summary.
+            "summary":{"remaining":summary["remaining"].as_array().map_or(0, Vec::len),
+                "nextAction":next}})
     }
 }
 
@@ -579,6 +584,7 @@ async fn list(
         .then(|| rows.last().map(|row| row.version))
         .flatten();
     Ok(Json(json!({"taskRef":task_ref,
+        "provenance":PROVENANCE,
         "checkpoints":rows.iter().map(Row::brief).collect::<Vec<_>>(),
         "nextBefore":next_before,"more":more})))
 }
@@ -729,16 +735,33 @@ async fn freshness(
         }
         Some(id) => match runners::handoff_workspace(state, repo, user, id).await {
             Ok(now) => {
-                let (status, differences, reason) =
+                let (mut status, differences, mut reason) =
                     compare_changes(&row.verified["workspace"]["changes"], &now["changes"]);
+                // Changes are relative to a workspace's base commit: equal lists over different
+                // bases are not the same files.
+                let base_before = &row.verified["workspace"]["source"]["commit"];
+                let base_changed =
+                    !row.verified["workspace"].is_null() && base_before != &now["source"]["commit"];
+                if base_changed && status == "same" {
+                    status = "changed";
+                    reason = Some(format!(
+                        "the workspace starts from commit {} instead of {}: compare the files themselves",
+                        now["source"]["commit"], base_before
+                    ));
+                }
                 match status {
                     "same" => {}
                     "changed" => {
                         changed = true;
-                        warnings.push(format!(
-                            "The workspace's uncommitted changes differ from the checkpoint ({} path(s)): keep them, read them with get_workspace_changes",
-                            differences.len()
-                        ));
+                        warnings.push(match &reason {
+                            Some(reason) if differences.is_empty() => format!(
+                                "The workspace's uncommitted changes cannot be matched with the checkpoint: {reason}"
+                            ),
+                            _ => format!(
+                                "The workspace's uncommitted changes differ from the checkpoint ({} path(s)): keep them, read them with get_workspace_changes",
+                                differences.len()
+                            ),
+                        });
                     }
                     _ => {
                         unknown = true;
@@ -751,6 +774,7 @@ async fn freshness(
                 json!({"id":id,"compared":if other_workspace.is_some() {"other"} else {"checkpoint"},
                     "status":now["status"],"device":now["device"],"source":now["source"],
                     "expiresAt":now["expiresAt"],"changes":status,"reason":reason,
+                    "baseCommitChanged":base_changed,
                     "checkpointChangesHash":row.verified["workspace"]["changes"]["hash"],
                     "currentChangesHash":now["changes"]["hash"],
                     "differences":differences})
@@ -768,6 +792,16 @@ async fn freshness(
 
     // Executions: as the runner gateway knows them now, and those started after the checkpoint.
     let mut executions = Vec::new();
+    if !state.config.fullrepo.runners.enabled
+        && row.verified["executions"]
+            .as_array()
+            .is_some_and(|list| !list.is_empty())
+    {
+        unknown = true;
+        warnings.push(
+            "Executions cannot be checked: workspaces are not enabled on this server now".into(),
+        );
+    }
     if state.config.fullrepo.runners.enabled {
         for before in row.verified["executions"].as_array().into_iter().flatten() {
             let Some(id) = before["id"].as_str() else {

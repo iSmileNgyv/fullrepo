@@ -617,7 +617,7 @@ static TOOLS: LazyLock<[Tool; 45]> = LazyLock::new(|| {
         write(
             read(
                 "save_checkpoint",
-                "Save where a task stands so any AI client can continue it without this conversation. The server records branch head, workspace, device, changed files (hashes) and executions; you add a short summary. expectedVersion: the latest version you read, 0 for the first; checkpoint_conflict means another client saved meanwhile. No secrets, logs or file contents: refer to commits, files, executions.",
+                "Save where a task stands after each milestone, not only at the end (a client can stop at any time, e.g. a usage limit), so any AI client can continue without this conversation. The server records branch head, workspace, device, changed files (hashes) and executions; you add a short summary. expectedVersion: the latest version you read, 0 for the first; checkpoint_conflict means another client saved meanwhile. No secrets, logs or file contents: refer to commits, files, executions.",
                 ("/checkpoints", None, &[], Shape::Json),
                 (
                     &["repo", "expectedVersion", "summary"],

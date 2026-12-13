@@ -53,7 +53,8 @@ const INSTRUCTIONS: &str = concat!(
     "- findings: list_findings, get_finding, report_finding, confirm_finding, update_finding_status\n",
     "- docs: write_doc, mark_doc_outdated. Reports: get_repo_stats, then write_report using only those numbers\n",
     "- task tokens: get_task_scope (your branch and writable paths), finish_task (end the task with a summary); get_task shows any task\n",
-    "- hand over or continue work across AI clients: save_checkpoint after each milestone; get_checkpoint (with freshness) to continue; ",
+    "- hand over or continue work across AI clients: save_checkpoint after every meaningful milestone (files written, tests run, ",
+    "a command started), not only at the end: a client can stop without warning; get_checkpoint (with freshness) to continue; ",
     "list_checkpoints for history. The user picks the client; trust freshness, not the old summary\n",
     "- automations: list_automation_runs, claim_automation_run, complete_automation_run",
 );

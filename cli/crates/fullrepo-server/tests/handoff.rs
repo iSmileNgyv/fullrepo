@@ -342,6 +342,47 @@ async fn a_branch_commit_is_handed_over_and_stale_checkpoints_are_detected() {
         "inherited from version 1"
     );
     assert_eq!(latest["freshness"]["verdict"], "current");
+    assert!(latest["provenance"]
+        .as_str()
+        .unwrap()
+        .contains("summary: written by the AI client"));
+
+    // Six clients save from version 2 at the same moment: exactly one wins, the others are told
+    // which version is current, and nothing is lost or duplicated.
+    let racers: Vec<_> = (0..6)
+        .map(|index| {
+            let client = client(&http, &repo, &format!("racer-{index}"));
+            tokio::task::spawn_blocking(move || {
+                client.result(
+                    "save_checkpoint",
+                    json!({"taskRef":"S5-2","expectedVersion":2,"summary":summary(&format!("racer {index}"))}),
+                )
+            })
+        })
+        .collect();
+    let mut won = 0;
+    for racer in racers {
+        let answer = racer.await.unwrap();
+        let result = &answer["result"];
+        if result["isError"] == false {
+            won += 1;
+            assert_eq!(result["structuredContent"]["version"], 3);
+        } else {
+            assert_eq!(
+                result["structuredContent"]["error"], "checkpoint_conflict",
+                "{answer}"
+            );
+            assert_eq!(result["structuredContent"]["currentVersion"], 3);
+        }
+    }
+    assert_eq!(won, 1);
+    let history = a.call("list_checkpoints", json!({"taskRef":"S5-2"})).await;
+    assert_eq!(history["checkpoints"].as_array().unwrap().len(), 3);
+    assert!(history["provenance"].is_string());
+    assert!(history["checkpoints"][0]["summary"]["nextAction"]
+        .as_str()
+        .unwrap()
+        .starts_with("racer "));
 }
 
 /// A command still running when the next client arrives, one interrupted by an agent stop and one
@@ -640,11 +681,11 @@ async fn checkpoints_are_private_bounded_and_free_of_secrets() {
 /// The session ended (usage limit, the client gone, the TTL): the next client opens a new session on
 /// the same project and compares it with the checkpoint; history pages back to earlier versions.
 async fn history_and_recovery_after_the_session_ended() {
-    let (_server, http) = start(true).await;
+    let (server, http) = start(true).await;
     let repo = http.new_repo();
     let a = client(&http, &repo, "ChatGPT");
     let b = client(&http, &repo, "Gemini");
-    seed(&a).await;
+    let base = seed(&a).await;
     let mut device = Device::setup(&http, &repo.owner, &[&repo.key]).await;
     device.share("app", &repo.key, true, false, true);
     device.start();
@@ -721,6 +762,49 @@ async fn history_and_recovery_after_the_session_ended() {
         b.refused("get_checkpoint", json!({"taskRef":"S5-6","version":9}))
             .await,
         "checkpoint_not_found"
+    );
+
+    // The default branch moved on and a new session starts from the new commit: equal change
+    // lists over different bases are not reported as the same work.
+    a.call(
+        "commit_files",
+        json!({"branch":"main","expectedParentCommit":base,"message":"elsewhere",
+            "changes":[{"path":"NOTES.md","action":"upsert","content":"x\n"}]}),
+    )
+    .await;
+    let third = b.open(&device.id, "app").await;
+    let rebased = b
+        .call(
+            "get_checkpoint",
+            json!({"taskRef":"S5-6","workspaceId":third}),
+        )
+        .await;
+    evidence(
+        "new session on a newer base",
+        &rebased["freshness"]["workspace"],
+    );
+    assert_eq!(rebased["freshness"]["workspace"]["baseCommitChanged"], true);
+    assert_ne!(rebased["freshness"]["workspace"]["changes"], "same");
+    assert_eq!(rebased["freshness"]["verdict"], "changed");
+    assert!(rebased["freshness"]["defaultBranch"]["moved"] == true);
+
+    // The checkpoint's session expired (TTL): unknown, with the reason; nothing is touched.
+    sqlx::query("UPDATE fullrepo_workspaces SET expires_at=now() AT TIME ZONE 'UTC' - interval '1 minute' WHERE id=$1")
+        .bind(&second)
+        .execute(&server.state.pool)
+        .await
+        .unwrap();
+    let expired = checkpoint(&b, "S5-6").await;
+    evidence("session expired", &expired["freshness"]["workspace"]);
+    assert_eq!(expired["freshness"]["workspace"]["status"], "expired");
+    assert_eq!(expired["freshness"]["workspace"]["changes"], "unknown");
+    assert!(expired["freshness"]["workspace"]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("expired"));
+    assert_eq!(
+        expired["freshness"]["verdict"], "changed",
+        "main moved since version 3"
     );
     assert_eq!(device.stop().await, Exit::Stopped);
 }
