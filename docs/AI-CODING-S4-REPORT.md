@@ -1,6 +1,7 @@
 # AI Coding: S4 report, browser and visual development
 
-Date: 2026-12-13. Branch `feat/s4-browser` (worktree `../FullRepo-s4`). **Not merged, not deployed.** S5 not started.
+Date: 2026-12-13. Branch `feat/s4-browser` (worktree `../FullRepo-s4`), released as **0.3.0**; see
+[Final checks](#final-checks-before-deployment) and [Deployment](#deployment-2026-12-13). S5 not started.
 
 S4.0 was accepted after test C. An ordinary ChatGPT Plus conversation saw tool images returned as `content` (text and
 image blocks, no `outputSchema`, no `structuredContent`) at 480×320 and at 1280×800, and both answers were exact
@@ -20,7 +21,8 @@ read its console and network traffic, change the code and verify the result visu
 | Console errors and network requests, response bodies | Implemented, tested |
 | Reload and visual verification after code changes | Implemented, tested end to end |
 | Real ChatGPT acceptance scenario | **Prepared, not run**: [CHATGPT-ACCEPTANCE.md](../deploy/s4-acceptance/CHATGPT-ACCEPTANCE.md); needs a deploy you approve |
-| Linux device | Not tested (code is not macOS-specific; Chromium needs system libraries there) |
+| Linux device | Tested on Ubuntu 24.04 x86_64 (Playwright's image): install, all three engines, focused checks ([Final checks](#final-checks-before-deployment)) |
+| Engines: Chromium (default), Firefox, WebKit | Implemented through the same tools (`engine` on `browser_navigate`); Firefox does not start on macOS 27 ([limits](NATIVE-AGENT.md#browser-engine-limitations)) |
 | Browser for sandbox workspaces | Not built |
 
 ## How it works
@@ -138,8 +140,8 @@ The end-to-end test runs the acceptance scenario without a model, through MCP:
 Pictures returned by the MCP tools in that run: [deploy/s4-acceptance/evidence/](../deploy/s4-acceptance/evidence/)
 (desktop and mobile before and after, one element).
 
-Not tested: Linux and Intel macOS devices, headed mode, `tablet`, the `fill`/`type`/`select`/`check` actions end to end
-(the demo page has no form), sites that need `--browser-origin`, behaviour under a real ChatGPT conversation.
+Not tested in this first round (see [Final checks](#final-checks-before-deployment) for what followed): Intel macOS,
+headed mode, `tablet`, sites that need `--browser-origin`, behaviour under a real ChatGPT conversation.
 
 ## Acceptance in ChatGPT (owner, after a deploy you approve)
 
@@ -153,6 +155,53 @@ text or accessibility tree, so a correct description before reading the source s
 What the deploy involves: server image from this branch (no migration, no configuration change; 7 new tools, so the
 ChatGPT connector needs a **Refresh**), and `fr` from this branch on the Mac with `fr agent browser install`.
 
+## Final checks before deployment
+
+The owner asked for focused checks of the remaining gaps before deploying. They changed the design in one place.
+
+**The origin boundary had a hole, now closed.** Playwright's request routing does not see the later hops of a
+redirect. A page on loopback that redirected to another origin made that request; the guard after navigation left the
+page at once, but the request had gone out (counted by the test server). The driver now also gives the browser a proxy
+it must use for everything that is not loopback. The proxy runs inside the driver and lets through only listed origins,
+so redirect hops, subresources, frames, fetches and WebSockets of any origin are covered at the network level, for
+every engine. Request routing (for clear `blocked` log entries) and the guard after navigation stay as further lines.
+Subresources, which the first version deliberately did not restrict, are now restricted like everything else (a CDN
+must be listed with `--browser-origin`).
+
+**Engines.** On the owner's request, `browser_navigate` takes `engine` (`chromium` default, `firefox`, `webkit`); all
+other tools work unchanged with each. Profiles are per project and engine. Firefox and WebKit are installed only on
+request (`fr agent browser install --engine …`). No desktop browser is used or needed. No new MCP tool (still 69).
+
+New test `browser_forms_origin_boundary_redaction_cleanup_and_engines` (`tests/native.rs`, test application
+`tests/fixtures/browser-app.mjs`, which counts every request per host). It runs through MCP with the real agent:
+
+| Check | What is verified | macOS 27 arm64 | Linux x86_64 |
+| --- | --- | --- | --- |
+| Form actions | `fill`, `type` (key by key), `select`, `check`, `uncheck`, `click`, `wait`; the page's own result `name=Ada Lovelace;notes=hello there;plan=team;terms=yes` | pass | pass |
+| Origin boundary | Direct URL to another origin refused (`origin_not_allowed`); redirect out of loopback ends on `about:blank`; redirect within loopback works; image, script, iframe, fetch and WebSocket to the other origin blocked and logged; **the test server received 0 requests for the other origin**; the loopback WebSocket works | pass | pass |
+| Redaction | `Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `X-Session-Id`, `X-Auth-Token` → `[redacted]`; `token=` and `code=` query values redacted, `user=` kept; 7 planted secrets and a GitHub token absent from network, body and console answers and from the page text returned | pass | pass |
+| Cleanup and retention | Screenshot file 0600 in a 0700 directory; with idle and retention shortened to 4 s, the browser process ends and the screenshot is deleted by the agent's reaper; the next call opens it again; `fr agent end-sessions` and stopping the agent each end the browser process | pass | pass |
+| Engines | Same tools with `engine` webkit (macOS) and firefox + webkit (Linux): page, mobile viewport, picture; a profile per engine; an unknown engine is refused | WebKit pass; Firefox `browser_unavailable` (below) | Firefox pass, WebKit pass |
+
+Engine smoke tests at driver level (redirect, subresources, WebSockets, form, mobile picture), each engine and
+switching chromium → firefox → webkit → chromium in one session: all pass on Linux. On macOS Chromium and WebKit pass;
+Playwright 1.66's Firefox exits at start on macOS 27 ("Could not find profile folder", also when launched by Playwright
+alone and outside any sandbox), so FullRepo answers `browser_unavailable` there. WebKit sends even loopback traffic
+through the proxy and writes WebSocket upgrades as `GET ws://…`; the proxy handles both.
+
+Linux run: host `lifehub` (shared production host), run ID `frs4-20261213-b7k2`, only resources named after it, test
+container in the loopback-only network namespace of its own PostgreSQL container, as an unprivileged user, browsers in
+`mcr.microsoft.com/playwright:v1.66.0-noble` (pulled for the run and removed after). `fr agent browser install
+--engine chromium --engine firefox --engine webkit` worked there and `status` found all three. Afterwards the host's
+containers, images, volumes, networks and users were identical to before. Script:
+[run-linux.sh](../deploy/s4-acceptance/run-linux.sh); evidence:
+[evidence/linux/](../deploy/s4-acceptance/evidence/linux/). The demo-app test needs `python3`, which that image lacks;
+it ran on macOS only.
+
+Final runs on macOS at the merged commit: both browser tests pass (18 s, 45 s), the tool list test (69 tools, browser
+tools without `outputSchema`) passes, runner unit tests 24/24, server browser unit tests 2/2, clippy clean apart from
+the older `tests/native.rs` warning. Unrelated suites were not repeated, sandbox images not rebuilt.
+
 ## Limits and open points
 
 - Windows: `fr agent` is not built there (unchanged).
@@ -162,6 +211,9 @@ ChatGPT connector needs a **Refresh**), and `fr` from this branch on the Mac wit
 - Console and network keep the last 1000 entries each per browser, and bodies for the last 200 responses.
 - Mobile emulation is Chromium with a phone viewport, touch and user agent, not Safari.
 - Whether other clients forward MCP images to their model's vision is client-specific. Claude Code was not checked here.
+- Firefox does not start on macOS 27 with Playwright 1.66 (a Playwright/Firefox issue); Chromium and WebKit do.
+- A listed non-loopback origin goes through the driver's proxy; that forwarding path was not exercised (the test
+  environments have no network). Denial was tested.
 
 ## Files
 
