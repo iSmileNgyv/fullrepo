@@ -7,7 +7,9 @@
 // {"id":1,"ok":false,"code":"...","message":"..."}. The first request is "init".
 
 import { createInterface } from 'node:readline';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { createServer, request as httpRequest } from 'node:http';
+import { connect } from 'node:net';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -31,6 +33,8 @@ let playwright = null;
 let context = null;
 let page = null;
 let mode = null; // the viewport the context was created with
+let engine = 'chromium'; // the engine of the open context, or the next one
+const ENGINES = ['chromium', 'firefox', 'webkit'];
 let shots = 0;
 const consoleLog = [];
 const network = [];
@@ -65,7 +69,6 @@ const LOOPBACK = (host) =>
   host === 'localhost' ||
   host.endsWith('.localhost') ||
   host === '[::1]' ||
-  host === '0.0.0.0' ||
   /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
 
 /** Loopback always; other origins only when the device's owner listed them (or `*`). */
@@ -77,6 +80,10 @@ export function allowedUrl(text, origins) {
     return false;
   }
   if (url.href === 'about:blank') return true;
+  // A WebSocket belongs to the origin of the same host and port.
+  if (url.protocol === 'ws:' || url.protocol === 'wss:') {
+    return allowedUrl(text.replace(/^ws/i, 'http'), origins);
+  }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
   if (LOOPBACK(url.hostname)) return true;
   return origins.some((origin) => origin === '*' || origin === url.origin);
@@ -178,8 +185,23 @@ function track(target) {
   });
 }
 
-async function open(viewport) {
+async function open(viewport, wantedEngine) {
   const wanted = viewport || mode || { name: 'desktop', ...PRESETS.desktop };
+  if (wantedEngine && !ENGINES.includes(wantedEngine)) {
+    throw new Refusal('invalid_input', 'engine: chromium, firefox or webkit');
+  }
+  if (context && wantedEngine && wantedEngine !== engine) {
+    // Another engine: the same page in a browser of that engine, with its own profile.
+    const url = page.url();
+    await context.close().catch(() => {});
+    context = null;
+    engine = wantedEngine;
+    mode = wanted;
+    await launch();
+    if (url && url !== 'about:blank') await page.goto(url, { timeout: NAV_TIMEOUT }).catch(() => {});
+    return;
+  }
+  if (wantedEngine) engine = wantedEngine;
   if (context) {
     const sameKind =
       mode.isMobile === wanted.isMobile &&
@@ -205,23 +227,148 @@ async function open(viewport) {
   await launch();
 }
 
+// ------------------------------------------------------------------ network boundary
+
+// Chromium sends everything that is not loopback through this proxy, which lets through only the
+// origins the device's owner listed. Unlike request routing, it also sees every redirect hop,
+// WebSocket and connection a page makes, so nothing else leaves the browser.
+let proxy = null;
+
+function allowedHost(host, port, scheme) {
+  const origins = settings.origins;
+  // Some engines send loopback through the proxy too.
+  if (origins.includes('*') || LOOPBACK(host.toLowerCase())) return true;
+  const candidates = scheme ? [scheme] : ['https', 'http'];
+  return candidates.some((name) => {
+    const standard = (name === 'https' && port === 443) || (name === 'http' && port === 80);
+    return origins.includes(`${name}://${host}${standard ? '' : `:${port}`}`);
+  });
+}
+
+function startProxy() {
+  if (proxy) return proxy;
+  const server = createServer((request, response) => {
+    // Plain HTTP through the proxy: an absolute URL.
+    let url;
+    try {
+      url = new URL(request.url);
+    } catch {
+      response.writeHead(400).end();
+      return;
+    }
+    const port = Number(url.port) || 80;
+    if (url.protocol !== 'http:' || !allowedHost(url.hostname, port, 'http')) {
+      block('Connection', url.href);
+      response.writeHead(403, { 'Content-Type': 'text/plain' }).end('Blocked by FullRepo: not an allowed origin');
+      return;
+    }
+    const upstream = httpRequest(
+      { host: url.hostname, port, method: request.method, path: `${url.pathname}${url.search}`, headers: request.headers },
+      (answer) => {
+        response.writeHead(answer.statusCode, answer.headers);
+        answer.pipe(response);
+      },
+    );
+    upstream.on('error', () => response.destroy());
+    request.pipe(upstream);
+  });
+  // HTTPS, WSS and WS: a tunnel to host:port.
+  server.on('connect', (request, client, head) => {
+    const [host, portText] = request.url.split(/:(?=\d+$)/);
+    const port = Number(portText) || 443;
+    const name = host.replace(/^\[|\]$/g, '');
+    if (!allowedHost(host, port, port === 443 ? 'https' : null)) {
+      block('Connection', `${port === 443 ? 'https' : 'http'}://${host}:${port}/`);
+      client.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+      return;
+    }
+    const upstream = connect(port, name, () => {
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head?.length) upstream.write(head);
+      upstream.pipe(client);
+      client.pipe(upstream);
+    });
+    upstream.on('error', () => client.destroy());
+    client.on('error', () => upstream.destroy());
+  });
+  // WebSocket as a plain HTTP upgrade (WebKit sends ws:// this way): passed on as it came.
+  server.on('upgrade', (request, client, head) => {
+    let url;
+    try {
+      url = new URL(request.url);
+    } catch {
+      client.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+      return;
+    }
+    const port = Number(url.port) || 80;
+    // WebKit writes the WebSocket's own URL (ws://...), others an http:// one.
+    if (!['http:', 'ws:'].includes(url.protocol) || !allowedHost(url.hostname, port, 'http')) {
+      block('WebSocket', url.href.replace(/^http/, 'ws'));
+      client.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+      return;
+    }
+    const upstream = connect(port, url.hostname.replace(/^\[|\]$/g, ''), () => {
+      const headers = [];
+      for (let i = 0; i < request.rawHeaders.length; i += 2) {
+        if (!/^proxy-/i.test(request.rawHeaders[i])) headers.push(`${request.rawHeaders[i]}: ${request.rawHeaders[i + 1]}`);
+      }
+      upstream.write(`${request.method} ${url.pathname}${url.search} HTTP/1.1\r\n${headers.join('\r\n')}\r\n\r\n`);
+      if (head?.length) upstream.write(head);
+      upstream.pipe(client);
+      client.pipe(upstream);
+    });
+    upstream.on('error', () => client.destroy());
+    client.on('error', () => upstream.destroy());
+  });
+  proxy = new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`));
+  });
+  return proxy;
+}
+
 async function launch() {
-  mkdirSync(settings.profileDir, { recursive: true, mode: 0o700 });
+  const profileDir = join(settings.profileDir, engine);
+  mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+  const type = playwright[engine];
+  if (!existsSync(type.executablePath())) {
+    throw new Refusal(
+      'browser_not_installed',
+      `${engine} is not installed on the device: its owner runs fr agent browser install --engine ${engine}`,
+    );
+  }
+  // Any origin allowed: nothing to guard at the network level.
+  const network = settings.origins.includes('*') ? {} : { proxy: { server: await startProxy() } };
   try {
-    context = await playwright.chromium.launchPersistentContext(settings.profileDir, {
+    context = await type.launchPersistentContext(profileDir, {
       headless: settings.headless,
       viewport: { width: mode.width, height: mode.height },
       deviceScaleFactor: mode.deviceScaleFactor,
-      isMobile: mode.isMobile,
+      // Firefox has no mobile emulation: phone size, touch and user agent only.
+      isMobile: engine === 'firefox' ? undefined : mode.isMobile,
       hasTouch: mode.hasTouch,
       userAgent: mode.isMobile ? MOBILE_AGENT : undefined,
       acceptDownloads: false,
       serviceWorkers: 'block',
+      ...network,
+      // Tests only: resolve names such as blocked.test to loopback inside this browser.
+      args: settings.hostRules && engine === 'chromium' ? [`--host-resolver-rules=${settings.hostRules}`] : [],
+      firefoxUserPrefs:
+        settings.hostRules && engine === 'firefox'
+          ? { 'network.dns.localDomains': settings.hostRules.replace(/^MAP (\S+) .*$/, '$1') }
+          : undefined,
     });
   } catch (error) {
     const text = String(error?.message || error);
-    if (/Executable doesn't exist|browserType\.launch/i.test(text) && /install/i.test(text)) {
-      throw new Refusal('browser_not_installed', 'Chromium for Playwright is missing on the device: run fr agent browser install');
+    if (/Executable doesn't exist|missing dependencies|Host system is missing/i.test(text)) {
+      throw new Refusal(
+        'browser_not_installed',
+        `${engine} cannot start on the device (${clip(text.split('\n')[0], 300)}): its owner runs fr agent browser install --engine ${engine}`,
+      );
+    }
+    if (/Failed to launch the browser process/i.test(text)) {
+      const reason = (text.match(/\[err\] (?!\*\*\*)(.*)/) || [])[1] || 'see browser/driver.log on the device';
+      throw new Refusal('browser_unavailable', `${engine} could not start on this device: ${clip(reason, 300)}. Use another engine (chromium is the default)`);
     }
     if (/ProcessSingleton|SingletonLock|profile.*in use|already running/i.test(text)) {
       throw new Refusal('browser_busy', 'Another session of this project has its browser open; close it there (browser_close) first');
@@ -230,23 +377,22 @@ async function launch() {
   }
   context.setDefaultTimeout(ACTION_TIMEOUT);
   context.setDefaultNavigationTimeout(NAV_TIMEOUT);
-  // Pages the AI opens or follows stay within the allowed origins.
+  // Every request of every page stays within the allowed origins: navigations (also after
+  // redirects), subresources, fetches, frames and WebSockets.
   await context.route('**/*', (route) => {
     const request = route.request();
-    if (
-      request.isNavigationRequest() &&
-      request.frame().parentFrame() === null &&
-      !allowedUrl(request.url(), settings.origins)
-    ) {
-      remember(consoleLog, {
-        seq: ++seq,
-        at: new Date().toISOString(),
-        level: 'blocked',
-        text: `Navigation to ${redactUrl(request.url())} blocked: not an allowed origin`,
-      });
-      return route.abort('blockedbyclient');
-    }
-    return route.fallback();
+    if (allowedUrl(request.url(), settings.origins)) return route.fallback();
+    let navigation = false;
+    try {
+      navigation = request.isNavigationRequest() && request.frame().parentFrame() === null;
+    } catch {}
+    block(navigation ? 'Navigation' : `Request (${request.resourceType()})`, request.url());
+    return route.abort('blockedbyclient');
+  });
+  await context.routeWebSocket(/.*/, (socket) => {
+    if (allowedUrl(socket.url(), settings.origins)) return socket.connectToServer();
+    block('WebSocket', socket.url());
+    return socket.close({ code: 1008, reason: 'Blocked by FullRepo: not an allowed origin' });
   });
   context.on('page', adopt);
   for (const existing of context.pages()) adopt(existing);
@@ -259,6 +405,22 @@ function adopt(opened) {
   watched.add(opened);
   watch(opened);
   track(opened);
+  // A second line: should a page ever arrive at another origin, it is left at once.
+  opened.on('framenavigated', (frame) => {
+    if (frame === opened.mainFrame() && !allowedUrl(frame.url(), settings.origins)) {
+      block('Page', frame.url());
+      opened.goto('about:blank').catch(() => {});
+    }
+  });
+}
+
+function block(what, url) {
+  remember(consoleLog, {
+    seq: ++seq,
+    at: new Date().toISOString(),
+    level: 'blocked',
+    text: `${what} to ${redactUrl(url)} blocked: not an allowed origin`,
+  });
 }
 
 async function current() {
@@ -274,6 +436,7 @@ async function state(extra = {}) {
   return {
     url: p ? redactUrl(p.url()) : null,
     title: p ? await p.title().catch(() => '') : null,
+    engine: context ? engine : null,
     viewport: mode ? { name: mode.name, width: mode.width, height: mode.height, mobile: mode.isMobile } : null,
     ...extra,
   };
@@ -390,6 +553,7 @@ const actions = {
       shotsDir: input.shotsDir,
       origins: input.origins || [],
       headless: input.headless !== false,
+      hostRules: typeof input.hostRules === 'string' ? input.hostRules : null,
     };
     try {
       const resolved = createRequire(join(input.moduleDir, 'package.json')).resolve('playwright');
@@ -408,7 +572,7 @@ const actions = {
         'Only loopback addresses (localhost, 127.0.0.1, [::1]) and origins the device owner allowed (fr agent share --browser-origin) can be opened',
       );
     }
-    await open(viewportOf(input.viewport));
+    await open(viewportOf(input.viewport), input.engine);
     const p = await current();
     const mark = seq;
     let response = null;
@@ -416,7 +580,7 @@ const actions = {
     if (input.url) response = await p.goto(input.url, { waitUntil });
     else if (input.back) response = await p.goBack({ waitUntil });
     else if (input.forward) response = await p.goForward({ waitUntil });
-    else if (input.reload || input.viewport) response = await p.reload({ waitUntil });
+    else if (input.reload || input.viewport || input.engine) response = await p.reload({ waitUntil });
     await settle(p);
     const result = await state({ status: response?.status() ?? null, ...since(mark) });
     if (input.screenshot) result.screenshot = await screenshot({ ...input, selector: undefined });

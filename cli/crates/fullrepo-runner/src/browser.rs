@@ -31,10 +31,21 @@ pub const PLAYWRIGHT_VERSION: &str = "1.66.0";
 const OPERATION: Duration = Duration::from_secs(23);
 /// Starting Node and loading Playwright.
 const START: Duration = Duration::from_secs(15);
-/// A browser nobody used for this long is closed.
+/// A browser nobody used for this long is closed (`FULLREPO_AGENT_BROWSER_IDLE_SECONDS`).
 pub const IDLE: Duration = Duration::from_secs(30 * 60);
-/// Screenshots kept on the device: deleted after a day, or earlier beyond this size (oldest first).
+/// Screenshots kept on the device: deleted after a day (`FULLREPO_AGENT_BROWSER_SHOT_RETENTION_SECONDS`),
+/// or earlier beyond this size (oldest first).
 const SHOT_RETENTION: Duration = Duration::from_secs(24 * 3600);
+
+/// The engines `fr agent browser install --engine` offers; chromium is the default.
+pub const ENGINES: [&str; 3] = ["chromium", "firefox", "webkit"];
+
+fn seconds_from_env(name: &str, default: Duration) -> Duration {
+    std::env::var(name)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .map_or(default, Duration::from_secs)
+}
 const SHOTS_BYTES: u64 = 512 * 1024 * 1024;
 /// The driver's environment comes from these variables of the agent's own; nothing else.
 const PASSED_ENV: [&str; 10] = [
@@ -302,7 +313,8 @@ impl Browsers {
         let init = json!({"op":"init","moduleDir":modules,
             "profileDir":self.state.join("profiles").join(project_name),
             "shotsDir":self.state.join("shots").join(session),
-            "origins":project.browser_origins,"headless":headless});
+            "origins":project.browser_origins,"headless":headless,
+            "hostRules":std::env::var("FULLREPO_AGENT_BROWSER_TEST_HOST_RULES").ok()});
         if let Err(error) = driver.request(init, START).await {
             driver.end();
             return Err(error);
@@ -326,16 +338,21 @@ impl Browsers {
 
     /// Closes idle browsers and deletes old screenshots.
     pub fn reap(&self) {
+        let idle = seconds_from_env("FULLREPO_AGENT_BROWSER_IDLE_SECONDS", IDLE);
         let idle: Vec<String> = lock(&self.drivers)
             .iter()
-            .filter(|(_, driver)| lock(&driver.used).elapsed() > IDLE)
+            .filter(|(_, driver)| lock(&driver.used).elapsed() > idle)
             .map(|(id, _)| id.clone())
             .collect();
         for id in idle {
             tracing::info!(session = id, "idle browser closed");
             self.close(&id);
         }
-        prune_shots(&self.state.join("shots"), SHOT_RETENTION, SHOTS_BYTES);
+        let retention = seconds_from_env(
+            "FULLREPO_AGENT_BROWSER_SHOT_RETENTION_SECONDS",
+            SHOT_RETENTION,
+        );
+        prune_shots(&self.state.join("shots"), retention, SHOTS_BYTES);
     }
 }
 

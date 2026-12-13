@@ -183,6 +183,7 @@ fn refusal(error: JobError) -> ApiError {
         // Browser (S4).
         "browser_not_installed" => (409, "browser_not_installed"),
         "browser_busy" => (409, "browser_busy"),
+        "browser_unavailable" => (409, "browser_unavailable"),
         "browser_closed" => (409, "browser_closed"),
         "browser_timeout" => (504, "browser_timeout"),
         "action_timeout" => (422, "action_timeout"),

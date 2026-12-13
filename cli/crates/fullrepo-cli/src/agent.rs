@@ -59,8 +59,12 @@ pub enum AgentCmd {
 
 #[derive(Debug, Subcommand)]
 pub enum BrowserCmd {
-    /// Install Playwright and its Chromium for the agent (needs Node.js 18 or later and npm)
-    Install,
+    /// Install Playwright and a browser engine for the agent (needs Node.js 18 or later and npm)
+    Install {
+        /// chromium (default), firefox or webkit; repeat for several
+        #[arg(long = "engine", value_parser = ["chromium", "firefox", "webkit"])]
+        engines: Vec<String>,
+    },
     /// Show whether Node.js, Playwright and Chromium are ready
     Status,
 }
@@ -733,7 +737,7 @@ fn status(out: &mut impl Write, dir: &Path, as_json: bool) -> anyhow::Result<i32
 /// `fr agent browser install|status`: Playwright and its Chromium in the agent's own directory
 /// (`browser/`), never in a project. Chromium itself goes to Playwright's shared download cache.
 fn browser_command(out: &mut impl Write, dir: &Path, action: BrowserCmd) -> anyhow::Result<i32> {
-    use fullrepo_runner::browser::{modules_dir, node_binary, PLAYWRIGHT_VERSION};
+    use fullrepo_runner::browser::{modules_dir, node_binary, ENGINES, PLAYWRIGHT_VERSION};
     let modules = modules_dir(dir);
     let node = node_binary();
     let installed = || {
@@ -771,28 +775,41 @@ fn browser_command(out: &mut impl Write, dir: &Path, action: BrowserCmd) -> anyh
                     .current_dir(&modules)
                     .args([
                         "-e",
-                        "const fs=require('fs');const p=require('playwright').chromium.executablePath();process.stdout.write(fs.existsSync(p)?p:'')",
+                        "const fs=require('fs');const p=require('playwright');for(const e of ['chromium','firefox','webkit']){const x=p[e].executablePath();console.log(e+' '+(fs.existsSync(x)?x:''))}",
                     ])
                     .output();
-                let path = probe
+                let text = probe
                     .ok()
-                    .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+                    .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
                     .unwrap_or_default();
-                let code = if path.is_empty() { 1 } else { 0 };
-                writeln!(
-                    out,
-                    "Chromium   : {}",
-                    if path.is_empty() {
+                let mut chromium = false;
+                for engine in ENGINES {
+                    let path = text
+                        .lines()
+                        .find_map(|line| line.strip_prefix(&format!("{engine} ")))
+                        .unwrap_or_default()
+                        .trim();
+                    chromium |= engine == "chromium" && !path.is_empty();
+                    let label = format!("{}{}", engine[..1].to_uppercase(), &engine[1..]);
+                    let state = if !path.is_empty() {
+                        path.to_owned()
+                    } else if engine == "chromium" {
                         "missing: fr agent browser install".to_owned()
                     } else {
-                        path
-                    }
-                )?;
-                return Ok(code);
+                        format!(
+                            "not installed (optional: fr agent browser install --engine {engine})"
+                        )
+                    };
+                    writeln!(out, "{label:<11}: {state}")?;
+                }
+                return Ok(if chromium { 0 } else { 1 });
             }
             Ok(1)
         }
-        BrowserCmd::Install => {
+        BrowserCmd::Install { mut engines } => {
+            if engines.is_empty() {
+                engines.push("chromium".into());
+            }
             let node =
                 node.context("Node.js is missing: install Node.js 18 or later (and npm) first")?;
             let npm = node.with_file_name("npm");
@@ -824,18 +841,21 @@ fn browser_command(out: &mut impl Write, dir: &Path, action: BrowserCmd) -> anyh
                 .status()
                 .with_context(|| format!("Could not run {}", npm.display()))?;
             ensure!(status.success(), "npm install failed");
-            writeln!(out, "Installing Chromium for Playwright ...")?;
-            let status = std::process::Command::new(&node)
-                .current_dir(&modules)
-                .args(["node_modules/playwright/cli.js", "install", "chromium"])
-                .status()?;
-            ensure!(status.success(), "playwright install chromium failed");
+            for engine in &engines {
+                writeln!(out, "Installing {engine} for Playwright ...")?;
+                let status = std::process::Command::new(&node)
+                    .current_dir(&modules)
+                    .args(["node_modules/playwright/cli.js", "install", engine])
+                    .status()?;
+                ensure!(status.success(), "playwright install {engine} failed");
+            }
             if cfg!(target_os = "linux") {
                 writeln!(
                     out,
-                    "On Linux Chromium needs system libraries; if it does not start, run as administrator: \
-                     {}/node_modules/.bin/playwright install-deps chromium",
-                    modules.display()
+                    "On Linux the engines need system libraries; if one does not start, run as administrator: \
+                     {}/node_modules/.bin/playwright install-deps {}",
+                    modules.display(),
+                    engines.join(" ")
                 )?;
             }
             writeln!(

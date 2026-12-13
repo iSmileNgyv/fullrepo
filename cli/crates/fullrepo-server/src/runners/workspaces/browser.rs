@@ -33,6 +33,7 @@ const OPERATIONS: [(&str, &[&str]); 7] = [
             "back",
             "forward",
             "viewport",
+            "engine",
             "waitUntil",
             "screenshot",
             "fullPage",
@@ -212,6 +213,14 @@ fn check(op: &str, allowed: &[&str], body: Value) -> Result<Map<String, Value>> 
             return Err(ApiError::validation(
                 "url",
                 "An http or https URL, such as http://localhost:5173/",
+            ));
+        }
+    }
+    if let Some(engine) = fields.get("engine") {
+        if !matches!(engine.as_str(), Some("chromium" | "firefox" | "webkit")) {
+            return Err(ApiError::validation(
+                "engine",
+                "chromium, firefox or webkit",
             ));
         }
     }
