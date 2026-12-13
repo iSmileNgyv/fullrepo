@@ -102,6 +102,10 @@ pub struct Hub {
     epoch: AtomicU64,
     connections: Mutex<HashMap<String, Connection>>,
     pending: Mutex<HashMap<String, (String, oneshot::Sender<Answer>)>>,
+    /// O1: what a running batch needs and is never stored (env values, commands as given), and
+    /// the batches driven by this process.
+    batches: Mutex<HashMap<String, workspaces::BatchMemory>>,
+    drivers: Mutex<std::collections::HashSet<String>>,
 }
 
 type Answer = std::result::Result<Value, JobError>;
@@ -170,6 +174,8 @@ impl Hub {
             epoch: AtomicU64::new(0),
             connections: Mutex::default(),
             pending: Mutex::default(),
+            batches: Mutex::default(),
+            drivers: Mutex::default(),
         })
     }
 
@@ -1460,6 +1466,7 @@ pub async fn tick(state: &AppState) -> sqlx::Result<()> {
         );
     }
     withdraw(state).await?;
+    workspaces::resume_batches(state).await?;
     retain(state, false).await
 }
 
@@ -1620,6 +1627,13 @@ pub async fn retain(state: &AppState, force: bool) -> sqlx::Result<()> {
     .execute(&state.pool)
     .await?
     .rows_affected();
+    sqlx::query(&format!(
+        "DELETE FROM fullrepo_execution_batches WHERE status<>'running' AND finished_at < {before}"
+    ))
+    .bind(now())
+    .bind(days)
+    .execute(&state.pool)
+    .await?;
     sqlx::query("DELETE FROM fullrepo_runner_enrollments WHERE expires_at < $1 - interval '1 day'")
         .bind(now())
         .execute(&state.pool)

@@ -5,10 +5,13 @@
 //! be listed, searched, edited and deleted, and its changes against that commit are committed back
 //! through the same checks as any commit (`source`).
 
+mod batch;
 mod browser;
 mod listing;
 mod native;
 mod source;
+
+pub(super) use batch::{resume_batches, BatchMemory};
 
 use super::{new_id, offline, supported, LEASE_SECONDS};
 use crate::{
@@ -65,6 +68,12 @@ pub(super) fn routes() -> Router<AppState> {
         .route(&format!("{WORKSPACE}/changes"), get(source::changes))
         .route(&format!("{WORKSPACE}/commit"), post(source::commit))
         .route(&format!("{WORKSPACE}/executions"), post(start))
+        .route(&format!("{WORKSPACE}/batches"), post(batch::start))
+        .route("/api/repositories/{key}/batches/{id}", get(batch::read))
+        .route(
+            "/api/repositories/{key}/batches/{id}/cancel",
+            post(batch::cancel),
+        )
         .route(&format!("{WORKSPACE}/destroy"), post(destroy))
         .route(EXECUTION, get(execution))
         .route(&format!("{EXECUTION}/logs"), get(logs))
@@ -980,6 +989,9 @@ struct Execution {
     pty: bool,
     recovered_at: Option<NaiveDateTime>,
     output: Option<Value>,
+    /// O1: the batch this execution is a step of, and which step.
+    batch_id: Option<String>,
+    batch_step: Option<i32>,
 }
 
 impl Execution {
@@ -991,11 +1003,12 @@ impl Execution {
             "workingDirectory":self.working_directory,"network":self.network,
             "envNames":self.env_names,"networkUsage":self.network_usage,
             "pty":self.pty,"recovered":self.recovered_at.is_some(),"outputOnDevice":self.output,
-            "createdAt":api_date::format(self.created_at),"finishedAt":self.finished_at.map(api_date::format)})
+            "createdAt":api_date::format(self.created_at),"finishedAt":self.finished_at.map(api_date::format),
+            "batchId":self.batch_id,"batchStep":self.batch_step})
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct Start {
     command: String,
@@ -1010,6 +1023,8 @@ struct Start {
     max_output_bytes: Option<i64>,
     /// Native sessions: run in a terminal that takes input (`send_execution_input`).
     pty: Option<bool>,
+    /// O1: wait up to this many seconds (0-20) for the end and answer with its result.
+    wait_seconds: Option<i64>,
 }
 
 const MAX_ENV: usize = 64;
@@ -1059,85 +1074,140 @@ fn check_env(env: &serde_json::Map<String, Value>) -> Result<()> {
     Ok(())
 }
 
-async fn start(
-    State(state): State<AppState>,
-    Extension(user): Extension<User>,
-    Path((key, id)): Path<(String, String)>,
-    Input(input): Input<Start>,
-) -> Result<(StatusCode, Json<Value>)> {
-    check_key(input.idempotency_key.as_deref())?;
-    if input.command.trim().is_empty()
-        || input.command.len() > MAX_COMMAND_BYTES
-        || input.command.contains('\0')
-    {
-        return Err(ApiError::validation("command", "Use 1 to 16384 bytes"));
-    }
-    let timeout = input.timeout_seconds.unwrap_or(120);
-    if !(1..=native::MAX_TIMEOUT_SECONDS).contains(&timeout) {
-        return Err(ApiError::validation(
-            "timeoutSeconds",
-            "Use 1 to 600 seconds (86400 in a native session)",
-        ));
-    }
-    let directory = input.working_directory.unwrap_or_default();
-    if !directory.is_empty() {
-        check_path(&directory)
-            .map_err(|error| ApiError::new(400, "invalid_working_directory", error.to_string()))?;
-    }
-    let env = input.env.unwrap_or_default();
-    check_env(&env)?;
-    let network = input.network.unwrap_or_else(|| "none".into());
-    if !matches!(network.as_str(), "none" | "registries") {
-        return Err(ApiError::validation("network", "Use none or registries"));
-    }
-    let output_bytes = input.max_output_bytes.unwrap_or(1 << 20);
-    if !(1024..=1 << 20).contains(&output_bytes) {
-        return Err(ApiError::validation(
-            "maxOutputBytes",
-            "Use 1024 to 1048576",
-        ));
-    }
-    let (repo, workspace) = usable(&state, &user, &key, &id, Access::Push).await?;
-    let pty = input.pty == Some(true);
-    if workspace.profile == native::PROFILE {
-        native::check_exec(&state, &workspace, pty).await?;
-        if network != "none" {
-            return Err(ApiError::validation(
-                "network",
-                "A native session uses the device's own network; leave network out",
-            ));
+/// A command to start, checked against everything that does not depend on the workspace.
+struct StartSpec {
+    pub command: String,
+    pub timeout: i32,
+    pub directory: String,
+    /// Values go to the runner only; never stored.
+    pub env: serde_json::Map<String, Value>,
+    pub network: String,
+    pub output_bytes: i64,
+    pub pty: bool,
+    pub idempotency_key: Option<String>,
+}
+
+impl StartSpec {
+    /// The same checks, in the same order, as `start_execution` always made before it looked at
+    /// the workspace.
+    fn check(input: Start) -> Result<Self> {
+        let Start {
+            command,
+            timeout_seconds: timeout,
+            idempotency_key,
+            working_directory,
+            env,
+            network,
+            max_output_bytes,
+            pty,
+            wait_seconds: _,
+        } = input;
+        check_key(idempotency_key.as_deref())?;
+        if command.trim().is_empty() || command.len() > MAX_COMMAND_BYTES || command.contains('\0')
+        {
+            return Err(ApiError::validation("command", "Use 1 to 16384 bytes"));
         }
-    } else {
-        if timeout > MAX_TIMEOUT_SECONDS {
+        let timeout = timeout.unwrap_or(120);
+        if !(1..=native::MAX_TIMEOUT_SECONDS).contains(&timeout) {
             return Err(ApiError::validation(
                 "timeoutSeconds",
-                "Use 1 to 600 seconds",
+                "Use 1 to 600 seconds (86400 in a native session)",
             ));
         }
-        if pty {
+        let directory = working_directory.unwrap_or_default();
+        if !directory.is_empty() {
+            check_path(&directory).map_err(|error| {
+                ApiError::new(400, "invalid_working_directory", error.to_string())
+            })?;
+        }
+        let env = env.unwrap_or_default();
+        check_env(&env)?;
+        let network = network.unwrap_or_else(|| "none".into());
+        if !matches!(network.as_str(), "none" | "registries") {
+            return Err(ApiError::validation("network", "Use none or registries"));
+        }
+        let output_bytes = max_output_bytes.unwrap_or(1 << 20);
+        if !(1024..=1 << 20).contains(&output_bytes) {
             return Err(ApiError::validation(
-                "pty",
-                "Terminals exist only in native sessions",
+                "maxOutputBytes",
+                "Use 1024 to 1048576",
             ));
         }
+        Ok(Self {
+            command,
+            timeout,
+            directory,
+            env,
+            network,
+            output_bytes,
+            pty: pty == Some(true),
+            idempotency_key,
+        })
     }
-    if network == "registries" && workspace.network != "registries" {
-        return Err(ApiError::new(
-            403,
-            "network_not_allowed",
-            "This workspace was created without network access; create one with network \"registries\"",
-        ));
+
+    /// What the workspace allows: its backend, the device's project capabilities, its network.
+    async fn check_workspace(&self, state: &AppState, workspace: &Workspace) -> Result<()> {
+        if workspace.profile == native::PROFILE {
+            native::check_exec(state, workspace, self.pty).await?;
+            if self.network != "none" {
+                return Err(ApiError::validation(
+                    "network",
+                    "A native session uses the device's own network; leave network out",
+                ));
+            }
+        } else {
+            if self.timeout > MAX_TIMEOUT_SECONDS {
+                return Err(ApiError::validation(
+                    "timeoutSeconds",
+                    "Use 1 to 600 seconds",
+                ));
+            }
+            if self.pty {
+                return Err(ApiError::validation(
+                    "pty",
+                    "Terminals exist only in native sessions",
+                ));
+            }
+        }
+        if self.network == "registries" && workspace.network != "registries" {
+            return Err(ApiError::new(
+                403,
+                "network_not_allowed",
+                "This workspace was created without network access; create one with network \"registries\"",
+            ));
+        }
+        Ok(())
     }
-    let env_names: Vec<String> = env.keys().cloned().collect();
-    let mut tx = state.pool.begin().await?;
+}
+
+/// A step of a batch (O1): which batch and which position.
+#[derive(Clone, Copy)]
+struct BatchStep<'a> {
+    pub id: &'a str,
+    pub index: i32,
+}
+
+/// Records a new execution inside the caller's transaction: one start of this user at a time, the
+/// workspace still ready, the execution rate, the idempotency key, one running execution (or
+/// batch) per workspace. `Ok(None)`: not inserted (a repeat of the same request, or another
+/// execution running); the caller tells them apart after committing.
+async fn admit(
+    tx: &mut sqlx::PgConnection,
+    state: &AppState,
+    user: &User,
+    workspace: &Workspace,
+    spec: &StartSpec,
+    batch: Option<BatchStep<'_>>,
+) -> Result<Option<String>> {
+    let id = &workspace.id;
     // One start of this user at a time, so that the rate below is exact under concurrent calls.
-    crate::auth::lock_token_owner(&mut tx, user.user_id).await?;
+    crate::auth::lock_token_owner(&mut *tx, user.user_id).await?;
     // Destroying, withdrawing or expiring the workspace waits for this row lock, and this waits
     // for them: an execution is only ever added to a workspace that is still ready.
     let open: Option<bool> = sqlx::query_scalar(
         "SELECT status='ready' AND expires_at>$2 FROM fullrepo_workspaces WHERE id=$1 FOR SHARE",
     )
-    .bind(&id)
+    .bind(id)
     .bind(now())
     .fetch_optional(&mut *tx)
     .await?;
@@ -1161,8 +1231,8 @@ async fn start(
     let repeat: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM fullrepo_executions WHERE workspace_id=$1 AND idempotency_key=$2)",
     )
-    .bind(&id)
-    .bind(&input.idempotency_key)
+    .bind(id)
+    .bind(&spec.idempotency_key)
     .fetch_one(&mut *tx)
     .await?;
     if started >= rate && !repeat {
@@ -1172,72 +1242,91 @@ async fn start(
             format!("At most {rate} executions per minute; try again shortly"),
         ));
     }
+    // O1: between two steps of a batch nothing else starts in its workspace.
+    let batch_running: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM fullrepo_execution_batches
+                        WHERE workspace_id=$1 AND status='running' AND id IS DISTINCT FROM $2)",
+    )
+    .bind(id)
+    .bind(batch.map(|step| step.id))
+    .fetch_one(&mut *tx)
+    .await?;
+    if batch_running && !repeat {
+        return Err(ApiError::new(
+            409,
+            "execution_running",
+            "A batch is running in this workspace; wait for it or cancel it",
+        ));
+    }
     let execution = new_id("job");
     let inserted = sqlx::query(
         "INSERT INTO fullrepo_executions
            (id,workspace_id,runner_id,command,timeout_seconds,status,idempotency_key,lease_expires_at,created_at,
-            working_directory,network,env_names,pty)
-         VALUES ($1,$2,$3,$4,$5,'running',$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING",
+            working_directory,network,env_names,pty,batch_id,batch_step)
+         VALUES ($1,$2,$3,$4,$5,'running',$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT DO NOTHING",
     )
     .bind(&execution)
-    .bind(&id)
+    .bind(id)
     .bind(&workspace.runner_id)
     // Shown later to people and models: known credential shapes are not kept. The runner gets the
     // command as given.
-    .bind(crate::rules::redact_secrets(&input.command).as_ref())
-    .bind(timeout)
-    .bind(&input.idempotency_key)
+    .bind(crate::rules::redact_secrets(&spec.command).as_ref())
+    .bind(spec.timeout)
+    .bind(&spec.idempotency_key)
     .bind(now() + Duration::seconds(LEASE_SECONDS))
     .bind(now())
-    .bind((!directory.is_empty()).then_some(&directory))
-    .bind(&network)
-    .bind(&env_names)
-    .bind(pty)
+    .bind((!spec.directory.is_empty()).then_some(&spec.directory))
+    .bind(&spec.network)
+    .bind(spec.env.keys().cloned().collect::<Vec<String>>())
+    .bind(spec.pty)
+    .bind(batch.map(|step| step.id))
+    .bind(batch.map(|step| step.index))
     .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
-    if inserted.rows_affected() == 0 {
-        // The same request again, or another execution still running.
-        let known: Option<Execution> = sqlx::query_as(
-            "SELECT * FROM fullrepo_executions WHERE workspace_id=$1 AND idempotency_key=$2",
-        )
-        .bind(&id)
-        .bind(&input.idempotency_key)
-        .fetch_optional(&state.pool)
-        .await?;
-        return match known {
-            Some(known) => Ok((StatusCode::OK, Json(known.view()))),
-            None => Err(ApiError::new(
-                409,
-                "execution_running",
-                "An execution is running in this workspace; wait for it or cancel it",
-            )),
-        };
+    Ok((inserted.rows_affected() == 1).then_some(execution))
+}
+
+/// After the admission is committed: audit and hand the job to the runner. A runner that cannot
+/// take it ends the execution `failed` (it did not run).
+async fn dispatch(
+    state: &AppState,
+    user: &User,
+    repo: &Repository,
+    workspace: &Workspace,
+    execution: &str,
+    spec: &StartSpec,
+    batch: Option<BatchStep<'_>>,
+) -> Result<()> {
+    let env_names: Vec<&String> = spec.env.keys().collect();
+    let mut details = json!({"workspaceId":workspace.id,"executionId":execution,"runnerId":workspace.runner_id,
+        "network":spec.network,"envNames":env_names,"pty":spec.pty});
+    if let Some(step) = batch {
+        details["batchId"] = json!(step.id);
+        details["batchStep"] = json!(step.index);
     }
     audit::allowed(
         &state.pool,
-        &user,
+        user,
         Some(repo.id),
         "execution.start",
-        &execution,
-        json!({"workspaceId":id,"executionId":execution,"runnerId":workspace.runner_id,
-            "network":network,"envNames":env_names,"pty":pty}),
+        execution,
+        details,
     )
     .await;
-    let job = json!({"worktree_id":id,"command":input.command,"timeout_s":timeout,"cwd":directory,
-        "env":env,"network":network,"log_bytes":output_bytes,"pty":pty});
+    let job = json!({"worktree_id":workspace.id,"command":spec.command,"timeout_s":spec.timeout,
+        "cwd":spec.directory,"env":spec.env,"network":spec.network,"log_bytes":spec.output_bytes,"pty":spec.pty});
     if let Err(error) = state.runners.assign(
         &workspace.runner_id,
-        &id,
-        &execution,
+        &workspace.id,
+        execution,
         tool::EXEC,
         job,
         JOB_SECONDS,
     ) {
         let failed = super::finish(
-            &state,
+            state,
             &workspace.runner_id,
-            &execution,
+            execution,
             None,
             fullrepo_runner::protocol::Status::Failed,
             None,
@@ -1246,8 +1335,101 @@ async fn start(
         failed.await?;
         return Err(refusal(error));
     }
-    let row = find_execution(&state, &repo, &user, &execution).await?;
-    Ok((StatusCode::CREATED, Json(row.view())))
+    Ok(())
+}
+
+async fn start(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path((key, id)): Path<(String, String)>,
+    Input(input): Input<Start>,
+) -> Result<(StatusCode, Json<Value>)> {
+    let wait = input.wait_seconds.unwrap_or(0);
+    if !(0..=MAX_WAIT_SECONDS).contains(&wait) {
+        return Err(ApiError::validation("waitSeconds", "Use 0 to 20 seconds"));
+    }
+    let spec = StartSpec::check(input)?;
+    let (repo, workspace) = usable(&state, &user, &key, &id, Access::Push).await?;
+    spec.check_workspace(&state, &workspace).await?;
+    let mut tx = state.pool.begin().await?;
+    let admitted = admit(&mut tx, &state, &user, &workspace, &spec, None).await?;
+    tx.commit().await?;
+    let Some(execution) = admitted else {
+        // The same request again, or another execution still running.
+        let known: Option<Execution> = sqlx::query_as(
+            "SELECT * FROM fullrepo_executions WHERE workspace_id=$1 AND idempotency_key=$2",
+        )
+        .bind(&id)
+        .bind(&spec.idempotency_key)
+        .fetch_optional(&state.pool)
+        .await?;
+        return match known {
+            Some(known) => Ok((
+                StatusCode::OK,
+                Json(waited(&state, &repo, &user, known.id, wait).await?),
+            )),
+            None => Err(ApiError::new(
+                409,
+                "execution_running",
+                "An execution is running in this workspace; wait for it or cancel it",
+            )),
+        };
+    };
+    dispatch(&state, &user, &repo, &workspace, &execution, &spec, None).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(waited(&state, &repo, &user, execution, wait).await?),
+    ))
+}
+
+/// The execution's view, after waiting up to `wait` seconds for it to end (O1): a short command
+/// answers in the call that started it. With 0 it is the view as it is, as before.
+async fn waited(
+    state: &AppState,
+    repo: &Repository,
+    user: &User,
+    id: String,
+    wait: i64,
+) -> Result<Value> {
+    if wait == 0 {
+        return Ok(find_execution(state, repo, user, &id).await?.view());
+    }
+    let row = wait_for(state, repo, user, &id, wait).await?;
+    Ok(with_tail(state, row).await?)
+}
+
+/// Polls until the execution ends or `wait` seconds pass.
+async fn wait_for(
+    state: &AppState,
+    repo: &Repository,
+    user: &User,
+    id: &str,
+    wait: i64,
+) -> Result<Execution> {
+    let until = tokio::time::Instant::now() + Wait::from_secs(wait as u64);
+    loop {
+        let row = find_execution(state, repo, user, id).await?;
+        if row.status != "running" || tokio::time::Instant::now() >= until {
+            return Ok(row);
+        }
+        tokio::time::sleep(Wait::from_millis(300)).await;
+    }
+}
+
+/// The execution's view with the end of its output (`logTail`).
+async fn with_tail(state: &AppState, row: Execution) -> sqlx::Result<Value> {
+    let mut chunks: Vec<String> = sqlx::query_scalar(
+        "SELECT text FROM fullrepo_execution_logs WHERE execution_id=$1 ORDER BY seq DESC LIMIT 50",
+    )
+    .bind(&row.id)
+    .fetch_all(&state.pool)
+    .await?;
+    chunks.reverse();
+    let text = chunks.concat();
+    let skip = text.chars().count().saturating_sub(TAIL_CHARS);
+    let mut value = row.view();
+    value["logTail"] = json!(text.chars().skip(skip).collect::<String>());
+    Ok(value)
 }
 
 /// An execution in a workspace the caller may see.
@@ -1287,26 +1469,8 @@ async fn execution(
         return Err(ApiError::validation("waitSeconds", "Use 0 to 20 seconds"));
     }
     let repo = authorized(&state.pool, &user, &key, Access::Read).await?;
-    let until = tokio::time::Instant::now() + Wait::from_secs(wait as u64);
-    let row = loop {
-        let row = find_execution(&state, &repo, &user, &id).await?;
-        if row.status != "running" || tokio::time::Instant::now() >= until {
-            break row;
-        }
-        tokio::time::sleep(Wait::from_millis(300)).await;
-    };
-    let mut chunks: Vec<String> = sqlx::query_scalar(
-        "SELECT text FROM fullrepo_execution_logs WHERE execution_id=$1 ORDER BY seq DESC LIMIT 50",
-    )
-    .bind(&id)
-    .fetch_all(&state.pool)
-    .await?;
-    chunks.reverse();
-    let text = chunks.concat();
-    let skip = text.chars().count().saturating_sub(TAIL_CHARS);
-    let mut value = row.view();
-    value["logTail"] = json!(text.chars().skip(skip).collect::<String>());
-    Ok(Json(value))
+    let row = wait_for(&state, &repo, &user, &id, wait).await?;
+    Ok(Json(with_tail(&state, row).await?))
 }
 
 #[derive(Deserialize)]

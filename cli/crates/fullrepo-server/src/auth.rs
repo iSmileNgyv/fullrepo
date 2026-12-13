@@ -679,6 +679,66 @@ async fn revoke_token(
 }
 
 /// Minting and revocation share this lock so a new child cannot miss a concurrent revocation.
+/// The caller of a request that is carried out later (O1 batch steps), as they are now: `None` when
+/// the account is disabled or the token was revoked, expired or lost its parent. Permissions are
+/// then resolved from the database again, exactly as for a new request with that credential. A
+/// Keycloak token or web session cannot be re-validated later; for them only the account is.
+pub(crate) async fn reload_user(
+    pool: &PgPool,
+    user_id: i64,
+    token_id: Option<i64>,
+    auth_method: Via,
+    actor_kind: ActorKind,
+    agent: Option<String>,
+) -> sqlx::Result<Option<User>> {
+    let account: Option<(String, String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT user_uid,email,display_name,is_admin FROM fullrepo_users WHERE id=$1 AND is_active",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((user_uid, email, display_name, is_admin)) = account else {
+        return Ok(None);
+    };
+    let mut user = User {
+        user_id,
+        user_uid,
+        email,
+        display_name,
+        is_admin,
+        token_id,
+        credential_fingerprint: None,
+        token_name: None,
+        token_prefix: None,
+        actor_kind,
+        agent,
+        task_repository_id: None,
+        task_branch: None,
+        auth_method,
+    };
+    if let Some(token_id) = token_id {
+        let token: Option<(String, String, Option<i64>, Option<String>)> = sqlx::query_as(
+            "SELECT t.token_name,t.token_prefix,t.repository_id,t.task_branch FROM fullrepo_user_tokens t
+             WHERE t.id=$1 AND t.user_id=$2 AND NOT t.is_revoked AND (t.expires_at IS NULL OR t.expires_at > $3)
+               AND NOT EXISTS (SELECT 1 FROM fullrepo_token_lineage(t.parent_token_id)
+                               WHERE is_revoked OR expires_at <= $3)",
+        )
+        .bind(token_id)
+        .bind(user_id)
+        .bind(now())
+        .fetch_optional(pool)
+        .await?;
+        let Some((name, prefix, repository, branch)) = token else {
+            return Ok(None);
+        };
+        user.token_name = Some(name);
+        user.token_prefix = Some(prefix);
+        user.task_repository_id = repository;
+        user.task_branch = branch;
+    }
+    Ok(Some(user))
+}
+
 pub(crate) async fn lock_token_owner(conn: &mut PgConnection, user_id: i64) -> Result<()> {
     sqlx::query("SELECT id FROM fullrepo_users WHERE id=$1 FOR NO KEY UPDATE")
         .bind(user_id)
