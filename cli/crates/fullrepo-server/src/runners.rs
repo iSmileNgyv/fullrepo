@@ -1594,6 +1594,8 @@ async fn may_push(
         task_repository_id: task_token.map(|_| repo.id),
         task_branch: None,
         auth_method: Via::Pat,
+        auth_expires_at: None,
+        session_id: None,
     };
     let Ok(mut conn) = state.pool.acquire().await else {
         // Unknown is not withdrawn: the next round asks again.

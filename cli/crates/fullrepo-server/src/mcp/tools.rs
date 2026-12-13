@@ -1743,6 +1743,8 @@ mod tests {
             task_branch: None,
             task_repository_id: None,
             auth_method: crate::auth::Via::Bearer,
+            auth_expires_at: None,
+            session_id: None,
         };
         let coverage = json!({"pending":0,"skipped":{"binary":0,"tooLarge":0,"error":0},
             "skippedPaths":[],"maxFileBytes":1048576});

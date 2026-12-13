@@ -409,6 +409,8 @@ pub struct Runners {
     /// Native runners (S3.1, `fr agent`): sessions on devices' own directories, commands with the
     /// device account's permissions. Off: such sessions are refused.
     pub native_enabled: bool,
+    /// Absolute lifetime of a command batch in seconds (default 24 h); it never runs a step after it.
+    pub batch_max_lifetime_seconds: i64,
 }
 
 impl Default for Runners {
@@ -421,6 +423,7 @@ impl Default for Runners {
             max_executions_per_minute: 30,
             retention_days: 30,
             native_enabled: false,
+            batch_max_lifetime_seconds: 86_400,
         }
     }
 }
@@ -556,6 +559,7 @@ impl Config {
             "FULLREPO_RUNNERS_MAX_EXECUTIONS_PER_MINUTE" => config.fullrepo.runners.max_executions_per_minute,
             "FULLREPO_RUNNERS_RETENTION_DAYS" => config.fullrepo.runners.retention_days,
             "FULLREPO_RUNNERS_NATIVE_ENABLED" => config.fullrepo.runners.native_enabled,
+            "FULLREPO_RUNNERS_BATCH_MAX_LIFETIME_SECONDS" => config.fullrepo.runners.batch_max_lifetime_seconds,
             "FULLREPO_RELEASES_DOWNLOADS_REPOSITORY" => config.fullrepo.releases.downloads_repository,
             "FULLREPO_RELEASES_MAX_ASSET_BYTES" => config.fullrepo.releases.max_asset_bytes,
             "FULLREPO_RELEASES_MINIMUM_CLIENT" => config.fullrepo.releases.minimum_client,

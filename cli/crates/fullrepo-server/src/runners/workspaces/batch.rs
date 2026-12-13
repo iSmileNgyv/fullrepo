@@ -109,11 +109,15 @@ struct Batch {
     error: Option<String>,
     created_at: NaiveDateTime,
     finished_at: Option<NaiveDateTime>,
+    deadline_at: NaiveDateTime,
+    auth_expires_at: Option<NaiveDateTime>,
+    session_id: Option<i64>,
 }
 
 const BATCH: &str = "SELECT b.id,b.workspace_id,w.repository_id,p.repo_key::text AS repo_key,b.user_id,b.token_id,
         b.auth_method,b.actor_kind,b.agent,b.status,b.steps,b.env_names,b.output_bytes,b.current_step,
-        b.cancel_requested_at,b.error,b.created_at,b.finished_at
+        b.cancel_requested_at,b.error,b.created_at,b.finished_at,
+        coalesce(b.deadline_at,b.created_at + interval '24 hours') AS deadline_at,b.auth_expires_at,b.session_id
      FROM fullrepo_execution_batches b JOIN fullrepo_workspaces w ON w.id=b.workspace_id
      JOIN fullrepo_repositories p ON p.id=w.repository_id";
 
@@ -272,11 +276,18 @@ pub(super) async fn start(
         let batch = waited(&state, &repo, &user, &known, wait).await?;
         return Ok((StatusCode::OK, Json(batch)));
     }
+    let created = now();
+    let lifetime = state
+        .config
+        .fullrepo
+        .runners
+        .batch_max_lifetime_seconds
+        .max(1);
     let inserted = sqlx::query(
         "INSERT INTO fullrepo_execution_batches
            (id,workspace_id,user_id,token_id,auth_method,actor_kind,agent,status,steps,env_names,output_bytes,
-            idempotency_key,created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,'running',$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING",
+            idempotency_key,created_at,deadline_at,auth_expires_at,session_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,'running',$8,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT DO NOTHING",
     )
     .bind(&batch_id)
     .bind(&id)
@@ -289,7 +300,10 @@ pub(super) async fn start(
     .bind(&env_names)
     .bind(first.output_bytes as i32)
     .bind(&input.idempotency_key)
-    .bind(now())
+    .bind(created)
+    .bind(created + chrono::Duration::seconds(lifetime))
+    .bind(user.auth_expires_at)
+    .bind(user.session_id)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {
@@ -491,6 +505,14 @@ async fn tail(state: &AppState, execution: &str, lines: i64) -> sqlx::Result<Str
     Ok(text.chars().skip(skip).collect())
 }
 
+/// The code a batch ended with when it did not finish its steps: the leading word of `error`
+/// (`batch_expired`, `authorization_expired`, `authorization_revoked`, `step_not_allowed`, ...).
+fn end_reason(batch: &Batch) -> Option<&str> {
+    let error = batch.error.as_deref()?;
+    let code = error.split(':').next()?;
+    (!code.is_empty() && code.chars().all(|c| c.is_ascii_lowercase() || c == '_')).then_some(code)
+}
+
 async fn view(state: &AppState, batch: &Batch) -> sqlx::Result<Value> {
     let steps = batch.steps();
     let executions = step_executions(state, &batch.id).await?;
@@ -528,6 +550,7 @@ async fn view(state: &AppState, batch: &Batch) -> sqlx::Result<Value> {
     let mut value = json!({"id":batch.id,"workspaceId":batch.workspace_id,"status":batch.status,
         "currentStep":batch.current_step,"stepCount":steps.len(),"failedSteps":failed,"error":batch.error,
         "envNames":batch.env_names,"cancelRequested":batch.cancel_requested_at.is_some(),
+        "endReason":end_reason(batch),"deadlineAt":api_date::format(batch.deadline_at),
         "createdAt":api_date::format(batch.created_at),"finishedAt":batch.finished_at.map(api_date::format),
         "durationMs":batch.finished_at.map(|end| (end - batch.created_at).num_milliseconds()),
         "steps":list,"truncated":false});
@@ -588,6 +611,9 @@ enum Refusal {
     NotAllowed(String),
     /// Values that were only in memory are gone (the server restarted).
     MemoryLost,
+    /// The batch's lifetime or the caller's credential ended: no new step, ever (`batch_expired`,
+    /// `authorization_expired`, `authorization_revoked`).
+    Over(&'static str),
 }
 
 async fn drive(state: &AppState, id: &str) -> sqlx::Result<()> {
@@ -710,6 +736,18 @@ async fn drive(state: &AppState, id: &str) -> sqlx::Result<()> {
                     let error = format!("step_not_allowed: step {}: {reason}", index + 1);
                     end(state, &batch, "failed", Some(error)).await?;
                 }
+                Err(Refusal::Over(code)) => {
+                    let error = format!(
+                        "{code}: {}; step {} was not started",
+                        match code {
+                            "batch_expired" => "the batch reached its maximum lifetime",
+                            "authorization_expired" => "the caller's credential expired",
+                            _ => "the caller's credential was revoked",
+                        },
+                        index + 1
+                    );
+                    end(state, &batch, "failed", Some(error)).await?;
+                }
                 Err(Refusal::MemoryLost) => {
                     let error = format!(
                         "Step {} needs environment values or a command that are never stored, and the server restarted; it was not started",
@@ -731,6 +769,34 @@ async fn start_step(
     index: i32,
 ) -> sqlx::Result<std::result::Result<(), Refusal>> {
     let step = &steps[index as usize];
+    // The batch's row lock is taken first and held until the step is admitted: a cancellation waits
+    // for it and is seen by the check below, and the lifetime, the credential and the permissions
+    // are judged under it, immediately before the step is started.
+    let mut tx = state.pool.begin().await?;
+    let open: Option<bool> = sqlx::query_scalar(
+        "SELECT status='running' AND cancel_requested_at IS NULL AND current_step=$2
+         FROM fullrepo_execution_batches WHERE id=$1 FOR UPDATE",
+    )
+    .bind(&batch.id)
+    .bind(index)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if open != Some(true) {
+        return Ok(Ok(()));
+    }
+    if now() >= batch.deadline_at {
+        return Ok(Err(Refusal::Over("batch_expired")));
+    }
+    if let Some(code) = crate::auth::credential_ended(
+        &state.pool,
+        via_from(&batch.auth_method),
+        batch.auth_expires_at,
+        batch.session_id,
+    )
+    .await?
+    {
+        return Ok(Err(Refusal::Over(code)));
+    }
     let memory = lock(&state.runners.batches).get(&batch.id).cloned();
     let (command, env) = match memory {
         Some(memory) => (memory.commands[index as usize].clone(), memory.env),
@@ -794,20 +860,6 @@ async fn start_step(
     if let Err(error) = spec.check_workspace(state, &workspace).await {
         return refused(error);
     }
-    let mut tx = state.pool.begin().await?;
-    // Under the batch's row lock: a cancellation or another driver waits for this, and this sees
-    // theirs.
-    let open: Option<bool> = sqlx::query_scalar(
-        "SELECT status='running' AND cancel_requested_at IS NULL AND current_step=$2
-         FROM fullrepo_execution_batches WHERE id=$1 FOR UPDATE",
-    )
-    .bind(&batch.id)
-    .bind(index)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if open != Some(true) {
-        return Ok(Ok(()));
-    }
     let step_ref = BatchStep {
         id: &batch.id,
         index,
@@ -847,6 +899,24 @@ async fn start_step(
         Some(step_ref),
     )
     .await;
+    // A cancellation that came after the step was recorded but before its job was assigned found
+    // a job the runner did not know yet: send it again now that it does.
+    let cancelled: Option<bool> = sqlx::query_scalar(
+        "SELECT cancel_requested_at IS NOT NULL FROM fullrepo_execution_batches WHERE id=$1",
+    )
+    .bind(&batch.id)
+    .fetch_optional(&state.pool)
+    .await?;
+    if cancelled == Some(true) {
+        let job = JobRef {
+            job_id: execution.clone(),
+            attempt: 1,
+        };
+        let _ = state.runners.send(
+            &workspace.runner_id,
+            Message::JobCancel { job, reason: None },
+        );
+    }
     Ok(Ok(()))
 }
 

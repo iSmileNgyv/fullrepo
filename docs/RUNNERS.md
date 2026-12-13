@@ -227,6 +227,7 @@ key again. A key already used by any runner is refused.
 | `FULLREPO_RUNNERS_PREVIOUS_SIGNING_KEY` | empty | During a hub key rotation only |
 | `FULLREPO_RUNNERS_MAX_WORKSPACES_PER_USER` | 3 | Open workspaces per user |
 | `FULLREPO_RUNNERS_MAX_EXECUTIONS_PER_MINUTE` | 30 | Executions a user may start per minute |
+| `FULLREPO_RUNNERS_BATCH_MAX_LIFETIME_SECONDS` | 86400 | Absolute lifetime of a command batch |
 | `FULLREPO_RUNNERS_RETENTION_DAYS` | 30 | Finished executions, their logs and ended workspaces are deleted after this |
 
 The runner tables are created when the feature is on (idempotent `src/runners/schema.sql`), not by a numbered
@@ -256,6 +257,7 @@ cancellation and recovery. Nothing changes for runners or agents: steps arrive a
 | --- | --- |
 | Admission | The first step is admitted together with the batch: if the rate, the workspace or a running execution refuses it, no batch is created |
 | Before every step | The caller is loaded again (account active, token not revoked, expired or orphaned), then the same checks as `start_execution`: repository push permission, task-token workspace ownership, workspace ready, runner allowed and online, native project `exec` flag |
+| Lifetime and credential | A batch lives at most 24 h (`FULLREPO_RUNNERS_BATCH_MAX_LIFETIME_SECONDS`). No new step starts after that, after a Keycloak bearer's `exp`, or once the web session is gone or expired; the batch then ends `failed` with `endReason` `batch_expired`, `authorization_expired` or `authorization_revoked`. A step already running finishes. Tokens are never stored or refreshed |
 | Rate | Every step counts against `max-executions-per-minute`. A step the rate holds back (or a runner that is reconnecting) waits up to 60 s, then the batch fails with `execution_rate_limited` (or `runner_offline`); nothing that did not start is counted |
 | Exclusivity | One running batch per workspace; while it runs, `start_execution` and another `run_batch` in that workspace get `409 execution_running` |
 | Stop rule | A non-zero exit, refusal or timeout ends the batch `failed` unless the step has `continueOnError`; remaining steps are `skipped` |

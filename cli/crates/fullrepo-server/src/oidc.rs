@@ -45,6 +45,9 @@ pub struct Claims {
     pub scope: Option<Value>,
     #[serde(default)]
     pub azp: Option<String>,
+    /// Expiry (seconds since the epoch); validated by `validate_access`.
+    #[serde(default)]
+    pub exp: Option<i64>,
 }
 
 /// Who the token says the caller is.

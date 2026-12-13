@@ -87,6 +87,20 @@ Acceptance scenarios mapped to tests:
 - real containers were **not** run, because there is no container engine with the S3 images on this machine;
 - native batches ran with the real agent code.
 
+Authority-over-time follow-up (`--test workspaces o1_`: 13 passed, 0 failed; `--lib` 109 passed):
+
+| Test | Proves |
+| --- | --- |
+| `o1_bearer_expiry_stops_the_batch_between_steps_and_no_credential_is_stored` | real JWT `exp` kept; expiry between steps ends `authorization_expired`; the running step finishes; no JWT/PAT in views, batch/execution rows, audit |
+| `o1_web_session_expiry_and_revocation_stop_the_batch_between_steps` | valid session completes; row removed = `authorization_revoked`; expired = `authorization_expired` (session rows created in SQL) |
+| `o1_absolute_lifetime_blocks_new_steps_but_lets_the_running_step_finish` | 1 s lifetime: step 1 completes, step 2 skipped, `batch_expired` |
+| `o1_an_expired_batch_never_resumes_after_a_restart` | rows with a past deadline and a legacy row without one (25 h old) end `batch_expired`; nothing runs |
+| `o1_a_cancellation_during_the_step_transition_wins_over_the_next_step` | cancellation committed while the driver waits on the row lock: step 2 never starts |
+| existing `o1_revoked_tokens...`, `o1_cancellation...`, `o1_lost_steps...`, `o1_credentials...` | PAT/task-token revocation, scope, cancel, restart, redaction unchanged |
+
+Not covered: a real cookie login for the session case (the session id extraction in `authenticate_session` is one
+line, reviewed not tested), and log output scanning.
+
 ## 5. Benchmark (local, controlled)
 
 **Stack:**
@@ -140,12 +154,31 @@ Notes:
   - Stored commands are redacted.
   - Env values and commands as given exist only in memory, and are dropped when the batch ends.
   - Audit records the step count only.
-- **Finding: callers that cannot be re-validated.** For a Keycloak JWT or web-session caller, the server can only
-  re-check the account before later steps, not the token's expiry. The supervisor's `withdraw` has the same limit
-  today.
-  - A batch's lifetime is bounded only by its steps' timeouts (native: up to 20 × 24 h).
-  - Recommendation (small follow-up): cap the total batch lifetime, e.g. 24 h, or store the JWT expiry and refuse new
-    steps after it.
+- **Resolved: authority over time (follow-up).** Earlier a Keycloak JWT or web-session caller was only re-checked
+  for account status between steps, and a batch could live for 20 x 24 h. Now:
+  - **Absolute lifetime.** `deadline_at` is stored at creation (`fullrepo.runners.batch-max-lifetime-seconds`, env
+    `FULLREPO_RUNNERS_BATCH_MAX_LIFETIME_SECONDS`, default 86 400 = 24 h; tests use 1 s). It is checked before every
+    step, under the batch's row lock, also after a restart. Rows created before the column existed use
+    `created_at + 24 h`. An expired batch never resumes.
+  - **Keycloak bearer.** Only the token's `exp` is kept (`auth_expires_at`); the token is never stored, refreshed or
+    logged. No new step starts after it.
+  - **Web session.** Only the session row id (`session_id`, an identity column, not the cookie or its hash) is kept.
+    Before each step the row is looked up: gone (logout, revoked, drained by the supervisor) or `expires_at` passed.
+    Nothing is refreshed.
+  - **PAT and task tokens** are unchanged: `reload_user` (revocation, expiry, lineage, scope, ownership) plus
+    `usable`/`check_workspace`.
+  - **Terminal reasons.** Status `failed` (the status set is unchanged, so an older server can still read the row),
+    `error` starts with the code, and the view has `endReason`: `batch_expired`, `authorization_expired`,
+    `authorization_revoked` (besides the existing `step_not_allowed`, `execution_rate_limited`, `runner_offline`).
+  - **Running step at expiry.** A step already dispatched runs to its end or its own timeout, as a single execution
+    does when its token expires; only new steps are blocked. The worst case is one step beyond the deadline.
+  - **Order before dispatch.** The batch row is locked first (`FOR UPDATE`); cancel flag, current step, deadline,
+    credential, account/token, permissions and workspace are all judged under that lock, immediately before the step
+    is recorded. A cancellation waits for the lock and is seen; one that arrives after the step was recorded but
+    before its job was assigned is sent again once the runner knows the job.
+  - **Restart.** A step recorded but unreported stays uncertain: it is never started again (the unique
+    `(batch_id, batch_step)` index; lost/interrupted ends the batch). Completed steps stay completed.
+  - No raw tokens, cookies, refresh tokens or env credentials are written to batch rows, views or audit (tested).
 - **Approval semantics.** One confirmation now covers up to 20 commands. The full command list is in the tool
   arguments, so clients that show arguments show all of them. This reduces confirmations, as requested; it does not
   bypass a client's policy, and every command is still subject to FullRepo's server-side checks.
@@ -177,11 +210,24 @@ Notes:
 
 - **Schema:** additive DDL in `runners/schema.sql`, applied automatically at startup by `runners::prepare` (only when
   `runners.enabled`). Idempotent. No data migration.
-- **Rollback:** an older server ignores the new table and columns.
+- **Rollback:** an older server ignores the new table and columns (the follow-up adds three nullable columns
+  `deadline_at`, `auth_expires_at`, `session_id`; the old binary names its columns explicitly in every INSERT and
+  SELECT and the `status` CHECK is unchanged, so it reads and writes these rows; it does not enforce them).
   - Running batches then have no driver: their current step finishes normally, later steps never start, and the
     batch row stays `running` until a newer server resumes or ends it.
   - Deleting the table is not needed.
 - **Deployment:** server only. No agent, CLI or web release. No new configuration.
+
+### Rollback and deployment drain
+
+Before rolling back to a server without O1 (or to one without the follow-up), drain the batches:
+1. List running batches: `SELECT id,workspace_id,user_id,created_at,deadline_at FROM fullrepo_execution_batches WHERE status='running';`
+2. Cancel them (`cancel_execution` with `batchId`) or wait until they end; a batch is bounded by its step
+   timeouts and by the 24 h deadline.
+3. Only then switch binaries. The old binary has no driver, so a batch left `running` keeps its current step to the
+   end, never starts the next, and stays `running` (it blocks new batches/executions in that workspace) until a
+   newer server resumes it (an expired one then ends `batch_expired`) or the row is ended by hand.
+No data migration is needed in either direction.
 
 ## 9. Remaining limitations
 
@@ -189,7 +235,7 @@ Notes:
 - After a server restart, batches that used `env`, or a command that held a credential, end `interrupted` before
   their next step.
 - Step tails are ≤ 2,000 characters each and the view is ≤ 24 KiB; full output is through the existing log tools.
-- The JWT/session re-validation limit (§6).
+- A step running when the deadline or the credential ends is not interrupted (§6); it can overrun by its own timeout.
 - Not verified here: real sandbox containers, browser tests (skipped locally), MCP `2026-07-28`, and a real ChatGPT
   session (O12-lite).
 

@@ -114,6 +114,12 @@ pub struct User {
     #[serde(skip)]
     pub task_branch: Option<String>,
     pub auth_method: Via,
+    /// Keycloak bearer: the token's `exp` (not the token). Batches refuse new steps after it.
+    #[serde(skip)]
+    pub(crate) auth_expires_at: Option<NaiveDateTime>,
+    /// Web session: the session row id (not the cookie). Batches re-check the row before each step.
+    #[serde(skip)]
+    pub(crate) session_id: Option<i64>,
 }
 
 impl User {
@@ -217,12 +223,20 @@ pub async fn authenticate(
                 .unwrap_or("oauth");
             let mut user = provision(state, &identity, Via::Bearer).await?;
             user.credential_fingerprint = Some(Sha256::digest(token.as_bytes()).to_vec());
+            user.auth_expires_at = claims
+                .exp
+                .and_then(|exp| chrono::DateTime::from_timestamp(exp, 0))
+                .map(|time| time.naive_utc());
             user.actor_kind = ActorKind::Ai;
             user.agent = Some(agent.chars().take(100).collect());
             return Ok(user);
         }
         let mut user = provision(state, &identity, Via::Bearer).await?;
         user.credential_fingerprint = Some(Sha256::digest(token.as_bytes()).to_vec());
+        user.auth_expires_at = claims
+            .exp
+            .and_then(|exp| chrono::DateTime::from_timestamp(exp, 0))
+            .map(|time| time.naive_utc());
         return Ok(user);
     }
     if !scheme.eq_ignore_ascii_case("basic") {
@@ -282,6 +296,8 @@ async fn authenticate_token(
                     task_repository_id: candidate.repository_id,
                     task_branch: candidate.task_branch,
                     auth_method: Via::Pat,
+                    auth_expires_at: None,
+                    session_id: None,
                 });
             }
         }
@@ -410,6 +426,8 @@ pub async fn provision(state: &AppState, identity: &Identity, via: Via) -> Resul
         task_repository_id: None,
         task_branch: None,
         auth_method: via,
+        auth_expires_at: None,
+        session_id: None,
     })
 }
 
@@ -715,6 +733,8 @@ pub(crate) async fn reload_user(
         task_repository_id: None,
         task_branch: None,
         auth_method,
+        auth_expires_at: None,
+        session_id: None,
     };
     if let Some(token_id) = token_id {
         let token: Option<(String, String, Option<i64>, Option<String>)> = sqlx::query_as(
@@ -737,6 +757,39 @@ pub(crate) async fn reload_user(
         user.task_branch = branch;
     }
     Ok(Some(user))
+}
+
+/// Whether the credential of a batch's caller still carries (O1). `None`: it does. Otherwise the
+/// terminal reason. Tokens are never refreshed and never stored: a Keycloak bearer is judged by the
+/// `exp` kept when the batch started, a web session by its server-side row (found by id, not by
+/// cookie), a PAT or task token by `reload_user`.
+pub(crate) async fn credential_ended(
+    pool: &PgPool,
+    auth_method: Via,
+    auth_expires_at: Option<NaiveDateTime>,
+    session_id: Option<i64>,
+) -> sqlx::Result<Option<&'static str>> {
+    match auth_method {
+        Via::Pat => Ok(None),
+        Via::Bearer => Ok(auth_expires_at
+            .is_some_and(|expires| expires <= now())
+            .then_some("authorization_expired")),
+        Via::Session => {
+            let Some(id) = session_id else {
+                return Ok(Some("authorization_revoked"));
+            };
+            let expires: Option<NaiveDateTime> =
+                sqlx::query_scalar("SELECT expires_at FROM fullrepo_sessions WHERE id=$1")
+                    .bind(id)
+                    .fetch_optional(pool)
+                    .await?;
+            Ok(match expires {
+                None => Some("authorization_revoked"),
+                Some(expires) if expires <= now() => Some("authorization_expired"),
+                Some(_) => None,
+            })
+        }
+    }
 }
 
 pub(crate) async fn lock_token_owner(conn: &mut PgConnection, user_id: i64) -> Result<()> {

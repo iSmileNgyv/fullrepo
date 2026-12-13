@@ -532,6 +532,8 @@ mod tests {
             task_branch: None,
             task_repository_id: Some(3),
             auth_method: crate::auth::Via::Pat,
+            auth_expires_at: None,
+            session_id: None,
         };
         for (name, value, body, status) in [
             (

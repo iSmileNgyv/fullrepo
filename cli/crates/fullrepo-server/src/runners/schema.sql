@@ -154,6 +154,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS execution_batches_idempotency_idx
     ON fullrepo_execution_batches (workspace_id, idempotency_key);
 CREATE INDEX IF NOT EXISTS execution_batches_finished_idx
     ON fullrepo_execution_batches (finished_at) WHERE finished_at IS NOT NULL;
+-- O1 follow-up: absolute lifetime and the caller's non-secret credential expiry. Never a token or cookie.
+ALTER TABLE fullrepo_execution_batches ADD COLUMN IF NOT EXISTS deadline_at timestamp;
+ALTER TABLE fullrepo_execution_batches ADD COLUMN IF NOT EXISTS auth_expires_at timestamp; -- bearer `exp`
+ALTER TABLE fullrepo_execution_batches ADD COLUMN IF NOT EXISTS session_id bigint;         -- web session row id
 ALTER TABLE fullrepo_executions ADD COLUMN IF NOT EXISTS batch_id varchar(40);
 ALTER TABLE fullrepo_executions ADD COLUMN IF NOT EXISTS batch_step integer;
 -- A step is started at most once, whatever restarts or repeats happen.

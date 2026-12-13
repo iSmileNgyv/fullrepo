@@ -5977,3 +5977,330 @@ async fn o1_credentials_and_environment_values_are_not_stored() {
     }
     server.close().await;
 }
+
+// ------------------------------------------------------------------ O1 follow-up: authority over time
+
+async fn batch_error(pool: &sqlx::PgPool, id: &str) -> String {
+    sqlx::query_scalar("SELECT coalesce(error,'') FROM fullrepo_execution_batches WHERE id=$1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Starts `sleep 1200` + `echo after` as a PAT caller and returns the batch id once step 1 runs.
+async fn two_step_batch(client: &Mcp, workspace: &str, key: &str) -> String {
+    let batch = client
+        .call(
+            "run_batch",
+            json!({"workspaceId":workspace,"steps":steps(&["sleep 1200","echo after"]),
+                "idempotencyKey":key}),
+        )
+        .await;
+    batch["id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn o1_bearer_expiry_stops_the_batch_between_steps_and_no_credential_is_stored() {
+    let (server, http, repo, client, runner, workspace) = batch_setup(|_| {}).await;
+    let pool = &server.state.pool;
+    let jwt = repo.owner.access.clone();
+    // A real Keycloak bearer starts the batch (REST): only its `exp` is kept.
+    let started = blocking({
+        let (http, repo, workspace) = (http.clone(), repo.clone(), workspace.clone());
+        move || {
+            http.req(
+                "POST",
+                &format!("/api/repositories/{}/workspaces/{workspace}/batches", repo.key),
+            )
+            .auth(&repo.owner.jwt())
+            .json(&json!({"idempotencyKey":"bearer","steps":steps(&["sleep 1200","echo after expiry"])}))
+            .send()
+            .expect(201)
+            .json()
+        }
+    })
+    .await;
+    let id = started["id"].as_str().unwrap().to_owned();
+    let (method, expires, session, deadline, created): (
+        String,
+        Option<chrono::NaiveDateTime>,
+        Option<i64>,
+        chrono::NaiveDateTime,
+        chrono::NaiveDateTime,
+    ) = sqlx::query_as(
+        "SELECT auth_method,auth_expires_at,session_id,deadline_at,created_at
+         FROM fullrepo_execution_batches WHERE id=$1",
+    )
+    .bind(&id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(method, "bearer");
+    assert_eq!(session, None);
+    let left = (expires.expect("the bearer's exp") - created).num_seconds();
+    assert!((3000..=3700).contains(&left), "exp kept: {left}");
+    assert_eq!((deadline - created).num_hours(), 24, "default lifetime");
+    // The token expires while step 1 runs: it finishes, step 2 never starts.
+    sqlx::query("UPDATE fullrepo_execution_batches SET auth_expires_at=(now() AT TIME ZONE 'UTC')-interval '1 second' WHERE id=$1")
+        .bind(&id).execute(pool).await.unwrap();
+    eventually("the batch stops", || async {
+        batch_status(pool, &id).await != "running"
+    })
+    .await;
+    assert_eq!(batch_status(pool, &id).await, "failed");
+    assert!(batch_error(pool, &id)
+        .await
+        .starts_with("authorization_expired:"));
+    let view = client.call("get_batch", json!({"batchId":id})).await;
+    assert_eq!(view["endReason"], "authorization_expired", "{view}");
+    assert_eq!(
+        view["steps"][0]["status"], "completed",
+        "a running step finishes"
+    );
+    assert_eq!(view["steps"][1]["status"], "skipped");
+    assert!(!runner.commands().iter().any(|c| c == "echo after expiry"));
+    // No credential in the API views, the batch rows, the executions or the audit trail.
+    let secrets = [jwt, client.token.clone()];
+    let mut texts = vec![started.to_string(), view.to_string()];
+    texts.extend(
+        sqlx::query_scalar::<_, String>(
+            "SELECT row_to_json(b)::text FROM fullrepo_execution_batches b
+             UNION ALL SELECT row_to_json(e)::text FROM fullrepo_executions e
+             UNION ALL SELECT details::text FROM fullrepo_audit_events",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap(),
+    );
+    for text in &texts {
+        for secret in &secrets {
+            assert!(!text.contains(secret.as_str()), "a credential leaked");
+        }
+    }
+    server.close().await;
+}
+
+#[tokio::test]
+async fn o1_web_session_expiry_and_revocation_stop_the_batch_between_steps() {
+    let (server, _http, _repo, client, runner, workspace) = batch_setup(|_| {}).await;
+    let pool = &server.state.pool;
+    let user_id: i64 = sqlx::query_scalar("SELECT user_id FROM fullrepo_workspaces WHERE id=$1")
+        .bind(&workspace)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    // Valid session: the batch completes. Then one revoked (row gone) and one expired.
+    for (case, expected) in [
+        ("valid", None),
+        ("revoked", Some("authorization_revoked")),
+        ("expired", Some("authorization_expired")),
+    ] {
+        let session: i64 = sqlx::query_scalar(
+            "INSERT INTO fullrepo_sessions (token_hash,user_id,access_expires_at,created_at,expires_at)
+             VALUES ($1,$2,now() AT TIME ZONE 'UTC'+interval '1 hour',now() AT TIME ZONE 'UTC',
+                     now() AT TIME ZONE 'UTC'+interval '1 hour') RETURNING id",
+        )
+        .bind(format!("{case}-{}", uuid_like()))
+        .bind(user_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let id = two_step_batch(&client, &workspace, case).await;
+        sqlx::query(
+            "UPDATE fullrepo_execution_batches SET auth_method='session',session_id=$2 WHERE id=$1",
+        )
+        .bind(&id)
+        .bind(session)
+        .execute(pool)
+        .await
+        .unwrap();
+        match case {
+            "revoked" => {
+                sqlx::query("DELETE FROM fullrepo_sessions WHERE id=$1")
+                    .bind(session)
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            }
+            "expired" => {
+                sqlx::query("UPDATE fullrepo_sessions SET expires_at=(now() AT TIME ZONE 'UTC')-interval '1 second' WHERE id=$1")
+                    .bind(session).execute(pool).await.unwrap();
+            }
+            _ => {}
+        }
+        eventually("the batch ends", || async {
+            batch_status(pool, &id).await != "running"
+        })
+        .await;
+        match expected {
+            None => assert_eq!(batch_status(pool, &id).await, "completed"),
+            Some(code) => {
+                assert_eq!(batch_status(pool, &id).await, "failed", "{case}");
+                assert!(batch_error(pool, &id)
+                    .await
+                    .starts_with(&format!("{code}:")));
+            }
+        }
+        let after = runner
+            .commands()
+            .iter()
+            .filter(|c| *c == "echo after")
+            .count();
+        assert_eq!(
+            after, 1,
+            "{case}: only the valid session ran its second step"
+        );
+    }
+    server.close().await;
+}
+
+fn uuid_like() -> String {
+    format!(
+        "{:x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    )
+}
+
+#[tokio::test]
+async fn o1_absolute_lifetime_blocks_new_steps_but_lets_the_running_step_finish() {
+    let (server, _http, _repo, client, runner, workspace) =
+        batch_setup(|config| config.fullrepo.runners.batch_max_lifetime_seconds = 1).await;
+    let pool = &server.state.pool;
+    let id = two_step_batch(&client, &workspace, "short").await;
+    eventually("the batch ends", || async {
+        batch_status(pool, &id).await != "running"
+    })
+    .await;
+    assert_eq!(batch_status(pool, &id).await, "failed");
+    assert!(batch_error(pool, &id).await.starts_with("batch_expired:"));
+    let view = client.call("get_batch", json!({"batchId":id})).await;
+    assert_eq!(view["endReason"], "batch_expired");
+    assert_eq!(
+        view["steps"][0]["status"], "completed",
+        "step 1 ran to its end"
+    );
+    assert_eq!(view["steps"][1]["status"], "skipped");
+    assert!(!runner.commands().iter().any(|c| c == "echo after"));
+    server.close().await;
+}
+
+#[tokio::test]
+async fn o1_an_expired_batch_never_resumes_after_a_restart() {
+    let (server, _http, _repo, client, runner, workspace) = batch_setup(|_| {}).await;
+    let pool = &server.state.pool;
+    let (user_id, runner_id): (i64, String) =
+        sqlx::query_as("SELECT user_id,runner_id FROM fullrepo_workspaces WHERE id=$1")
+            .bind(&workspace)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let steps_json = |id: &str| {
+        json!([
+            {"name":"a","command":format!("echo {id}-a"),"sensitive":false,"workingDirectory":null,
+             "timeoutSeconds":60,"continueOnError":false,"tailLines":20},
+            {"name":"b","command":format!("echo {id}-b"),"sensitive":false,"workingDirectory":null,
+             "timeoutSeconds":60,"continueOnError":false,"tailLines":20}])
+    };
+    // One row with an explicit deadline in the past, one old row without a deadline (created before
+    // the column existed, 25 h ago): neither resumes; a row with a future deadline does.
+    for (id, created, deadline) in [
+        ("bat_x1", "26 hours", Some("1 hour")),
+        ("bat_x2", "25 hours", None),
+    ] {
+        sqlx::query(&format!(
+            "INSERT INTO fullrepo_execution_batches (id,workspace_id,user_id,token_id,auth_method,actor_kind,agent,
+                 status,steps,env_names,output_bytes,current_step,idempotency_key,created_at,deadline_at)
+             VALUES ($1,$2,$3,NULL,'pat','human',NULL,'running',$4,NULL,1048576,1,$1,
+                 now() AT TIME ZONE 'UTC'-interval '{created}',{})",
+            deadline.map_or("NULL".to_owned(), |d| format!("now() AT TIME ZONE 'UTC'-interval '{d}'"))
+        ))
+        .bind(id)
+        .bind(&workspace)
+        .bind(user_id)
+        .bind(steps_json(id))
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO fullrepo_executions (id,workspace_id,runner_id,command,timeout_seconds,status,exit_code,
+                 lease_expires_at,created_at,finished_at,batch_id,batch_step)
+             VALUES ($1,$2,$3,$4,60,'completed',0,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC',
+                     now() AT TIME ZONE 'UTC',$5,0)",
+        )
+        .bind(format!("job_{id}"))
+        .bind(&workspace)
+        .bind(&runner_id)
+        .bind(format!("echo {id}-a"))
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+        // The "restart": the supervisor finds the running row and gives it a driver.
+        fullrepo_server::runners::tick(&server.state).await.unwrap();
+        eventually("the expired batch ends", || async {
+            batch_status(pool, id).await != "running"
+        })
+        .await;
+        assert_eq!(batch_status(pool, id).await, "failed", "{id}");
+        assert!(
+            batch_error(pool, id).await.starts_with("batch_expired:"),
+            "{id}"
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(
+        !runner.commands().iter().any(|c| c.contains("bat_x")),
+        "nothing of an expired batch runs: {:?}",
+        runner.commands()
+    );
+    let _ = client;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn o1_a_cancellation_during_the_step_transition_wins_over_the_next_step() {
+    let (server, _http, _repo, client, runner, workspace) = batch_setup(|_| {}).await;
+    let pool = &server.state.pool;
+    let id = two_step_batch(&client, &workspace, "race").await;
+    // Hold the batch row, as a cancellation does, while step 1 ends: the driver reaches the start of
+    // step 2 and has to wait for the lock; the cancellation committed under it must be seen.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM fullrepo_execution_batches WHERE id=$1 FOR UPDATE")
+        .bind(&id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    eventually("step 1 ends", || async {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT status='completed' FROM fullrepo_executions WHERE batch_id=$1 AND batch_step=0",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    })
+    .await;
+    // The driver waits for the lock to advance or to start step 2.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    sqlx::query("UPDATE fullrepo_execution_batches SET cancel_requested_at=now() AT TIME ZONE 'UTC' WHERE id=$1")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    eventually("the batch ends", || async {
+        batch_status(pool, &id).await != "running"
+    })
+    .await;
+    assert_eq!(batch_status(pool, &id).await, "cancelled");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(
+        !runner.commands().iter().any(|c| c == "echo after"),
+        "step 2 never started"
+    );
+    server.close().await;
+}

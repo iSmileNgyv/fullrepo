@@ -373,12 +373,15 @@ pub async fn authenticate_session(
         task_branch: None,
         task_repository_id: None,
         auth_method: Via::Session,
+        auth_expires_at: None,
+        session_id: None,
     };
     if row.access_expires_at <= now() + Duration::seconds(REFRESH_MARGIN_SECONDS) {
         if let Some(refreshed) = renew(state, &row).await? {
             user = refreshed;
         }
     }
+    user.session_id = Some(row.id);
     Ok(user)
 }
 
