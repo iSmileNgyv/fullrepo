@@ -55,6 +55,7 @@ fr agent setup                   # sign in in the browser; registers this device
 fr agent share                   # share this directory: files only
 fr agent share --allow-exec      # ... or also native shell commands
 fr agent share --allow-pty       # ... or also interactive terminals (implies --allow-exec)
+fr agent share --allow-exec --allow-browser   # ... and a browser for local web apps (S4, see Browser)
 fr agent start                   # runs in the background, reconnects by itself
 fr agent status
 ```
@@ -62,7 +63,8 @@ fr agent status
 | Command | Effect |
 | --- | --- |
 | `fr agent setup [--server URL] [--name NAME] [--repository KEY]...` | Signs you in through the browser (device flow of your identity provider) and registers this device for the named repositories. On a registered device: adds repositories (signed in again). `FULLREPO_ENROLL_TOKEN` uses a token created with `POST /api/runners/enrollments` instead |
-| `fr agent share [DIR] [--name N] [--repository KEY] [--read-only] [--allow-exec] [--allow-pty]` | Shares a directory under a name. Default repository: the checkout's own. Refuses `/`, your home directory and the agent's own directory |
+| `fr agent share [DIR] [--name N] [--repository KEY] [--read-only] [--allow-exec] [--allow-pty] [--allow-browser] [--browser-origin URL]...` | Shares a directory under a name. Default repository: the checkout's own. Refuses `/`, your home directory and the agent's own directory |
+| `fr agent browser install` / `status` | Installs Playwright and its Chromium for the agent / shows whether Node.js, Playwright and Chromium are ready ([Browser](#browser)) |
 | `fr agent unshare NAME\|DIR` | Stops sharing; its sessions end within about 10 seconds |
 | `fr agent start` / `run` / `stop` | Background, foreground (for service managers), stop. Stopping interrupts running commands; they are never started again |
 | `fr agent status [--json]` | Device, server, process, shared projects, sessions, running commands |
@@ -101,6 +103,40 @@ command is kept on the device up to 256 MiB per stream (beyond that it is counte
 and 2 GiB for all commands together; the server stores at most `maxOutputBytes` (1 MiB) of it as log, with
 `logTruncated` and `outputOnDevice` (`stdoutBytes`, `stderrBytes`, `dropped`).
 
+## Browser
+
+Status: S4, **experimental, not deployed**. AI clients can open the web application of a shared project in a browser on
+the device, look at it and use it: screenshots they can see (desktop, tablet and mobile sizes), the accessibility tree,
+text, HTML and layout of the page, clicks and typing, console messages and network requests. After they change the code,
+they reload and look again. The browser is Playwright's Chromium, driven by the agent; there is no browser engine of
+FullRepo's own.
+
+```sh
+fr agent browser install                     # once: Playwright 1.66.0 + Chromium (needs Node.js 18+ and npm)
+fr agent share --allow-exec --allow-browser  # per project; --allow-exec to let the AI start the dev server
+fr agent restart
+```
+
+| What | How |
+| --- | --- |
+| Off by default | Per project: `--allow-browser`. The server refuses browser tools for other projects (`not_authorized`), and the device refuses them too |
+| Where pages may go | Loopback only: `localhost`, `*.localhost`, `127.x.x.x`, `[::1]`, `0.0.0.0`. More origins only if you list them: `--browser-origin https://staging.example.com` (repeat; `*` allows any). The device checks the URL the AI asks for and every top-level navigation after it (links, redirects, scripts): others are blocked and logged (`blocked` in the console). Images, scripts and other resources a page loads are not restricted |
+| Its own profile | One Chromium profile per project in `~/.fullrepo-agent/browser/profiles/<project>`, never your own browser or its cookies. Logins into your app persist there between sessions; delete the directory to forget them. One session per project can have the browser open at a time (`browser_busy` otherwise) |
+| Headless | Invisible by default. `FULLREPO_AGENT_BROWSER_HEADED=1` in the agent's environment shows the window |
+| Data stays on the device | Full screenshots: `~/.fullrepo-agent/browser/shots/<session>/` (0600), deleted after 24 hours or beyond 512 MiB. The AI receives a bounded copy (PNG, or JPEG when the PNG is too large; at most about 170 KB with the default 256 KiB MCP response limit), console and network lists in pages, response bodies only on request and at most 128 KiB |
+| Secrets | Header values whose names look like credentials (`Authorization`, `Cookie`, `*token*`, `*key*`...) and such query values are replaced before they leave the device; the server applies its credential redaction to all text as well. What is typed into pages is audited by size only |
+| Lifetime | The browser starts on the first browser tool call of a session and closes when the session ends, after 30 idle minutes, with `browser_close`, or when the agent stops. An operation has about 23 seconds; a browser that does not answer is closed and opens again on the next call |
+| Audit | `browser.operate` for navigation, interaction and closing (URL, action, size of typed text) |
+
+Requirements: Node.js 18 or later (`node` on `PATH`, `/opt/homebrew/bin`, `/usr/local/bin`, or `FULLREPO_AGENT_NODE`).
+On Linux, Chromium needs system libraries; `fr agent browser install` prints the command to add them. The browser runs
+as your OS account like commands do; it is no sandbox either.
+
+What AI clients use ([MCP.md](MCP.md)): `browser_navigate` (URL, `reload`, `back`, `forward`, `viewport`, optional
+screenshot), `browser_screenshot`, `browser_inspect` (`aria`, `text`, `html`, `layout`), `browser_interact` (click,
+fill, type, press, select, check, scroll, wait...), `browser_console`, `browser_network`, `browser_close`. Screenshot
+results are a text block and an image block only, the shape ChatGPT showed to the model in the S4.0 test.
+
 ## Sessions, disconnections and restarts
 
 | Situation | What happens |
@@ -111,7 +147,7 @@ and 2 GiB for all commands together; the server stores at most `maxOutputBytes` 
 | `fr agent stop` | Running commands are killed and reported `interrupted` at the next start |
 | Reboot or shutdown of the machine | No supervisor and no recorded exit: `lost` |
 | Terminal (`pty`) and an agent restart | A terminal belongs to the agent process: `interrupted` |
-| `fr agent end-sessions`, `unshare`, session expiry | The session's command is killed: `cancelled` |
+| `fr agent end-sessions`, `unshare`, session expiry | The session's command is killed: `cancelled`; its browser closes |
 | The same `idempotencyKey` again | The first execution is returned; nothing starts twice. A delivered job is recorded on disk before it runs, so a repeated delivery is refused |
 
 **No interrupted, lost or cancelled command is ever run again automatically.** Check the files before running it

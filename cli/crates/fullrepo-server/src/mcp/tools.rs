@@ -44,6 +44,8 @@ enum Shape {
     /// A commit whose plain-text changes and edits become REST changes.
     CommitFiles,
     ImageProbe,
+    /// S4 browser of a native session: text and, for screenshots, an image; no structuredContent.
+    Browser,
 }
 
 struct Rest {
@@ -769,8 +771,9 @@ impl Tool {
         if !self.read_only {
             value["annotations"]["destructiveHint"] = json!(self.destructive);
         }
-        if matches!(self.rest.shape, Shape::ImageProbe) {
-            // S4.0: an output schema may make a client show the model structuredContent only.
+        if matches!(self.rest.shape, Shape::ImageProbe | Shape::Browser) {
+            // S4.0: with an output schema or structuredContent, ChatGPT showed the model
+            // structuredContent only; content alone (text and image) reached its vision.
         } else if structured_objects || !matches!(self.rest.shape, Shape::Repositories) {
             value["outputSchema"] = self.output_schema.clone();
         }
@@ -1086,6 +1089,9 @@ impl Tool {
             body["changes"] = authoring::changes(router, user, &repo, args).await?;
         }
         let response = dispatch(router, user, method, uri, page, body).await?;
+        if matches!(self.rest.shape, Shape::Browser) {
+            return Ok(workspace::browser_result(response.json()?, limit));
+        }
         if matches!(self.rest.shape, Shape::File) {
             return Ok(file_result(response, args["path"].as_str().unwrap(), limit));
         }

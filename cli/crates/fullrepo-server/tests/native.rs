@@ -44,6 +44,7 @@ fn main() {
         restarts_and_disconnections_recover_or_report_commands,
         duplicates_strangers_and_unshared_capabilities_are_refused,
         the_device_owner_ends_sessions_and_unshares_projects,
+        a_browser_on_the_device_finds_a_visual_fault_and_verifies_the_fix,
     ];
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(8)
@@ -127,6 +128,35 @@ impl Mcp {
         let answer = blocking(move || client.result(name, arguments)).await;
         assert_eq!(answer["result"]["isError"], false, "{name}: {answer}");
         answer["result"]["structuredContent"].clone()
+    }
+
+    /// A browser tool: its text as JSON and the picture, if any. Browser results carry no
+    /// structuredContent (S4.0: ChatGPT then shows the model only that).
+    async fn browser(
+        &self,
+        name: &'static str,
+        arguments: Value,
+    ) -> (Value, Option<(String, Vec<u8>)>) {
+        let client = self.clone();
+        let answer = blocking(move || client.result(name, arguments)).await;
+        let result = &answer["result"];
+        assert_eq!(result["isError"], false, "{name}: {answer}");
+        assert!(
+            result.get("structuredContent").is_none(),
+            "{name}: {answer}"
+        );
+        let content = result["content"].as_array().unwrap();
+        assert_eq!(content[0]["type"], "text");
+        let text: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+        let image = content.get(1).map(|image| {
+            assert_eq!(image["type"], "image");
+            use base64::Engine;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(image["data"].as_str().unwrap())
+                .unwrap();
+            (image["mimeType"].as_str().unwrap().to_owned(), bytes)
+        });
+        (text, image)
     }
 
     async fn refused(&self, name: &'static str, arguments: Value) -> String {
@@ -308,6 +338,35 @@ impl Device {
                 write,
                 exec,
                 pty,
+                browser: false,
+                browser_origins: Vec::new(),
+            },
+        );
+        identity::save(&config).unwrap();
+        path
+    }
+
+    /// `fr agent share --allow-exec --allow-browser`: the S4 acceptance web app.
+    fn share_web_app(&self, name: &str, repository: &str, browser: bool) -> PathBuf {
+        let path = self.projects.path().join(name);
+        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../deploy/s4-acceptance/demo-app");
+        std::fs::create_dir_all(&path).unwrap();
+        for file in ["index.html", "styles.css", "app.js"] {
+            std::fs::copy(app.join(file), path.join(file)).unwrap();
+        }
+        let path = std::fs::canonicalize(path).unwrap();
+        let (mut config, _) = identity::load(&self.state).unwrap();
+        config.projects.insert(
+            name.into(),
+            Project {
+                path: path.clone(),
+                repository: repository.into(),
+                write: true,
+                exec: true,
+                pty: false,
+                browser,
+                browser_origins: Vec::new(),
             },
         );
         identity::save(&config).unwrap();
@@ -1153,4 +1212,315 @@ async fn the_device_owner_ends_sessions_and_unshares_projects() {
     .await;
     assert_eq!(device.exit().await, Exit::Revoked);
     assert!(path.join("README.md").exists() && path.join("src/main.py").exists());
+}
+
+/// Saves a picture as acceptance evidence when `FULLREPO_EVIDENCE_DIR` is set.
+fn keep_picture(name: &str, image: &(String, Vec<u8>)) {
+    if let Some(dir) = std::env::var_os("FULLREPO_EVIDENCE_DIR") {
+        let extension = if image.0 == "image/png" { "png" } else { "jpg" };
+        std::fs::write(
+            PathBuf::from(dir).join(format!("{name}.{extension}")),
+            &image.1,
+        )
+        .unwrap();
+    }
+}
+
+/// S4: the browser workflow an AI client follows, through MCP, with the real agent, a real dev
+/// server started as a native command and Playwright's Chromium on this machine. Needs
+/// `FULLREPO_AGENT_BROWSER_DIR` (a directory with `node_modules/playwright`, as
+/// `fr agent browser install` makes); skipped without it.
+async fn a_browser_on_the_device_finds_a_visual_fault_and_verifies_the_fix() {
+    let Some(modules) = std::env::var_os("FULLREPO_AGENT_BROWSER_DIR") else {
+        println!("skipped: FULLREPO_AGENT_BROWSER_DIR is not set");
+        return;
+    };
+    assert!(PathBuf::from(modules)
+        .join("node_modules/playwright")
+        .is_dir());
+    let (_server, http) = start(true).await;
+    let repo = http.new_repo();
+    let client = owner(&http, &repo);
+    let mut device = Device::setup(&http, &repo.owner, &[&repo.key]).await;
+    let path = device.share_web_app("web", &repo.key, true);
+    device.share_web_app("no-browser", &repo.key, false);
+    device.start();
+    let listed = online(&client, &device.id).await;
+    let web = listed["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|project| project["name"] == "web")
+        .unwrap();
+    assert_eq!(web["browser"], true);
+    let session = client.open(&device.id, "web").await;
+
+    // The project's dev server, started like any native command, on a free loopback port.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let server = client
+        .start(
+            &session,
+            json!({"command":format!("exec python3 -m http.server {port} --bind 127.0.0.1"),
+                "timeoutSeconds":600}),
+        )
+        .await;
+    let url = format!("http://127.0.0.1:{port}/");
+    eventually("dev server", 20, || {
+        let url = url.clone();
+        async move {
+            blocking(move || std::net::TcpStream::connect(url[7..url.len() - 1].to_owned()).is_ok())
+                .await
+        }
+    })
+    .await;
+
+    // 1. Open it and look.
+    let (opened, picture) = client
+        .browser(
+            "browser_navigate",
+            json!({"workspaceId":session,"url":url,"screenshot":true}),
+        )
+        .await;
+    evidence("navigate", &opened);
+    assert_eq!(opened["status"], 200);
+    assert_eq!(opened["title"], "Lumen Notes: plans");
+    assert_eq!(opened["viewport"]["name"], "desktop");
+    assert_eq!(opened["consoleErrors"], 2, "{opened}");
+    assert_eq!(opened["failedRequests"], 1, "{opened}");
+    let picture = picture.expect("a picture");
+    assert_eq!(picture.0, "image/png");
+    assert_eq!(&picture.1[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(opened["screenshot"]["width"], 1280);
+    assert_eq!(opened["screenshot"]["height"], 800);
+    let kept = PathBuf::from(opened["screenshot"]["path"].as_str().unwrap());
+    assert!(
+        kept.starts_with(&device.state),
+        "full screenshot kept on the device: {kept:?}"
+    );
+    assert_eq!(std::fs::read(&kept).unwrap(), picture.1);
+    keep_picture("01-desktop-before", &picture);
+
+    // 2. The page's text says nothing is wrong; the layout shows white on white.
+    let (aria, none) = client
+        .browser(
+            "browser_inspect",
+            json!({"workspaceId":session,"mode":"aria"}),
+        )
+        .await;
+    assert!(none.is_none());
+    assert!(aria["text"]
+        .as_str()
+        .unwrap()
+        .contains("button \"Start free trial\""));
+    let (layout, _) = client
+        .browser(
+            "browser_inspect",
+            json!({"workspaceId":session,"mode":"layout","selector":".cta"}),
+        )
+        .await;
+    evidence("cta before", &layout["elements"][0]);
+    let style = &layout["elements"][0]["style"];
+    assert_eq!(style["color"], style["background"]);
+
+    // 3. Console and network explain the two errors.
+    let (console, _) = client
+        .browser(
+            "browser_console",
+            json!({"workspaceId":session,"levels":["error","pageerror"]}),
+        )
+        .await;
+    assert_eq!(console["entries"].as_array().unwrap().len(), 2, "{console}");
+    assert!(console.to_string().contains("Announcement failed to load"));
+    let (failed, _) = client
+        .browser(
+            "browser_network",
+            json!({"workspaceId":session,"failedOnly":true,"headers":true}),
+        )
+        .await;
+    evidence("failed requests", &failed["entries"]);
+    let request = &failed["entries"][0];
+    assert_eq!(request["status"], 404);
+    assert!(request["url"]
+        .as_str()
+        .unwrap()
+        .ends_with("/api/announcement.json"));
+    let (body, _) = client
+        .browser(
+            "browser_network",
+            json!({"workspaceId":session,"bodyOf":request["seq"]}),
+        )
+        .await;
+    assert!(body["text"].as_str().unwrap().contains("404"), "{body}");
+
+    // 4. Mobile: the plans overflow the screen.
+    let (mobile, picture) = client
+        .browser(
+            "browser_screenshot",
+            json!({"workspaceId":session,"viewport":"mobile"}),
+        )
+        .await;
+    assert_eq!(mobile["viewport"]["name"], "mobile");
+    assert_eq!(mobile["viewport"]["mobile"], true);
+    keep_picture("02-mobile-before", &picture.expect("a mobile picture"));
+    let (plans, _) = client
+        .browser(
+            "browser_inspect",
+            json!({"workspaceId":session,"mode":"layout","selector":".plans"}),
+        )
+        .await;
+    evidence("mobile page before", &plans["page"]);
+    assert_eq!(plans["page"]["horizontalOverflow"], true);
+
+    // 5. Fix the source, reload, verify: the button is readable, the plans fit.
+    let css = client
+        .call(
+            "read_workspace_file",
+            json!({"workspaceId":session,"path":"styles.css"}),
+        )
+        .await;
+    client
+        .call(
+            "edit_workspace_file",
+            json!({"workspaceId":session,"path":"styles.css","expectedHash":css["hash"],"edits":[
+                {"oldText":".cta { background: var(--brand-fg);","newText":".cta { background: var(--brand);"},
+                {"oldText":"grid-template-columns: repeat(3, 320px);","newText":"grid-template-columns: repeat(auto-fit, minmax(240px, 320px));"}]}),
+        )
+        .await;
+    assert!(std::fs::read_to_string(path.join("styles.css"))
+        .unwrap()
+        .contains("background: var(--brand);"));
+    let (reloaded, picture) = client
+        .browser(
+            "browser_navigate",
+            json!({"workspaceId":session,"reload":true,"screenshot":true}),
+        )
+        .await;
+    assert_eq!(reloaded["viewport"]["name"], "mobile", "the viewport stays");
+    keep_picture("03-mobile-after", &picture.expect("a picture"));
+    let (plans, _) = client
+        .browser(
+            "browser_inspect",
+            json!({"workspaceId":session,"mode":"layout","selector":".plans"}),
+        )
+        .await;
+    assert_eq!(plans["page"]["horizontalOverflow"], false, "{plans}");
+    let (desktop, picture) = client
+        .browser(
+            "browser_navigate",
+            json!({"workspaceId":session,"viewport":"desktop","screenshot":true}),
+        )
+        .await;
+    assert_eq!(desktop["viewport"]["width"], 1280);
+    keep_picture("04-desktop-after", &picture.expect("a picture"));
+    let (layout, _) = client
+        .browser(
+            "browser_inspect",
+            json!({"workspaceId":session,"mode":"layout","selector":".cta"}),
+        )
+        .await;
+    evidence("cta after", &layout["elements"][0]["style"]);
+    let style = &layout["elements"][0]["style"];
+    assert_ne!(style["color"], style["background"]);
+    assert_eq!(style["background"], "rgb(79, 70, 229)");
+
+    // 6. Interaction, an element picture and a full page.
+    let (clicked, _) = client
+        .browser(
+            "browser_interact",
+            json!({"workspaceId":session,"action":"click","role":"button","name":"Start free trial"}),
+        )
+        .await;
+    assert_eq!(clicked["action"], "click");
+    let (_, picture) = client
+        .browser(
+            "browser_screenshot",
+            json!({"workspaceId":session,"selector":".plan.featured"}),
+        )
+        .await;
+    keep_picture("05-element", &picture.expect("an element picture"));
+    let (full, picture) = client
+        .browser(
+            "browser_screenshot",
+            json!({"workspaceId":session,"fullPage":true}),
+        )
+        .await;
+    assert!(picture.is_some(), "{full}");
+    assert_eq!(
+        client
+            .refused(
+                "browser_interact",
+                json!({"workspaceId":session,"action":"click","selector":"#missing"}),
+            )
+            .await,
+        "action_timeout"
+    );
+
+    // 7. Limits: other origins, a project without a browser, unknown arguments.
+    assert_eq!(
+        client
+            .refused(
+                "browser_navigate",
+                json!({"workspaceId":session,"url":"https://example.com/"}),
+            )
+            .await,
+        "origin_not_allowed"
+    );
+    assert_eq!(
+        client
+            .refused(
+                "browser_navigate",
+                json!({"workspaceId":session,"url":"file:///etc/hosts"}),
+            )
+            .await,
+        "invalid_request"
+    );
+    let plain = client.open(&device.id, "no-browser").await;
+    assert_eq!(
+        client
+            .refused("browser_navigate", json!({"workspaceId":plain,"url":url}))
+            .await,
+        "not_authorized"
+    );
+    let (stranger, stranger_client) = member(&http, &repo);
+    let _ = stranger;
+    let error = stranger_client
+        .refused("browser_screenshot", json!({"workspaceId":session}))
+        .await;
+    assert_eq!(error, "workspace_not_found", "another user's session");
+
+    // 8. Ending the session closes its browser.
+    let profile = device.state.join("browser/profiles/web");
+    assert!(profile.is_dir());
+    let running = || {
+        let profile = profile.clone();
+        async move {
+            blocking(move || {
+                std::process::Command::new("pgrep")
+                    .args(["-f", &profile.to_string_lossy()])
+                    .output()
+                    .map(|output| !output.stdout.is_empty())
+                    .unwrap_or(false)
+            })
+            .await
+        }
+    };
+    assert!(running().await, "Chromium runs with the project's profile");
+    client
+        .call("cancel_execution", json!({"executionId":server}))
+        .await;
+    client
+        .call("destroy_workspace", json!({"workspaceId":session}))
+        .await;
+    eventually("browser closed with the session", 15, || async {
+        !running().await
+    })
+    .await;
+    client
+        .call("destroy_workspace", json!({"workspaceId":plain}))
+        .await;
+    assert_eq!(device.stop().await, Exit::Stopped);
 }

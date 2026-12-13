@@ -5,6 +5,7 @@
 //! be listed, searched, edited and deleted, and its changes against that commit are committed back
 //! through the same checks as any commit (`source`).
 
+mod browser;
 mod native;
 mod source;
 
@@ -61,6 +62,10 @@ pub(super) fn routes() -> Router<AppState> {
         .route(&format!("{EXECUTION}/input"), post(native::input))
         .route(&format!("{EXECUTION}/output"), get(native::output))
         .route(&format!("{WORKSPACE}/files/range"), get(native::file_range))
+        .route(
+            &format!("{WORKSPACE}/browser/{{op}}"),
+            post(browser::operate),
+        )
         .route("/api/image-probe/{seed}", get(image_probe_answer))
 }
 
@@ -175,6 +180,15 @@ fn refusal(error: JobError) -> ApiError {
         "no_terminal" => (409, "no_terminal"),
         "output_not_found" => (404, "output_not_found"),
         "workspace_busy" => (409, "execution_running"),
+        // Browser (S4).
+        "browser_not_installed" => (409, "browser_not_installed"),
+        "browser_busy" => (409, "browser_busy"),
+        "browser_closed" => (409, "browser_closed"),
+        "browser_timeout" => (504, "browser_timeout"),
+        "action_timeout" => (422, "action_timeout"),
+        "browser_error" => (422, "browser_error"),
+        "origin_not_allowed" => (403, "origin_not_allowed"),
+        "not_found" => (404, "not_found"),
         _ => (502, "runner_error"),
     };
     ApiError::new(status, code, super::clipped(&error.message, 500))

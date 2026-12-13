@@ -810,6 +810,7 @@ impl Agent {
             }
             tool::INPUT => native.input(input),
             tool::OUTPUT => native.output(input),
+            tool::BROWSER => native.browser(input).await,
             tool::EXEC => {
                 let gate = self.gate(&workspace);
                 let _exec = gate

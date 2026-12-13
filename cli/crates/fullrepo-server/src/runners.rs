@@ -485,7 +485,8 @@ async fn runners(state: &AppState, user: &User, repository: Option<i64>) -> Resu
                 "profiles":profiles(&row.capabilities),
                 "kind":if native(&row.capabilities) {"native"} else {"sandbox"},
                 "projects":projects(&row.capabilities).iter().map(|project| json!({"name":project.name,
-                    "repository":project.repository,"write":project.write,"exec":project.exec,"pty":project.pty}))
+                    "repository":project.repository,"write":project.write,"exec":project.exec,"pty":project.pty,
+                    "browser":project.browser}))
                     .collect::<Vec<_>>(),
                 "keyRotatedAt":row.key_rotated_at.map(api_date::format),
                 "pausedAt":row.paused_at.map(api_date::format)});

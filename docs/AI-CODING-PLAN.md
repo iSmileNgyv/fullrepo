@@ -73,7 +73,7 @@ and creates no runner tables. Enabling requires `FULLREPO_RUNNERS_SIGNING_KEY` (
 | Runner gateway (`src/runners.rs`) | `implemented (S0)` | Enroll runners, verify Ed25519 challenge, maintain WebSocket leases, sign `job.assign`, reconcile orphans. |
 | `fullrepo-runner` crate | `implemented (S0)` | Connect outbound over WSS, verify hub signatures, enforce owner `config.json` caps, drive sandbox. |
 | Sandbox container | `implemented (S0)` | Run commands and `file_helper.py` with `O_NOFOLLOW`, no network, dropped caps, read-only root, cgroups. |
-| Browser runner | `planned` (S4) | Run Playwright Chromium per workspace with aria snapshots, console/network logs, and screenshots. |
+| Browser | `implemented (S4)`, branch, not deployed | Playwright Chromium in native sessions, driven by `fr agent`: screenshots the model can see, viewports, aria/layout inspection, interaction, console and network ([S4 report](AI-CODING-S4-REPORT.md)). |
 
 ## FullRepo and AI Hub boundaries
 
@@ -90,8 +90,8 @@ modular monolith with a Rust runner workspace (`runner-sdk`, `station`, `mock-hu
   and it exposes `docker.*` and host file roots (trusted-operator model).
 - Protocol hardening in S0: `job.assign` signature includes `runner_id` to block cross-runner replay (AI Hub
   omitted runner, limits, and secrets).
-- Reuse candidate: AI Hub's Playwright `browser-runner` (sandboxed Chromium, per-run context, same-origin
-  only, screenshots, console errors, aria snapshot) is the S4 base (`planned`).
+- Browser (S4): FullRepo drives Playwright itself through the native agent; no AI Hub component is used
+  ([S4 report](AI-CODING-S4-REPORT.md#decisions)).
 
 ## Decisions and alternatives
 
@@ -257,11 +257,11 @@ S1 adds three tools to the normal registry, 42 in total (`implemented (S1)` in
 
 ## Browser and artifact architecture
 
-All items in this section are `planned` (S4).
+S4 implemented the browser for native sessions (`fr agent`, the owner's own machine), branch `feat/s4-browser`, not
+deployed: [S4 report](AI-CODING-S4-REPORT.md). A browser for sandbox workspaces is not built.
 
-- Reuse AI Hub's Playwright Chromium `browser-runner` as a distinct runner kind attached to a workspace's
-  private network namespace (loopback/workspace-only, same-origin only, per-run browser context, no general
-  internet egress).
+- The agent drives Playwright's Chromium with a profile per project; pages are limited to loopback and origins the
+  device's owner lists.
 - Primary verification output is structured text: aria/accessibility snapshot, console errors, and network
   failures. This avoids relying on model vision in clients where tool-returned images are not guaranteed to
   reach the model (ChatGPT image-to-model path is `unverified` and flagged at risk by OpenAI Support).
@@ -392,9 +392,10 @@ Handoff mechanics (`planned`):
 - Depends on: S3.1.
 
 ### S4: Browser and visual testing
-- Scope (`planned`): adapt AI Hub Playwright `browser-runner` as a workspace-scoped runner kind; add MCP
-  tools for navigate, aria snapshot, console/network errors, and screenshot; add authenticated artifact
-  storage and retrieval.
+- Scope (`implemented` on branch `feat/s4-browser`, acceptance pending): a browser in native sessions through
+  `fr agent` and Playwright; seven MCP tools for navigation, screenshots (desktop, tablet, mobile), aria/text/HTML/layout
+  inspection, interaction, console and network. Screenshots stay on the device; bounded copies are returned
+  ([S4 report](AI-CODING-S4-REPORT.md)). Not built: a browser for sandbox workspaces, server-side artifact storage.
 - Acceptance criteria: browser accesses workspace service over isolated network, blocks external origins,
   returns text snapshots and authenticated screenshots, and denies cross-user artifact access (404).
 - Depends on: S3.

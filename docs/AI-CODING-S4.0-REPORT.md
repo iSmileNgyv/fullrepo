@@ -3,9 +3,9 @@
 Date: 2026-12-13. Branch `feat/s4-browser` (worktree `../FullRepo-s4`), from `9cd12ce`. Not merged, not deployed.
 
 **Checkpoint.** S4.0 asks one question before any browser work: can a picture returned by a FullRepo MCP tool reach an
-ordinary ChatGPT conversation and be *seen* by the model? FullRepo's side of the path is verified. The ChatGPT side is
-**unverified**: only the owner's ChatGPT Plus test below can settle it. Browser capabilities stay unimplemented until it
-passes.
+ordinary ChatGPT conversation and be *seen* by the model? **Answer (test C, 2026-12-13): yes, with the `content`
+result shape** (text and image blocks, no `outputSchema`, no `structuredContent`), at both 480×320 and 1280×800.
+S4.0 is accepted; the S4 browser work follows in [AI-CODING-S4-REPORT.md](AI-CODING-S4-REPORT.md).
 
 ## Status
 
@@ -13,12 +13,30 @@ passes.
 | --- | --- | --- |
 | 1. Generated | Server renders a seed-derived PNG | Verified (S0; `screenshot` size added here) |
 | 2. Returned via MCP | `tools/call get_image_probe` returns an MCP `image` content block (base64 PNG, `image/png`) after a text block | Verified over HTTP MCP with PostgreSQL ([tests](#tests)) |
-| 3. Shown to the user | ChatGPT renders the picture in the chat | Not reported in test A |
-| 4. Seen by the model | The model reads the pixels and gives the right answer | **FAIL** in production (test A, 2026-12-13); cause under test, see [S4.0b](#s40b-where-the-image-is-lost) |
+| 3. Shown to the user | ChatGPT renders the picture in the chat | Not reported |
+| 4. Seen by the model | The model reads the pixels and gives the right answer | **PASS** with variant `content` (test C, 2026-12-13, two seeds, small and screenshot size). Failed with production's `outputSchema` + `structuredContent` shape (test A) |
 
-ChatGPT does not support FullRepo's image transport as deployed.
+## Owner test C result (2026-12-13): PASS
 
-## Owner test A result (2026-12-13)
+Ordinary ChatGPT Plus conversation, production `get_image_probe` (`35a812c`), variant `content`, only that tool called.
+Both answers were checked against the generator and an independent SHA-256 recomputation; the reported PNG sizes match
+the generator byte for byte, so the model described exactly these images. Evidence:
+[03-chatgpt-test-c.txt](../deploy/s4.0-acceptance/evidence/03-chatgpt-test-c.txt).
+
+| Seed | Size | Model's answer | Ground truth | PNG bytes (reported / generated) | Result |
+| --- | --- | --- | --- | --- | --- |
+| `a9b84f55` | small 480×320 | 2242; blue triangle, green circle, purple triangle, yellow plus | 2242; blue triangle, green circle, purple triangle, yellow cross | 1376 / 1376 | **PASS** |
+| `d83af619` | screenshot 1280×800 | 6026; orange square, red circle, purple circle, purple circle | identical | 159060 / 159060 | **PASS** |
+
+Observed by the owner: the model first received the result as serialized content and saw the picture only after it
+explicitly forwarded the returned image into its visual context. Clients may differ here, so S4's tool instructions
+tell the model to do this when a returned image is not visible to it.
+
+**Decision for S4** (row "`content` passes" of [Reading the outcome](#reading-the-outcome)): screenshot results carry
+`content` only (a text block, then the image block), and screenshot tools declare no `outputSchema`. The other variants
+were not needed and were not tested.
+
+## Owner test A result (2026-12-13): FAIL
 
 Production `get_image_probe`, ordinary ChatGPT Plus conversation, seed `c7a91f3e`. The model received only `seed`,
 `mimeType` (`image/png`), `width` 480, `height` 320, `size` 1071 and `sha256` `b4b44554…`. It saw no picture, did not
