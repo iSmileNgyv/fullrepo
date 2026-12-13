@@ -353,10 +353,6 @@ async function launch() {
       ...network,
       // Tests only: resolve names such as blocked.test to loopback inside this browser.
       args: settings.hostRules && engine === 'chromium' ? [`--host-resolver-rules=${settings.hostRules}`] : [],
-      firefoxUserPrefs:
-        settings.hostRules && engine === 'firefox'
-          ? { 'network.dns.localDomains': settings.hostRules.replace(/^MAP (\S+) .*$/, '$1') }
-          : undefined,
     });
   } catch (error) {
     const text = String(error?.message || error);

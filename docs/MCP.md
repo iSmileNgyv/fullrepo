@@ -112,13 +112,14 @@ cihazda dayandırıldı və ya terminal agent-in yenidən başlamasından sağ �
 
 Sahibi layihəni `fr agent share --allow-browser` ilə paylaşıbsa, AI sessiyanın brauzerində (cihazda Playwright Chromium)
 lokal veb tətbiqi açır, ona **baxır** və işlədir. Yalnız loopback ünvanları (`localhost`, `127.0.0.1`, `[::1]`) və
-sahibin `--browser-origin` ilə icazə verdiyi origin-lər açılır. Bütün alətlər `canPush` tələb edir; nəticə yalnız
+sahibin `--browser-origin` ilə icazə verdiyi origin-lər açılır; bu, yönləndirmələr, şəkillər, skriptlər, frame-lər və
+WebSocket-lər daxil olmaqla hər sorğuya aiddir. Bütün alətlər `canPush` tələb edir; nəticə yalnız
 `content`-dir (mətn + şəkil; `outputSchema` və `structuredContent` yoxdur, S4.0-da ChatGPT-nin modelə göstərdiyi forma).
 Tam ekran görüntüləri cihazda qalır. Ətraflı: [NATIVE-AGENT.md](NATIVE-AGENT.md#browser).
 
 | Alət | Arqumentlər | Nə edir |
 |---|---|---|
-| `browser_navigate` | `repo`, `workspaceId`, `url?` \| `reload?` \| `back?` \| `forward?`, `viewport?`, `waitUntil?`, `screenshot?`, `fullPage?` | Səhifəni açır və ya yeniləyir (kod dəyişikliyindən sonra `reload: true`); HTTP status, yeni konsol xətaları və uğursuz sorğular, istəsəniz şəkil. |
+| `browser_navigate` | `repo`, `workspaceId`, `url?` \| `reload?` \| `back?` \| `forward?`, `viewport?`, `engine?` (`chromium` default, `firefox`, `webkit`), `waitUntil?`, `screenshot?`, `fullPage?` | Səhifəni açır və ya yeniləyir (kod dəyişikliyindən sonra `reload: true`); HTTP status, yeni konsol xətaları və uğursuz sorğular, istəsəniz şəkil. |
 | `browser_screenshot` | `repo`, `workspaceId`, `viewport?` (`desktop`, `tablet`, `mobile`, `WxH`), `fullPage?`, `format?`, hədəf (`selector`, `role`+`name`, `text`...) | Modelin gördüyü şəkil (PNG, böyükdürsə JPEG) və cihazdakı tam faylın yolu. |
 | `browser_inspect` | `repo`, `workspaceId`, `mode` (`aria`, `text`, `html`, `layout`), `selector?`, `limit?`, `maxBytes?` | Accessibility ağacı, mətn, HTML və ya layout: qutu, görünmə, başqa elementin altında qalma, daşma, əsas stillər (rəng, fon, şrift), səhifənin üfüqi daşması. |
 | `browser_interact` | `repo`, `workspaceId`, `action` (`click`, `fill`, `type`, `press`, `select`, `check`, `scroll`, `wait`...), hədəf, `value?`, `key?`, `screenshot?` | İstifadəçi kimi əməliyyat; yazılan mətn audit-ə yalnız ölçüsü ilə düşür. |

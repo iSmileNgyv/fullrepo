@@ -1102,7 +1102,7 @@ dependencies = [
 
 [[package]]
 name = "fullrepo-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -1127,7 +1127,7 @@ dependencies = [
 
 [[package]]
 name = "fullrepo-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "filetime",
@@ -1144,7 +1144,7 @@ dependencies = [
 
 [[package]]
 name = "fullrepo-release"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -1159,7 +1159,7 @@ dependencies = [
 
 [[package]]
 name = "fullrepo-remote"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64",
  "fullrepo-core",
@@ -1178,7 +1178,7 @@ dependencies = [
 
 [[package]]
 name = "fullrepo-runner"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -1207,7 +1207,7 @@ dependencies = [
 
 [[package]]
 name = "fullrepo-sandbox-helper"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64",
  "globset",
@@ -1221,7 +1221,7 @@ dependencies = [
 
 [[package]]
 name = "fullrepo-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "anyhow",

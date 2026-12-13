@@ -7,7 +7,7 @@ service is required. Report and test evidence: [AI-CODING-S3.2-REPORT.md](AI-COD
 ## Versions and compatibility
 
 - **One product version** for the server, the CLI (`fr`, also installed as `fullrepo`) and the native agent (inside
-  `fr` on macOS and Linux): the workspace version in `cli/Cargo.toml` (`0.2.0`). Release builds set
+  `fr` on macOS and Linux): the workspace version in `cli/Cargo.toml` (`0.3.0`). Release builds set
   `FULLREPO_BUILD_VERSION` (which may carry a pre-release such as `0.2.0-beta.1`) and `FULLREPO_BUILD_COMMIT`;
   `fr --version`, `GET /api/version` and the version an agent reports to the server all show it.
 - **Semantic versions** only for published releases. A pre-release (`X.Y.Z-…`) is on the `beta` channel; a release

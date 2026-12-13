@@ -105,14 +105,17 @@ and 2 GiB for all commands together; the server stores at most `maxOutputBytes` 
 
 ## Browser
 
-Status: S4, **experimental, not deployed**. AI clients can open the web application of a shared project in a browser on
-the device, look at it and use it: screenshots they can see (desktop, tablet and mobile sizes), the accessibility tree,
+Status: S4 (0.3.0), **experimental**. AI clients can open the web application of a shared project in a browser on the
+device, look at it and use it: screenshots they can see (desktop, tablet and mobile sizes), the accessibility tree,
 text, HTML and layout of the page, clicks and typing, console messages and network requests. After they change the code,
-they reload and look again. The browser is Playwright's Chromium, driven by the agent; there is no browser engine of
-FullRepo's own.
+they reload and look again. The browser comes from Playwright, driven by the agent: Chromium by default, Firefox and
+WebKit on request. There is no browser engine of FullRepo's own, and no installed desktop browser (Google Chrome,
+Safari, Firefox) is needed or used.
 
 ```sh
 fr agent browser install                     # once: Playwright 1.66.0 + Chromium (needs Node.js 18+ and npm)
+fr agent browser install --engine webkit     # optional engines, when wanted: firefox, webkit
+fr agent browser status                      # Node.js, Playwright and each engine
 fr agent share --allow-exec --allow-browser  # per project; --allow-exec to let the AI start the dev server
 fr agent restart
 ```
@@ -120,22 +123,35 @@ fr agent restart
 | What | How |
 | --- | --- |
 | Off by default | Per project: `--allow-browser`. The server refuses browser tools for other projects (`not_authorized`), and the device refuses them too |
-| Where pages may go | Loopback only: `localhost`, `*.localhost`, `127.x.x.x`, `[::1]`, `0.0.0.0`. More origins only if you list them: `--browser-origin https://staging.example.com` (repeat; `*` allows any). The device checks the URL the AI asks for and every top-level navigation after it (links, redirects, scripts): others are blocked and logged (`blocked` in the console). Images, scripts and other resources a page loads are not restricted |
-| Its own profile | One Chromium profile per project in `~/.fullrepo-agent/browser/profiles/<project>`, never your own browser or its cookies. Logins into your app persist there between sessions; delete the directory to forget them. One session per project can have the browser open at a time (`browser_busy` otherwise) |
+| Where pages may go | Loopback only: `localhost`, `*.localhost`, `127.x.x.x`, `[::1]`. More origins only if you list them: `--browser-origin https://staging.example.com` (repeat; `*` allows any). This holds for **every** request of the browser: navigations, redirects, images, scripts, frames, fetches and WebSockets. The driver checks each request, and the browser has to send everything that is not loopback through a small proxy inside the driver that lets through only listed origins, so a redirect hop cannot slip past either. Refused requests are logged as `blocked` in the console. A page that loads fonts or scripts from a CDN needs that origin listed |
+| Engines | `chromium` (default), `firefox`, `webkit`, chosen with `engine` on `browser_navigate`; the choice stays for the session's browser. Firefox and WebKit are optional (`fr agent browser install --engine ...`); an engine that is not installed answers `browser_not_installed`, one that cannot start on the machine `browser_unavailable`. Firefox has no mobile emulation in Playwright: `mobile` and `tablet` give it the size, touch and user agent only. See [limitations](#browser-engine-limitations) |
+| Its own profile | One profile per project and engine in `~/.fullrepo-agent/browser/profiles/<project>/<engine>`, never your own browser or its cookies. Logins into your app persist there between sessions; delete the directory to forget them. One session per project can have the browser open at a time (`browser_busy` otherwise) |
 | Headless | Invisible by default. `FULLREPO_AGENT_BROWSER_HEADED=1` in the agent's environment shows the window |
 | Data stays on the device | Full screenshots: `~/.fullrepo-agent/browser/shots/<session>/` (0600), deleted after 24 hours or beyond 512 MiB. The AI receives a bounded copy (PNG, or JPEG when the PNG is too large; at most about 170 KB with the default 256 KiB MCP response limit), console and network lists in pages, response bodies only on request and at most 128 KiB |
 | Secrets | Header values whose names look like credentials (`Authorization`, `Cookie`, `*token*`, `*key*`...) and such query values are replaced before they leave the device; the server applies its credential redaction to all text as well. What is typed into pages is audited by size only |
-| Lifetime | The browser starts on the first browser tool call of a session and closes when the session ends, after 30 idle minutes, with `browser_close`, or when the agent stops. An operation has about 23 seconds; a browser that does not answer is closed and opens again on the next call |
+| Lifetime | The browser starts on the first browser tool call of a session and closes when the session ends (also `fr agent end-sessions`, `unshare`, expiry), after 30 idle minutes, with `browser_close`, or when the agent stops. An operation has about 23 seconds; a browser that does not answer is closed and opens again on the next call |
 | Audit | `browser.operate` for navigation, interaction and closing (URL, action, size of typed text) |
 
 Requirements: Node.js 18 or later (`node` on `PATH`, `/opt/homebrew/bin`, `/usr/local/bin`, or `FULLREPO_AGENT_NODE`).
 On Linux, Chromium needs system libraries; `fr agent browser install` prints the command to add them. The browser runs
 as your OS account like commands do; it is no sandbox either.
 
-What AI clients use ([MCP.md](MCP.md)): `browser_navigate` (URL, `reload`, `back`, `forward`, `viewport`, optional
-screenshot), `browser_screenshot`, `browser_inspect` (`aria`, `text`, `html`, `layout`), `browser_interact` (click,
+What AI clients use ([MCP.md](MCP.md)): `browser_navigate` (URL, `reload`, `back`, `forward`, `viewport`, `engine`,
+optional screenshot), `browser_screenshot`, `browser_inspect` (`aria`, `text`, `html`, `layout`), `browser_interact` (click,
 fill, type, press, select, check, scroll, wait...), `browser_console`, `browser_network`, `browser_close`. Screenshot
 results are a text block and an image block only, the shape ChatGPT showed to the model in the S4.0 test.
+
+### Browser engine limitations
+
+| Platform | Chromium | WebKit | Firefox |
+| --- | --- | --- | --- |
+| macOS 27 (Apple silicon), tested | works | works | **does not start**: Playwright 1.66's Firefox build exits with "Could not find profile folder" on this macOS version (also outside FullRepo); answered as `browser_unavailable` |
+| Linux x86_64 (Ubuntu 24.04, Playwright's image), tested | works | works | works |
+| Linux, other distributions | needs system libraries: `playwright install-deps chromium` as administrator (the install command prints it) | the same, `install-deps webkit` (several more libraries) | the same, `install-deps firefox` |
+| Windows | no native agent | | |
+
+WebKit is Playwright's WebKit build, close to Safari but not Safari itself; Chromium is "Chrome for Testing", not
+your Google Chrome.
 
 ## Sessions, disconnections and restarts
 
