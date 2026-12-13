@@ -245,3 +245,23 @@ migration, so that switching back to an older server image keeps working.
 | Lost | Lease expired or the runner revoked: `lost`, never repeated (commands have side effects) |
 | Withdrawn | Owner disabled, push permission or task token gone, runner no longer allowed for the repository: the execution `cancelled`, the workspace removed, an audit event `workspace.withdrawn` |
 | Expire | Workspace TTL 1 to 240 minutes; a running execution is cancelled with it; the runner also removes expired sandboxes by its own clock |
+
+### Batches (O1)
+
+`run_batch` starts up to 20 commands one after another in one workspace (sandbox or native). The server drives them;
+each started step is an ordinary execution (`batchId`, `batchStep` in its view), with its own logs, output,
+cancellation and recovery. Nothing changes for runners or agents: steps arrive as ordinary `exec.run` jobs.
+
+| Rule | Behaviour |
+| --- | --- |
+| Admission | The first step is admitted together with the batch: if the rate, the workspace or a running execution refuses it, no batch is created |
+| Before every step | The caller is loaded again (account active, token not revoked, expired or orphaned), then the same checks as `start_execution`: repository push permission, task-token workspace ownership, workspace ready, runner allowed and online, native project `exec` flag |
+| Rate | Every step counts against `max-executions-per-minute`. A step the rate holds back (or a runner that is reconnecting) waits up to 60 s, then the batch fails with `execution_rate_limited` (or `runner_offline`); nothing that did not start is counted |
+| Exclusivity | One running batch per workspace; while it runs, `start_execution` and another `run_batch` in that workspace get `409 execution_running` |
+| Stop rule | A non-zero exit, refusal or timeout ends the batch `failed` unless the step has `continueOnError`; remaining steps are `skipped` |
+| Cancel | `cancel_execution {batchId}` (or cancelling the running step): the step is cancelled, no further step starts, the batch is `cancelled` |
+| Lost / interrupted | The batch ends `interrupted`; the step is never started again and later steps are not started |
+| Restart | Progress is in PostgreSQL. The supervisor resumes running batches; a step is started at most once (unique `(batch_id, batch_step)`). Env values and commands that held a credential are kept only in memory: a batch that still needs them after a restart ends `interrupted` instead of running without them |
+| Storage | Commands are stored with known credential shapes replaced; env values never; batches follow `retention-days` |
+| Not supported | Parallel steps, `pty`, per-step `network: registries`, conditions or variables |
+

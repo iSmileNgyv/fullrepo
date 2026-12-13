@@ -74,14 +74,19 @@ olunur, əmrlər işlədilir, dəyişikliklər `commit_files` ilə eyni yoxlamal
 | `edit_workspace_file` | `repo`, `workspaceId`, `path`, `edits` (`oldText` → `newText`, dəqiq bir dəfə), `expectedHash?` | Kiçik dəyişiklik bütöv fayl göndərmədən; fayl arada dəyişibsə `conflict`. |
 | `write_workspace_file` | `repo`, `workspaceId`, `path`, `content`, `expectedHash?` | Faylı yaradır və ya bütöv əvəz edir. |
 | `delete_workspace_file` | `repo`, `workspaceId`, `path`, `expectedHash?` | Bir faylı və ya link-i silir (link-in hədəfini yox); qovluq yox. |
-| `start_execution` | `repo`, `workspaceId`, `command`, `workingDirectory?`, `env?`, `timeoutSeconds?` (1-600), `network?`, `maxOutputBytes?`, `idempotencyKey?` | Əmri asinxron başladır. `env` dəyərləri saxlanmır (yalnız adları). `network: registries` yalnız belə yaradılmış workspace-də, icazəli registry-lərə HTTPS. |
+| `start_execution` | `repo`, `workspaceId`, `command`, `workingDirectory?`, `env?`, `timeoutSeconds?` (1-600), `network?`, `maxOutputBytes?`, `waitSeconds?` (0-20), `idempotencyKey?` | Əmri başladır. `waitSeconds` olmadan dərhal `id` ilə qayıdır; `waitSeconds` ilə əmr bu müddətdə bitərsə nəticəni (`exitCode`, `logTail`) eyni çağırışda qaytarır, bitməzsə `id` və `running` (əmr dayandırılmır). `env` dəyərləri saxlanmır (yalnız adları). `network: registries` yalnız belə yaradılmış workspace-də, icazəli registry-lərə HTTPS. |
 | `get_execution` | `repo`, `executionId`, `waitSeconds?` (0-20) | Status, `exitCode`, son çıxış, `networkUsage`. |
 | `get_execution_logs` | `repo`, `executionId`, `stream?` (`stdout`/`stderr`), `after?`, `limit?` | Çıxış hissələrlə; `nextAfter` ilə davam. |
-| `cancel_execution` | `repo`, `executionId` | İcranı və başlatdığı bütün prosesləri dayandırır. |
+| `cancel_execution` | `repo`, `executionId` və ya `batchId` | İcranı və başlatdığı bütün prosesləri dayandırır; `batchId` ilə batch-ı: işləyən addım dayanır, növbəti addımlar başlamır. |
+| `run_batch` (O1) | `repo`, `workspaceId`, `steps` (1-20: `command`, `name?`, `workingDirectory?`, `timeoutSeconds?`, `continueOnError?`, `tailLines?` 0-200), `env?`, `maxOutputBytes?`, `waitSeconds?` (0-20), `idempotencyKey` | Əmrləri bir çağırışla ardıcıl işlədir; hər addım adi icradır (öz `executionId`, `exitCode`, `durationMs`, son sətirlər). Uğursuz addım qalanlarını dayandırır (`continueOnError` istisna). Hər addımdan əvvəl icazələr yenidən yoxlanır, hər addım icra limitinə sayılır. `lost`/`interrupted` addım heç vaxt təkrarlanmır. |
+| `get_batch` (O1) | `repo`, `batchId`, `waitSeconds?` (0-20) | Batch statusu (`running`, `completed`, `failed`, `cancelled`, `interrupted`) və addımlar (`pending`, `running`, `completed`, `failed`, `cancelled`, `interrupted`, `skipped`). Addımın tam çıxışı: `get_execution_logs`. |
 | `get_workspace_changes` | `repo`, `workspaceId`, `diff?`, `paths?` | Baza commit-ə qarşı `added`/`modified`/`deleted`; `diff: true` unified diff (160 KiB-a qədər); `unsupported` link və s. |
 | `commit_workspace` | `repo`, `workspaceId`, `message`, `branch?`, `expectedParentCommit?`, `paths?` | Dəyişiklikləri bir atomik commit-lə branch-a yazır (task branch, qorunan path və branch, qaydalar, secret skanı). Branch irəliləyibsə `branch_head_mismatch`. Sonra baza yeni commit olur. |
 | `destroy_workspace` | `repo`, `workspaceId` | Konteyneri və bütün faylları silir (`destructiveHint`). |
 | `get_image_probe` | `seed` | Klientin alətdən qayıdan şəkli görüb-görmədiyini yoxlayır. |
+
+Bir neçə əmr (yoxlama, build, test, təmizlik) üçün `run_batch`: bir çağırış, bir təsdiq. Qısa tək əmr üçün
+`start_execution {waitSeconds}`: bir çağırış.
 
 Tipik axın: `list_runners` → `create_branch` → `create_workspace {ref}` → `search_workspace`/`read_workspace_file` →
 `start_execution` (testlər) → `get_execution {waitSeconds}` / `get_execution_logs {stream: "stderr"}` →
@@ -308,7 +313,7 @@ Ayarlar config faylında `fullrepo.mcp` altındadır, mühit dəyişənləri il�
 
 Hər `tools/call` üçün bir `mcp.call` sətri yazılır (hər aktor üçün). Nəticə: `allowed`, `blocked` (qadağa və ya
 rate limit) və ya `failed` (timeout daxil). Detallar yalnız `tool`, `ref`, `path`, `id`; fayl məzmunu, patch və
-tokenlər heç vaxt yazılmır. Yazma alətlərində əlavə branch adları, `commit_files`-da dəyişiklik sayı və ilk 20 path yazılır. `initialize`, `ping`, `tools/list` auditə düşmür.
+tokenlər heç vaxt yazılmır. Yazma alətlərində əlavə branch adları, `commit_files`-da dəyişiklik sayı və ilk 20 path, `run_batch`-da addım sayı (əmrlər yox) yazılır. O1-dən bəri hər sətirdə `durationMs` (çağırışın serverdəki müddəti) var. `initialize`, `ping`, `tools/list` auditə düşmür.
 `/mcp` üçün OAuth JWT çağırışları `actorKind: ai` ilə yazılır. `agent` üçün `azp` dəyərinin kənar boşluqları silinir və dəyər 100 simvola qədər qısaldılır, yararlı `azp` olmadıqda `oauth` yazılır. REST JWT aktoru `human` olaraq qalır.
 
 ## AI token yaratmaq

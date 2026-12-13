@@ -1,0 +1,41 @@
+{
+ "A": {
+  "reps": 5,
+  "calls": 20,
+  "writeCalls": 10,
+  "wallMsMedian": 2111.5,
+  "wallMsMin": 2085.6,
+  "wallMsMax": 2170.6,
+  "requestBytes": 4552,
+  "responseBytes": 23735,
+  "agentExecMsMedian": 713,
+  "overheadMsMedian": 1398.5,
+  "allCorrect": true
+ },
+ "B": {
+  "reps": 5,
+  "calls": 10,
+  "writeCalls": 10,
+  "wallMsMedian": 2097.3,
+  "wallMsMin": 2034.6,
+  "wallMsMax": 2174.9,
+  "requestBytes": 2842,
+  "responseBytes": 12863,
+  "agentExecMsMedian": 729,
+  "overheadMsMedian": 1368.3,
+  "allCorrect": true
+ },
+ "C": {
+  "reps": 5,
+  "calls": 1,
+  "writeCalls": 1,
+  "wallMsMedian": 2143.4,
+  "wallMsMin": 2133.8,
+  "wallMsMax": 2173.5,
+  "requestBytes": 644,
+  "responseBytes": 6272,
+  "agentExecMsMedian": 718,
+  "overheadMsMedian": 1425.4,
+  "allCorrect": true
+ }
+}
