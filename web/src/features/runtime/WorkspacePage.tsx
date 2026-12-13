@@ -9,7 +9,7 @@ import { fullDate, shortId, timeAgo } from '../../lib/format'
 import { commitUrl, treeUrl } from '../../lib/refs'
 import { useRepoCtx } from '../../components/RepoLayout'
 import { ErrorBox, PageHeader, Skeleton } from '../../components/ui'
-import { Collapsible, ExecutionState, WorkspaceState, duration, executionUrl } from '../../components/runtimeParts'
+import { Collapsible, ExecutionState, WorkspaceState, duration, executionUrl, workspaceTitle } from '../../components/runtimeParts'
 
 const changeTone: Record<string, string> = { added: 'chip--good', modified: 'chip--accent', deleted: 'chip--bad' }
 
@@ -33,9 +33,9 @@ export default function WorkspacePage() {
   return (
     <>
       <PageHeader
-        eyebrow={<><Link className="link-quiet" href={`/${encodeURIComponent(repo)}/workspaces`}>Workspaces</Link><span className="text-hint">/</span><span>{w.backend === 'native' ? 'Native' : 'Sandbox'}</span></>}
-        title={<span className="mono" style={{ fontSize: 'inherit' }}>{w.id}</span>}
-        subtitle={<WorkspaceState workspace={w} />}
+        eyebrow={<><Link className="link-quiet" href={`/${encodeURIComponent(repo)}/workspaces`}>Workspaces</Link><span className="text-hint">/</span><span className="mono">{w.id}</span></>}
+        title={workspaceTitle(w)}
+        subtitle={<span className="flex flex-wrap items-center gap-3"><WorkspaceState workspace={w} /><span className="chip">{w.backend === 'native' ? 'Native' : 'Sandbox'}</span><span className="text-muted">on {w.runner.name}</span></span>}
         actions={<Link className="button" href={`/${encodeURIComponent(repo)}/executions?workspace=${encodeURIComponent(w.id)}`}><SquareTerminal size={15} aria-hidden /> All executions</Link>}
       />
       <div className="split">
@@ -88,7 +88,8 @@ export default function WorkspacePage() {
           <header className="panel-header"><h2 className="panel-title"><BoxIcon size={15} aria-hidden /> Workspace</h2></header>
           <div className="panel-body">
             <dl className="kv">
-              <dt>Device</dt><dd>{w.runner.name} <span className="text-muted">· {w.runner.status}</span></dd>
+              <dt>Device</dt><dd><Link href={`/devices/${encodeURIComponent(w.runner.id)}`}>{w.runner.name}</Link> <span className="text-muted">· {w.runner.status}</span></dd>
+              <dt>Identifier</dt><dd className="mono">{w.id}</dd>
               <dt>Kind</dt><dd>{w.backend === 'native' ? 'Native' : 'Sandbox'}{w.project && ` · ${w.project}`}</dd>
               {w.source.branch && <><dt>Branch</dt><dd><Link className="mono" href={treeUrl(repo, w.source.branch)}>{w.source.branch}</Link></dd></>}
               {w.source.ref && w.source.ref !== w.source.branch && <><dt>Ref</dt><dd className="mono">{w.source.ref}</dd></>}

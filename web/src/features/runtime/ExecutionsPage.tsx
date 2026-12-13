@@ -9,7 +9,7 @@ import { api } from '../../lib/api'
 import type { Execution } from '../../lib/api'
 import { fullDate, timeAgo } from '../../lib/format'
 import { ErrorBox, PageHeader, Skeleton } from '../../components/ui'
-import { ExecutionState, RepoLink, RuntimeOff, duration, executionUrl, runtimeUnavailable, workspaceUrl } from '../../components/runtimeParts'
+import { ExecutionState, RepoLink, RuntimeOff, duration, executionUrl, runtimeUnavailable, useRepoNames, workspaceUrl } from '../../components/runtimeParts'
 
 const filters = [
   { key: '', label: 'All' },
@@ -33,6 +33,7 @@ export default function ExecutionsPage({ repo }: { repo?: string }) {
     refetchInterval: (query) => query.state.data?.pages.some((page) => page.executions.some((item) => item.status === 'running')) ? 5000 : false,
     retry: false,
   })
+  const name = useRepoNames()
   const rows: Execution[] = list.data?.pages.flatMap((page) => page.executions) ?? []
 
   return (
@@ -77,12 +78,12 @@ export default function ExecutionsPage({ repo }: { repo?: string }) {
                           <span className="mark"><SquareTerminal size={15} aria-hidden /></span>
                           <span className="min-w-0">
                             <strong className="mono block truncate" style={{ fontSize: 12.5 }} title={execution.command}>{execution.command}</strong>
-                            <small>{execution.id}{execution.pty && ' · terminal'}{execution.workingDirectory && ` · ${execution.workingDirectory}`}</small>
+                            <small>{!repo && `${name(key)} · `}{execution.id}{execution.pty && ' · terminal'}{execution.workingDirectory && ` · ${execution.workingDirectory}`}</small>
                           </span>
                         </Link>
                       </td>
                       <td><ExecutionState execution={execution} /></td>
-                      {!repo && <td className="hide-sm"><RepoLink repo={key} /></td>}
+                      {!repo && <td className="hide-sm"><RepoLink repo={key} name={name(key)} /></td>}
                       <td className="hide-sm hide-md"><Link className="mono text-[12px]" href={workspaceUrl(key, execution.workspaceId)}>{execution.workspaceId}</Link></td>
                       <td className="num hide-sm text-muted">{execution.status === 'running' ? '—' : duration(execution.durationMs)}</td>
                       <td className="num text-muted"><time dateTime={execution.createdAt} title={fullDate(execution.createdAt)}>{timeAgo(execution.createdAt)}</time></td>

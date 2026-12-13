@@ -8,7 +8,7 @@ import { api } from '../../lib/api'
 import type { Workspace } from '../../lib/api'
 import { fullDate, shortId, timeAgo } from '../../lib/format'
 import { ErrorBox, PageHeader, Skeleton } from '../../components/ui'
-import { RepoLink, RuntimeOff, WorkspaceState, runtimeUnavailable, workspaceUrl } from '../../components/runtimeParts'
+import { RepoLink, RuntimeOff, WorkspaceState, runtimeUnavailable, useRepoNames, workspaceTitle, workspaceUrl } from '../../components/runtimeParts'
 
 const filters = [
   { key: 'open', label: 'Open' },
@@ -28,6 +28,7 @@ export default function WorkspacesPage({ repo }: { repo?: string }) {
     getNextPageParam: (last) => last.nextBefore ?? undefined,
     retry: false,
   })
+  const name = useRepoNames()
   const rows: Workspace[] = list.data?.pages.flatMap((page) => page.workspaces) ?? []
 
   return (
@@ -74,18 +75,18 @@ export default function WorkspacesPage({ repo }: { repo?: string }) {
                         <Link className="dt-primary" href={workspaceUrl(key, workspace.id)} prefetch={false}>
                           <span className="mark"><BoxIcon size={15} aria-hidden /></span>
                           <span className="min-w-0">
-                            <strong className="mono" style={{ fontSize: 13 }}>{workspace.id}</strong>
+                            <strong>{workspaceTitle(workspace)}</strong>
                             <small>
-                              {workspace.backend === 'native' ? 'Native' : 'Sandbox'}
+                              {!repo && `${name(key)} · `}{workspace.backend === 'native' ? 'Native' : 'Sandbox'}
                               {workspace.project && ` · ${workspace.project}`}
                               {workspace.byTaskToken && ' · task token'}
-                              {workspace.error && ` · ${workspace.error}`}
+                              {workspace.error && ` · ${workspace.error}`}{' · '}<span className="mono">{workspace.id}</span>
                             </small>
                           </span>
                         </Link>
                       </td>
                       <td><WorkspaceState workspace={workspace} /></td>
-                      {!repo && <td className="hide-sm"><RepoLink repo={key} /></td>}
+                      {!repo && <td className="hide-sm"><RepoLink repo={key} name={name(key)} /></td>}
                       <td className="hide-sm">
                         <span className="status mono text-muted">
                           <GitBranch size={12} aria-hidden />

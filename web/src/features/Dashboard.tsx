@@ -9,7 +9,7 @@ import type { CheckpointBrief, Execution, RepositoryInfo } from '../lib/api'
 import { fullDate, timeAgo } from '../lib/format'
 import { tasksUrl } from '../lib/refs'
 import { ErrorBox, PageHeader, Skeleton, Stat, StatusDot } from '../components/ui'
-import { Collapsible, ExecutionState, RuntimeOff, WorkspaceState, duration, executionUrl, runnerTones, runtimeUnavailable, workspaceUrl } from '../components/runtimeParts'
+import { Collapsible, ExecutionState, RuntimeOff, WorkspaceState, duration, executionUrl, runnerTones, runtimeUnavailable, workspaceTitle, workspaceUrl } from '../components/runtimeParts'
 import { NewRepositoryDialog } from './NewRepositoryDialog'
 
 /** Per-repository figures are fetched for the most recently updated repositories only. */
@@ -73,6 +73,8 @@ export default function Dashboard() {
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
   const checkpointsReady = repos.isSuccess && checkpoints.every((query) => !query.isPending)
 
+  const repoNames = new Map((repos.data ?? []).map((repo) => [repo.key, repo.name]))
+  const repoName = (key: string) => repoNames.get(key) ?? key
   const devices = runners.data?.runners ?? []
   const online = devices.filter((runner) => runner.status === 'online').length
   const runtimeOff = runtimeUnavailable(runners.error)
@@ -126,7 +128,7 @@ export default function Dashboard() {
                       <Link className="row-item" href={executionUrl(execution.repository!, execution.id)} prefetch={false}>
                         <div className="grow">
                           <div className="row-title"><span className="mono" title={execution.command}>{execution.command}</span></div>
-                          <div className="row-meta"><span className="mono">{execution.repository}</span><span>started {timeAgo(execution.createdAt)}</span></div>
+                          <div className="row-meta"><span>{repoName(execution.repository!)}</span><span>started {timeAgo(execution.createdAt)}</span></div>
                         </div>
                         <ExecutionState execution={execution} />
                       </Link>
@@ -147,8 +149,8 @@ export default function Dashboard() {
                     <li key={workspace.id}>
                       <Link className="row-item" href={workspaceUrl(workspace.repository!, workspace.id)} prefetch={false}>
                         <div className="grow">
-                          <div className="row-title"><span className="mono">{workspace.source.branch ?? workspace.id}</span><span className="chip">{workspace.backend === 'native' ? 'Native' : 'Sandbox'}</span></div>
-                          <div className="row-meta"><span className="mono">{workspace.repository}</span><span>{workspace.runner.name}</span><span>expires {timeAgo(workspace.expiresAt)}</span></div>
+                          <div className="row-title"><span>{workspaceTitle(workspace)}</span><span className="chip">{workspace.backend === 'native' ? 'Native' : 'Sandbox'}</span></div>
+                          <div className="row-meta"><span>{repoName(workspace.repository!)}</span><span>{workspace.runner.name}</span><span>expires {timeAgo(workspace.expiresAt)}</span></div>
                         </div>
                         <WorkspaceState workspace={workspace} />
                       </Link>
@@ -251,7 +253,7 @@ export default function Dashboard() {
                       <span className="mark"><SquareTerminal size={14} aria-hidden /></span>
                       <div className="grow">
                         <div className="row-title"><span className="mono" title={item.execution.command}>{item.execution.command}</span></div>
-                        <div className="row-meta"><ExecutionState execution={item.execution} /><span>{duration(item.execution.durationMs)}</span><span className="mono">{item.execution.repository}</span><time dateTime={item.at} title={fullDate(item.at)}>{timeAgo(item.at)}</time></div>
+                        <div className="row-meta"><ExecutionState execution={item.execution} /><span>{duration(item.execution.durationMs)}</span><span>{repoName(item.execution.repository!)}</span><time dateTime={item.at} title={fullDate(item.at)}>{timeAgo(item.at)}</time></div>
                       </div>
                     </Link>
                   </li>
@@ -262,7 +264,7 @@ export default function Dashboard() {
                       <div className="grow">
                         <div className="row-title"><span>Checkpoint <span className="mono">{item.checkpoint.taskRef}</span></span><span className="chip chip--mono">v{item.checkpoint.version}</span></div>
                         {item.checkpoint.summary.nextAction && <p className="row-meta"><span className="truncate">Next: {item.checkpoint.summary.nextAction}</span></p>}
-                        <div className="row-meta"><span>{item.checkpoint.author.agent ?? 'AI client'}</span><span className="mono">{item.checkpoint.repo.key}</span><time dateTime={item.at} title={fullDate(item.at)}>{timeAgo(item.at)}</time></div>
+                        <div className="row-meta"><span>{item.checkpoint.author.agent ?? 'AI client'}</span><span>{item.checkpoint.repo.name}</span><time dateTime={item.at} title={fullDate(item.at)}>{timeAgo(item.at)}</time></div>
                       </div>
                     </Link>
                   </li>
@@ -280,7 +282,7 @@ export default function Dashboard() {
             ) : (
               <ul className="row-list">
                 {devices.slice(0, 6).map((runner) => (
-                  <li key={runner.id} className="row-item">
+                  <li key={runner.id}><Link className="row-item" href={`/devices/${encodeURIComponent(runner.id)}`}>
                     <span className="mark"><Cpu size={15} aria-hidden /></span>
                     <div className="grow">
                       <div className="row-title"><span>{runner.name}</span><span className="chip">{runner.kind === 'native' ? 'Native' : 'Sandbox'}</span></div>
@@ -291,7 +293,7 @@ export default function Dashboard() {
                       </div>
                     </div>
                     <StatusDot tone={runnerTones[runner.status][0]}>{runnerTones[runner.status][1]}</StatusDot>
-                  </li>
+                  </Link></li>
                 ))}
               </ul>
             )}

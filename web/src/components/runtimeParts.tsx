@@ -4,7 +4,8 @@ import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import Link from 'next/link'
 import { ChevronRight } from 'lucide-react'
-import { ApiError } from '../lib/api'
+import { useQuery } from '@tanstack/react-query'
+import { api, ApiError } from '../lib/api'
 import type { Execution, ExecutionStatus, Runner, Workspace, WorkspaceStatus } from '../lib/api'
 import { StatusDot } from './ui'
 import type { Tone } from './ui'
@@ -83,8 +84,20 @@ export function RuntimeOff() {
   )
 }
 
-export function RepoLink({ repo }: { repo: string }) {
-  return <Link className="mono" href={`/${encodeURIComponent(repo)}`}>{repo}</Link>
+/** Repository names by key, from the list the dashboard already loads (shared cache). */
+export function useRepoNames() {
+  const repos = useQuery({ queryKey: ['repositories'], queryFn: api.repositories, staleTime: 60_000 })
+  const names = new Map((repos.data ?? []).map((repo) => [repo.key, repo.name]))
+  return (key: string) => names.get(key) ?? key
+}
+
+export function RepoLink({ repo, name }: { repo: string; name?: string }) {
+  return <Link href={`/${encodeURIComponent(repo)}`} title={repo}>{name ?? repo}</Link>
+}
+
+/** A workspace in words: its project or branch, then the repository, before its identifier. */
+export function workspaceTitle(workspace: Pick<Workspace, 'project' | 'source' | 'id'>) {
+  return workspace.project ?? workspace.source.branch ?? workspace.source.ref ?? workspace.id
 }
 
 /**

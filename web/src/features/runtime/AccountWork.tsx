@@ -11,7 +11,7 @@ import { tasksUrl } from '../../lib/refs'
 import { ErrorBox, PageHeader, Skeleton, StatusDot } from '../../components/ui'
 import { TaskFinishBadge } from '../../components/taskParts'
 import { authorLabel } from '../../components/checkpointParts'
-import { RepoLink } from '../../components/runtimeParts'
+import { RepoLink, useRepoNames } from '../../components/runtimeParts'
 
 /** Tasks and checkpoints are kept per repository: these pages read the most recently updated ones. */
 export const FAN_OUT = 12
@@ -55,6 +55,7 @@ export function AccountTasks() {
   })
   const checkpoints = useCheckpoints(recent)
   const [query, setQuery] = useState('')
+  const name = useRepoNames()
   const byTask = new Map(checkpoints.rows.map((row) => [`${row.repo}/${row.taskRef}`, row]))
   const rows: (TaskSummary & { repo: string })[] = recent
     .flatMap((repo, index) => (tasks[index]?.data?.tasks ?? []).map((task) => ({ ...task, repo: repo.key })))
@@ -99,7 +100,7 @@ export function AccountTasks() {
                         </span>
                       </Link>
                     </td>
-                    <td className="hide-sm"><RepoLink repo={task.repo} /></td>
+                    <td className="hide-sm"><RepoLink repo={task.repo} name={name(task.repo)} /></td>
                     <td>{task.finishStatus ? <TaskFinishBadge status={task.finishStatus} /> : task.activeTokens > 0 ? <StatusDot tone="good">In progress</StatusDot> : <StatusDot tone="idle">No active token</StatusDot>}</td>
                     <td className="hide-sm">{checkpoint ? <span className="chip chip--mono chip--accent">v{checkpoint.version}</span> : <span className="text-hint">—</span>}</td>
                     <td className="num text-muted">{task.lastActivityAt ? <time dateTime={task.lastActivityAt} title={fullDate(task.lastActivityAt)}>{timeAgo(task.lastActivityAt)}</time> : '—'}</td>
@@ -118,6 +119,7 @@ export function AccountTasks() {
 export function AccountCheckpoints() {
   const { repos, recent, total } = useRecentRepositories()
   const { rows, ready } = useCheckpoints(recent)
+  const name = useRepoNames()
   return (
     <>
       <PageHeader title="Checkpoints" subtitle="The latest handoff your AI clients saved for each task, so another client can continue it" />
@@ -141,7 +143,7 @@ export function AccountCheckpoints() {
                     <Link className="dt-primary" href={tasksUrl(checkpoint.repo, checkpoint.taskRef)} prefetch={false}>
                       <span className="min-w-0">
                         <strong className="mono" style={{ fontSize: 13 }}>{checkpoint.taskRef} <span className="chip chip--mono chip--accent">v{checkpoint.version}</span></strong>
-                        <small>{checkpoint.repo}{checkpoint.branch && ` · ${checkpoint.branch}`} · {checkpoint.summary.remaining} remaining</small>
+                        <small>{name(checkpoint.repo)}{checkpoint.branch && ` · ${checkpoint.branch}`} · {checkpoint.summary.remaining} remaining</small>
                       </span>
                     </Link>
                   </td>

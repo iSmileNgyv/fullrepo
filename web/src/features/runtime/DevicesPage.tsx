@@ -108,10 +108,10 @@ export default function DevicesPage() {
                     return (
                       <tr key={runner.id}>
                         <td className="fill">
-                          <div className="dt-primary">
+                          <Link className="dt-primary" href={`/devices/${encodeURIComponent(runner.id)}`}>
                             <span className="mark"><Cpu size={15} aria-hidden /></span>
                             <span className="min-w-0"><strong>{runner.name}</strong><small>{runner.host ?? runner.id}{runner.isolation.engine && ` · ${runner.isolation.engine}`}{runner.isolation.network && `, network ${runner.isolation.network}`}</small></span>
-                          </div>
+                          </Link>
                         </td>
                         <td><StatusDot tone={tone}>{label}</StatusDot></td>
                         <td className="hide-sm">

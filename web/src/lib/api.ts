@@ -1019,6 +1019,20 @@ export interface WorkspaceChanges {
   truncated: boolean
 }
 
+export interface ExecutionOutput {
+  executionId: string
+  stream: 'stdout' | 'stderr'
+  offset: number
+  length: number
+  size: number
+  eof: boolean
+  complete: boolean
+  dropped: number
+  encoding: 'text' | 'base64'
+  text?: string
+  status: ExecutionStatus
+}
+
 export interface WorkspaceQuery { status?: string; runnerId?: string; before?: string; limit?: number }
 export interface ExecutionQuery { status?: string; workspaceId?: string; before?: string; limit?: number }
 
@@ -1617,6 +1631,12 @@ export const api = {
   checkpoint: (key: string, taskRef: string, version?: number) =>
     json<CheckpointDetail>(`${repoBase(key)}/checkpoints/${encodeURIComponent(taskRef)}${qs({ version })}`),
   runnerAction: (id: string, action: 'pause' | 'resume') => post<unknown>(`/api/runners/${encodeURIComponent(id)}/${action}`, {}),
+  setRunnerRepositories: (id: string, repositories: string[]) =>
+    put<{ id: string; repositories: string[] }>(`/api/runners/${encodeURIComponent(id)}/repositories`, { repositories }),
+  executionOutput: (key: string, id: string, q: { stream?: 'stdout' | 'stderr'; offset?: number; length?: number } = {}) =>
+    json<ExecutionOutput>(`${repoBase(key)}/executions/${encodeURIComponent(id)}/output${qs({ ...q })}`),
+  sendExecutionInput: (key: string, id: string, body: { data?: string; signal?: 'interrupt' | 'eof' | 'terminate' | 'kill' }) =>
+    post<unknown>(`${repoBase(key)}/executions/${encodeURIComponent(id)}/input`, body),
   revokeRunner: (id: string) => del(`/api/runners/${encodeURIComponent(id)}`),
   workspaces: (q: WorkspaceQuery = {}) => json<{ workspaces: Workspace[]; nextBefore: string | null }>(`/api/workspaces${qs({ ...q })}`),
   executions: (q: ExecutionQuery = {}) => json<{ executions: Execution[]; nextBefore: string | null }>(`/api/executions${qs({ ...q })}`),

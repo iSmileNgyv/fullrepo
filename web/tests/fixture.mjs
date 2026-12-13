@@ -32,7 +32,8 @@ const runner = (id, name, status, kind, host, version, seen) => ({
   projects: [], keyRotatedAt: null, pausedAt: status === 'paused' ? date : null, repositories: [repoKey],
 })
 const runners = [
-  runner('rnr_mac', 'sam-macbook', 'online', 'native', 'macOS 26 · arm64', '0.4.0', hoursAgo(0)),
+  { ...runner('rnr_mac', 'sam-macbook', 'online', 'native', 'macOS 26 · arm64', '0.4.0', hoursAgo(0)), profiles: ['native'],
+    projects: [{ name: 'orbit', repository: repoKey, write: true, exec: true, pty: true, browser: true }, { name: 'notes', repository: null, write: false, exec: false, pty: false, browser: false }] },
   runner('rnr_build', 'build-linux-01', 'online', 'sandbox', 'Linux · x86_64', '0.4.0', hoursAgo(0)),
   runner('rnr_lab', 'qa-lab', 'paused', 'sandbox', 'Linux · x86_64', '0.3.2', hoursAgo(26)),
 ]
@@ -116,6 +117,7 @@ const executions = [
   executionRow('exe_9c11', 'wsp_7f3a91c2', repoKey, 'npm test -- --grep "delivery contract"', 'running', null, null, hoursAgo(0.05)),
   executionRow('exe_51d2', 'wsp_7f3a91c2', repoKey, 'npm test -- test/retry.test.ts', 'completed', 0, 8421, hoursAgo(0.7)),
   executionRow('exe_44a0', 'wsp_7f3a91c2', repoKey, 'npm run lint', 'completed', 1, 3120, hoursAgo(0.9)),
+  executionRow('exe_pty1', 'wsp_2b81d0e4', repoKey, 'npm run dev', 'running', null, null, hoursAgo(0.02), { pty: true, backend: 'native', outputOnDevice: { stdout: true, stderr: true } }),
   executionRow('exe_3e7b', 'wsp_2b81d0e4', repoKey, 'cargo build --release', 'failed', null, 61200, hoursAgo(19), { error: 'The device went offline during the command' }),
 ]
 const logEntries = [
@@ -287,6 +289,11 @@ async function handle(req, res) {
   const store = state(cookie)
   if (pathname === '/api/auth/self') return send(self)
   if (pathname === '/api/runners') return send({ runners })
+  const runnerRepos = /^\/api\/runners\/([^/]+)\/repositories$/.exec(pathname)
+  if (runnerRepos && req.method === 'PUT') {
+    const input = await body()
+    return send({ id: runnerRepos[1], repositories: input.repositories })
+  }
   if (pathname === '/api/version') return send(version)
   if (pathname === '/api/downloads') return send(downloads)
   if (pathname === '/api/workspaces') return send({ workspaces: listWorkspaces(searchParams), nextBefore: null })
@@ -431,6 +438,12 @@ async function handle(req, res) {
     if (workspaceMatch[2]) return send({ workspaceId: found.id, base: { commit: head, branch: found.source.branch }, counts: { added: 1, modified: 2, deleted: 0 },
       changes: [{ path: 'src/dispatch.ts', status: 'modified' }, { path: 'src/transport.ts', status: 'modified' }, { path: 'test/retry.test.ts', status: 'added' }], truncated: false, unsupported: [] })
     return send({ ...found, executions: executions.filter((item) => item.workspaceId === found.id) })
+  }
+  const ptyMatch = /^\/executions\/([^/]+)\/(input|output)$/.exec(key)
+  if (ptyMatch) {
+    if (ptyMatch[2] === 'input' && req.method === 'POST') return send({ accepted: true, ...(await body()) }, 202)
+    const text = 'VITE v6.0.0  ready in 412 ms\n\n  ➜  Local:   http://localhost:5173/\n'
+    return send({ executionId: ptyMatch[1], stream: searchParams.get('stream') ?? 'stdout', offset: 0, length: text.length, size: text.length, eof: true, complete: false, dropped: 0, encoding: 'text', text, status: 'running' })
   }
   const executionMatch = /^\/executions\/([^/]+)(\/logs)?$/.exec(key)
   if (executionMatch) {

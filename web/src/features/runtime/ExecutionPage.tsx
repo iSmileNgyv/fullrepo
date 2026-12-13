@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { useParams } from 'next/navigation'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Ban, SquareTerminal } from 'lucide-react'
+import { Ban, CornerDownLeft, HardDriveDownload, Maximize2, Minimize2, SquareTerminal } from 'lucide-react'
 import { api } from '../../lib/api'
 import type { ExecutionLogs } from '../../lib/api'
 import { fullDate, timeAgo } from '../../lib/format'
@@ -50,6 +50,42 @@ function useLog(repo: string, id: string, running: boolean) {
   return { entries, error, done }
 }
 
+/** Native terminal sessions take input while they run: a line, or a signal. */
+function TerminalInput({ repo, id }: { repo: string; id: string }) {
+  const [line, setLine] = useState('')
+  const send = useMutation({
+    mutationFn: (body: { data?: string; signal?: 'interrupt' | 'eof' | 'terminate' | 'kill' }) => api.sendExecutionInput(repo, id, body),
+    onError: (error) => toast.error((error as Error).message),
+  })
+  return (
+    <form className="terminal-input" onSubmit={(event) => { event.preventDefault(); send.mutate({ data: `${line}\n` }); setLine('') }}>
+      <span className="mono text-hint" aria-hidden>$</span>
+      <input value={line} onChange={(event) => setLine(event.target.value)} placeholder="Type input and press Enter" aria-label="Terminal input" autoComplete="off" spellCheck={false} />
+      <button type="submit" className="button button--sm" disabled={send.isPending}><CornerDownLeft size={13} aria-hidden /> Send</button>
+      <button type="button" className="button button--sm" disabled={send.isPending} onClick={() => send.mutate({ signal: 'interrupt' })} title="Interrupt (Ctrl-C)">Ctrl-C</button>
+      <button type="button" className="button button--sm" disabled={send.isPending} onClick={() => send.mutate({ signal: 'eof' })} title="End of input (Ctrl-D)">Ctrl-D</button>
+    </form>
+  )
+}
+
+/** Native sessions keep the complete output on the device: read it in 256 KB pieces while the device is online. */
+function useDeviceOutput(repo: string, id: string) {
+  const [text, setText] = useState<Record<'stdout' | 'stderr', string>>({ stdout: '', stderr: '' })
+  const [state, setState] = useState<{ offset: number; eof: boolean; size: number | null }>({ offset: 0, eof: false, size: null })
+  const [stream, setStream] = useState<'stdout' | 'stderr'>('stdout')
+  const read = useMutation({
+    mutationFn: (from: number) => api.executionOutput(repo, id, { stream, offset: from, length: 256 * 1024 }),
+    onSuccess: (answer) => {
+      setText((current) => ({ ...current, [stream]: (answer.offset === 0 ? '' : current[stream]) + (answer.text ?? '') }))
+      setState({ offset: answer.offset + answer.length, eof: answer.eof, size: answer.size })
+    },
+  })
+  return {
+    text: text[stream], stream, state, read,
+    choose: (next: 'stdout' | 'stderr') => { setStream(next); setState({ offset: 0, eof: false, size: null }) },
+  }
+}
+
 export default function ExecutionPage() {
   const { key: repo, perms } = useRepoCtx()
   const { id } = useParams<{ id: string }>()
@@ -64,6 +100,17 @@ export default function ExecutionPage() {
   const [stream, setStream] = useState<Stream>('all')
   const [follow, setFollow] = useState(true)
   const view = useRef<HTMLPreElement>(null)
+  const [full, setFull] = useState(false)
+  const device = useDeviceOutput(repo, id)
+  const [source, setSource] = useState<'log' | 'device'>('log')
+  useEffect(() => {
+    if (!full) return
+    view.current?.focus()
+    const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setFull(false) }
+    window.addEventListener('keydown', close)
+    document.body.style.overflow = 'hidden'
+    return () => { window.removeEventListener('keydown', close); document.body.style.overflow = '' }
+  }, [full])
   useEffect(() => {
     if (follow && view.current) view.current.scrollTop = view.current.scrollHeight
   }, [log.entries.length, follow])
@@ -92,18 +139,41 @@ export default function ExecutionPage() {
         )}
       />
       <div className="split">
-        <section className="panel min-w-0" aria-labelledby="output-title">
+        <section className={`panel min-w-0 ${full ? 'panel--fullscreen' : ''}`} aria-labelledby="output-title" role={full ? 'dialog' : undefined} aria-modal={full || undefined}>
           <header className="panel-header">
-            <h2 id="output-title" className="panel-title"><SquareTerminal size={15} aria-hidden /> Output</h2>
-            <span className="flex items-center gap-2">
-              <span className="segmented" role="group" aria-label="Stream">
-                {(['all', 'stdout', 'stderr'] as const).map((item) => (
-                  <button key={item} type="button" aria-pressed={stream === item} onClick={() => setStream(item)}>{item === 'all' ? 'All' : item}</button>
-                ))}
-              </span>
-              {text && <CopyButton text={text} label="Copy output" />}
+            <h2 id="output-title" className="panel-title"><SquareTerminal size={15} aria-hidden /> Output{full && <span className="mono text-muted" style={{ fontWeight: 400 }}>{e.command}</span>}</h2>
+            <span className="flex flex-wrap items-center gap-2">
+              {e.outputOnDevice !== null && e.outputOnDevice !== undefined && (
+                <span className="segmented" role="group" aria-label="Output source">
+                  <button type="button" aria-pressed={source === 'log'} onClick={() => setSource('log')}>Stored log</button>
+                  <button type="button" aria-pressed={source === 'device'} onClick={() => setSource('device')}>On device</button>
+                </span>
+              )}
+              {source === 'log' ? (
+                <span className="segmented" role="group" aria-label="Stream">
+                  {(['all', 'stdout', 'stderr'] as const).map((item) => (
+                    <button key={item} type="button" aria-pressed={stream === item} onClick={() => setStream(item)}>{item === 'all' ? 'All' : item}</button>
+                  ))}
+                </span>
+              ) : (
+                <span className="segmented" role="group" aria-label="Device stream">
+                  {(['stdout', 'stderr'] as const).map((item) => (
+                    <button key={item} type="button" aria-pressed={device.stream === item} onClick={() => device.choose(item)}>{item}</button>
+                  ))}
+                </span>
+              )}
+              {(source === 'log' ? text : device.text) && <CopyButton text={source === 'log' ? text : device.text} label="Copy output" />}
+              <button type="button" className="button button--sm button--ghost" aria-pressed={full} onClick={() => setFull(!full)}
+                aria-label={full ? 'Exit full screen (Esc)' : 'Show output full screen'} title={full ? 'Exit full screen (Esc)' : 'Full screen'}>
+                {full ? <Minimize2 size={14} aria-hidden /> : <Maximize2 size={14} aria-hidden />}
+              </button>
             </span>
           </header>
+          {source === 'device' ? (
+            <pre ref={view} className="terminal" tabIndex={0} aria-label="Output on the device">
+              {device.text || <span className="text-hint">{device.read.isPending ? 'Reading from the device…' : device.read.isError ? (device.read.error as Error).message : 'Read the complete output kept on the device.'}</span>}
+            </pre>
+          ) : (
           <pre ref={view} className="terminal" tabIndex={0} aria-label="Command output" aria-live={running ? 'polite' : undefined}
             onScroll={(event) => {
               const el = event.currentTarget
@@ -113,6 +183,16 @@ export default function ExecutionPage() {
               ? <span className="text-hint">{log.done || log.error ? (e.outputOnDevice ? 'The output stays on the device.' : 'No output.') : 'Reading output…'}</span>
               : shown.map((entry) => <span key={entry.seq} className={entry.stream === 'stderr' ? 'terminal-err' : undefined}>{entry.text}</span>)}
           </pre>
+          )}
+          {source === 'device' && (
+            <div className="terminal-input">
+              <HardDriveDownload size={14} className="text-muted" aria-hidden />
+              <span className="grow text-[12.5px] text-muted">{device.state.size === null ? 'Not read yet' : `${bytes(device.state.offset)} of ${bytes(device.state.size)} read`}</span>
+              <button type="button" className="button button--sm" disabled={device.read.isPending || device.state.eof}
+                onClick={() => device.read.mutate(device.state.offset)}>{device.state.size === null ? 'Read from device' : device.state.eof ? 'All read' : 'Read more'}</button>
+            </div>
+          )}
+          {source === 'log' && running && e.pty && perms?.permissions.canPush && <TerminalInput repo={repo} id={id} />}
           <footer className="panel-footer flex flex-wrap gap-x-4 gap-y-1">
             <span>{log.entries.length} log entries · {bytes(e.logBytes)}</span>
             {e.logTruncated && <span className="text-warn">The stored log was truncated</span>}
