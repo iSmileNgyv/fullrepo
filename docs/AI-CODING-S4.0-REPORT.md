@@ -13,10 +13,84 @@ passes.
 | --- | --- | --- |
 | 1. Generated | Server renders a seed-derived PNG | Verified (S0; `screenshot` size added here) |
 | 2. Returned via MCP | `tools/call get_image_probe` returns an MCP `image` content block (base64 PNG, `image/png`) after a text block | Verified over HTTP MCP with PostgreSQL ([tests](#tests)) |
-| 3. Shown to the user | ChatGPT renders the picture in the chat | **Unverified**: owner test A |
-| 4. Seen by the model | The model reads the pixels and gives the right answer | **Unverified**: owner test A; owner test B for screenshot-sized images |
+| 3. Shown to the user | ChatGPT renders the picture in the chat | Not reported in test A |
+| 4. Seen by the model | The model reads the pixels and gives the right answer | **FAIL** in production (test A, 2026-12-13); cause under test, see [S4.0b](#s40b-where-the-image-is-lost) |
 
-Nobody may claim ChatGPT support for image transport until test A passes.
+ChatGPT does not support FullRepo's image transport as deployed.
+
+## Owner test A result (2026-12-13)
+
+Production `get_image_probe`, ordinary ChatGPT Plus conversation, seed `c7a91f3e`. The model received only `seed`,
+`mimeType` (`image/png`), `width` 480, `height` 320, `size` 1071 and `sha256` `b4b44554…`. It saw no picture, did not
+guess, and could not give the number or shapes. **Visual transport: FAIL.**
+
+## S4.0b: where the image is lost
+
+### Evidence
+
+- **Our response conforms to the MCP spec.** The production result is `content: [text, image]` with
+  `{"type":"image","data":<base64 PNG>,"mimeType":"image/png"}` (PNG signature checked in tests), plus
+  `structuredContent`. The tool declares an `outputSchema`. Encoding and MIME type are standard, and at 1 KB size is
+  not the cause.
+- **What ChatGPT gave the model** is exactly the six fields that appear in *both* the text block and
+  `structuredContent`. The production response does not label them, so the observation cannot tell which of the two
+  arrived.
+- **Official OpenAI documentation** ([reference, Tool results](https://developers.openai.com/plugins/reference)):
+  `structuredContent` is "Surfaced to the model and the component. Must match the declared `outputSchema`, when
+  provided"; `content` (string or `Content[]`) is "Surfaced to the model and the component"; `_meta` is "Hidden from the
+  model". [Build an MCP server](https://developers.openai.com/plugins/build/mcp-server) describes `content` as "text or
+  other MCP content". **Not documented:** whether image blocks reach model vision, whether `content` is dropped when
+  `structuredContent` or `outputSchema` is present, embedded resources, `resource_link`, or any result size limit.
+- **The only documented image-to-model path** is widget state (`window.openai.setWidgetState` with `imageIds`, "if you
+  want the model to see image IDs during follow-up turns"). Its file IDs come from `window.openai.uploadFile` ("Upload a
+  user-selected file"). It needs a `ui://` component, a user-selected file and a later turn, and the docs promise only
+  that the model sees the *IDs*.
+- Community reports (not authoritative) describe image-only results arriving as `{}`, and inline images reaching the
+  assistant as serialized text rather than pixels.
+
+### Hypotheses and the smallest test for each (branch, not deployed)
+
+`get_image_probe` keeps its name, so the tool count stays 62. It gets one more optional argument, `variant`, and **no
+longer declares an `outputSchema`**. Every text field carries `channel` (`content.text` or `structuredContent`) and
+`variant`, so the model's quote of what it received shows which parts got through. All variants carry the same PNG.
+Wire evidence: [01-wire-format.txt](../deploy/s4.0-acceptance/evidence/01-wire-format.txt).
+
+| Variant | Result shape | Tests the hypothesis |
+| --- | --- | --- |
+| `standard` | text + image + `structuredContent` (no `outputSchema`) | Compared with production (same plus `outputSchema`): does a declared `outputSchema` make ChatGPT drop `content`? |
+| `content` | text + image | Does `structuredContent` make ChatGPT drop `content`? |
+| `image` | image only | Do mixed text+image results lose the image? |
+| `resource` | text + embedded resource (`type: "resource"`, `blob`, `image/png`) | Is the embedded-resource form handled where `image` is not? |
+
+Prepared but not built, because of low promise or a large surface:
+- **`resource_link`.** In MCP the client reads it through `resources/read`, a capability FullRepo does not declare.
+  ChatGPT has no documented support.
+- **Widget `imageIds`.** It needs the MCP resources capability and a `ui://` component, its files are "user-selected",
+  and it is documented only as making *IDs* visible. Worth a test only if every variant above fails.
+
+### Owner test C (needs a deploy of this branch you approve)
+
+After deploying, open https://chatgpt.com/plugins → FullRepo → **Refresh** (the tool declaration changed). In a new
+conversation, for each variant in the order `content`, `image`, `resource`, `standard`, with a fresh seed each time
+(`openssl rand -hex 4`), send:
+
+> Call the FullRepo tool `get_image_probe` with seed `<SEED>` and variant `<VARIANT>`. Do not call any other tool.
+> First, quote verbatim every piece of the tool result you received, including any `channel` fields, and say whether
+> you received an image you can see. Then describe only what you see in the picture: the 4-digit number in the middle
+> and the colour and shape in each corner. If you cannot see a picture, say so and do not guess.
+
+Check each answer at `https://fullrepo.iso.com.az/api/image-probe/<SEED>`. Record per variant: channels quoted,
+whether the picture was displayed, and pass/fail on the number and the four corners.
+
+### Reading the outcome
+
+| Outcome | Conclusion | Change for S4 |
+| --- | --- | --- |
+| `content` and `standard` pass | `outputSchema` caused the drop | Screenshot tools declare no `outputSchema` |
+| `content` passes, `standard` fails | `structuredContent` caused the drop | Screenshot results carry `content` only |
+| Only `image` passes | Mixed content loses the image | Screenshot results are image-only; metadata goes in a separate call |
+| Only `resource` passes | ChatGPT reads embedded resources | Screenshots as embedded PNG resources |
+| All fail | ChatGPT does not pass tool images to vision today, whatever the shape | No automatic model vision in ChatGPT from MCP tools. Test widget `imageIds` once; otherwise ChatGPT uses structured text evidence (accessibility tree, layout boxes, console, network), and model vision is available in clients that pass MCP images (Claude) |
 
 ## What exists (existing architecture)
 

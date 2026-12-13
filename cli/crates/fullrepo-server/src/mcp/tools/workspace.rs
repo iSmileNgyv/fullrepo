@@ -345,14 +345,18 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             ("", None, &[], Shape::ImageProbe),
             (&["seed"], json!({"seed":{"type":"string","minLength":1,"description":"Any short text."},
                 "size":{"type":"string","enum":["small","screenshot"],"default":"small",
-                    "description":"small: 480x320, about 1 KB. screenshot: 1280x800, about 150 KB, like a page screenshot."}})),
+                    "description":"small: 480x320, about 1 KB. screenshot: 1280x800, about 150 KB, like a page screenshot."},
+                "variant":{"type":"string","enum":["standard","content","image","resource"],"default":"standard",
+                    "description":"How the result is shaped, to find which shape you can see: standard: text, image and structuredContent; content: text and image; image: the image alone; resource: text and an embedded PNG resource."}})),
             (&["seed", "mimeType", "sha256"], json!({"seed":string,"mimeType":string,"sha256":string})),
         ),
     ]
 });
 
 /// The text says nothing about the picture's content, so a right description proves it was seen.
-pub(super) fn image_result(seed: &str, screenshot: bool) -> Value {
+/// Each channel is labelled (`channel`), so a model quoting what it received shows which parts reached it.
+/// The tool declares no outputSchema: only `standard` carries structuredContent.
+pub(super) fn image_result(seed: &str, screenshot: bool, variant: &str) -> Value {
     use crate::image_probe::{
         png, probe, screenshot_png, HEIGHT, SCREENSHOT_HEIGHT, SCREENSHOT_WIDTH, WIDTH,
     };
@@ -362,9 +366,23 @@ pub(super) fn image_result(seed: &str, screenshot: bool) -> Value {
     } else {
         (png(&probe), WIDTH, HEIGHT)
     };
-    let value = json!({"seed":seed,"mimeType":"image/png","width":width,
-        "height":height,"size":png.len(),"sha256":fullrepo_runner::protocol::sha256_hex(&png)});
-    json!({"content":[{"type":"text","text":value.to_string()},
-            {"type":"image","data":STANDARD.encode(&png),"mimeType":"image/png"}],
-        "structuredContent":value,"isError":false})
+    let sha256 = fullrepo_runner::protocol::sha256_hex(&png);
+    let value = |channel: &str| {
+        json!({"channel":channel,"variant":variant,"seed":seed,"mimeType":"image/png","width":width,
+            "height":height,"size":png.len(),"sha256":sha256})
+    };
+    let text = json!({"type":"text","text":value("content.text").to_string()});
+    let data = STANDARD.encode(&png);
+    let image = json!({"type":"image","data":data,"mimeType":"image/png"});
+    let content = match variant {
+        "image" => json!([image]),
+        "resource" => json!([text, {"type":"resource","resource":{
+            "uri":format!("fullrepo://image-probe/{sha256}.png"),"mimeType":"image/png","blob":data}}]),
+        _ => json!([text, image]),
+    };
+    let mut result = json!({"content":content,"isError":false});
+    if variant == "standard" {
+        result["structuredContent"] = value("structuredContent");
+    }
+    result
 }

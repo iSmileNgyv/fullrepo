@@ -769,7 +769,9 @@ impl Tool {
         if !self.read_only {
             value["annotations"]["destructiveHint"] = json!(self.destructive);
         }
-        if structured_objects || !matches!(self.rest.shape, Shape::Repositories) {
+        if matches!(self.rest.shape, Shape::ImageProbe) {
+            // S4.0: an output schema may make a client show the model structuredContent only.
+        } else if structured_objects || !matches!(self.rest.shape, Shape::Repositories) {
             value["outputSchema"] = self.output_schema.clone();
         }
         value
@@ -1002,6 +1004,7 @@ impl Tool {
             return Ok(workspace::image_result(
                 args["seed"].as_str().unwrap_or_default(),
                 args["size"] == "screenshot",
+                args["variant"].as_str().unwrap_or("standard"),
             ));
         }
         if matches!(self.rest.shape, Shape::TaskScope | Shape::FinishTask) {
