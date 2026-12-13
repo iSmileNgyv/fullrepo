@@ -218,3 +218,19 @@ environment, not a sandbox.
 - [Issue: ChatGPT displays pictures via MCP Apps `ui://`, not image blocks](https://github.com/PSCatLabs/pscat-mcp/issues/162)
 - [Issue: inline image results reach the assistant as serialized content](https://github.com/organicoverlords/chatgpt-mcp-clean/issues/448)
 - Earlier findings: [AI-CODING-MCP-COMPATIBILITY.md, Images and artifacts](AI-CODING-MCP-COMPATIBILITY.md#images-and-artifacts)
+
+## Deployment record, S4.0b diagnostic (2026-12-13)
+
+Approved by the owner: deploy only the image-probe diagnostic (`35a812c`, branch `feat/s4-browser`, not merged into
+`main`).
+
+| Item | Result |
+| --- | --- |
+| Scope | `5ec1283..35a812c` changes in server code: `image_probe.rs`, `mcp/tools.rs`, `mcp/tools/workspace.rs` only (plus tests and docs). No migration, no configuration change, `web/` unchanged. Mac agent, CLI release 0.2.0 and downloads untouched |
+| Before | Host 60 % disk (158 GB free), load ≈ 16 from other projects; `fullrepo-server` healthy on `e7e22a5ad150` (`5ec1283`); 64 containers snapshotted (`containers-pre-35a812c.txt`) |
+| Image | Built on the host from `git archive 35a812c` with `FULLREPO_BUILD_VERSION=0.2.0`, `FULLREPO_BUILD_COMMIT=35a812c9ab22`: `fullrepo:35a812c` = `19aa002dbe35` |
+| Backup | Online database dump `backups/fullrepo-20261213T003331Z-pre-35a812c/database.dump` (84.7 MB, 52 table-data sections), `sha256sum -c` OK. Blobs not archived: nothing writes them differently; the `pre-5ec1283` blob archive is 1 h older |
+| Switch | `fullrepo:prev` = `e7e22a5ad150` (`5ec1283`), `latest` = `19aa002dbe35`, `docker compose up -d --no-deps --no-build --force-recreate server`: **downtime 1.8 s** |
+| After | healthy, 0 restarts, 0 error lines; `/api/version` 0.2.0 `35a812c9ab22`; `/healthz`, `/login` 200; anonymous `/api/auth/self`, `/api/runners`, `POST /mcp` 401; runner WebSocket 101. Only `fullrepo-server` changed among the 64 containers |
+| MCP | Temporary AI tokens (ids 6 and 7, 1 h and 15 min expiry) inserted for the check and deleted afterwards (401 after deletion). `tools/list`: **62 tools**; `get_image_probe` without `outputSchema`, with `variant`. All four variants return the expected blocks, each with the same valid PNG (1,401 bytes, SHA-256 equal to the text's `sha256`); `size: screenshot` 160,656 bytes, response 214,831 bytes. `/api/image-probe/{seed}` with the AI token: 403. `list_runners` (`native-agent-test`): the Mac device, offline (agent stopped since S3.2, not touched). Raw responses: [02-production-mcp.txt](../deploy/s4.0-acceptance/evidence/02-production-mcp.txt) |
+| Rollback | `docker tag fullrepo:prev fullrepo:latest` (`e7e22a5ad150`, `5ec1283`) and `docker compose up -d --no-deps --no-build --force-recreate server`; no database restore needed (no migration). Data: the dump above. Older images kept: `6d087bf`, `010c3e4`, `ed24115` |

@@ -1,0 +1,25 @@
+tools/list: HTTP 200 application/json, 62 tools
+get_image_probe declaration: {"name": "get_image_probe", "description": "Test whether you can see images returned by tools: returns a picture that depends on seed. Describe only what you see in it; if you cannot see a picture, say so and do not guess.", "inputSchema": {"type": "object", "properties": {"seed": {"type": "string", "minLength": 1, "description": "Any short text."}, "size": {"type": "string", "enum": ["small", "screenshot"], "default": "small", "description": "small: 480x320, about 1 KB. screenshot: 1280x800, about 150 KB, like a page screenshot."}, "variant": {"type": "string", "enum": ["standard", "content", "image", "resource"], "default": "standard", "description": "How the result is shaped, to find which shape you can see: standard: text, image and structuredContent; content: text and image; image: the image alone; resource: text and an embedded PNG resource."}}, "required": ["seed"], "additionalProperties": false}, "annotations": {"readOnlyHint": true, "openWorldHint": false}, "_meta": {"fullrepo/requiredPermission": null}}
+outputSchema declared: False
+
+== variant content: HTTP 200 application/json, 2245 bytes
+blocks: ['text', 'image'] structuredContent: False isError: False
+image: [{"field": "data", "base64Chars": 1868, "pngSignature": true, "bytes": 1401, "sha256": "f9e63b24b3ab45dd79bafdcfe33e51eac7a206d7f2fd682ff171df7846745da6"}]
+raw: {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "{\"channel\":\"content.text\",\"variant\":\"content\",\"seed\":\"deploy-check-35a812c\",\"mimeType\":\"image/png\",\"width\":480,\"height\":320,\"size\":1401,\"sha256\":\"f9e63b24b3ab45dd79bafdcfe33e51eac7a206d7f2fd682ff171df7846745da6\"}"}, {"type": "image", "data": "<base64 1868 chars>", "mimeType": "image/png"}], "isError": false}}
+
+== variant image: HTTP 200 application/json, 1981 bytes
+blocks: ['image'] structuredContent: False isError: False
+image: [{"field": "data", "base64Chars": 1868, "pngSignature": true, "bytes": 1401, "sha256": "f9e63b24b3ab45dd79bafdcfe33e51eac7a206d7f2fd682ff171df7846745da6"}]
+raw: {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "image", "data": "<base64 1868 chars>", "mimeType": "image/png"}], "isError": false}}
+
+== variant resource: HTTP 200 application/json, 2362 bytes
+blocks: ['text', 'resource'] structuredContent: False isError: False
+image: [{"field": "blob", "base64Chars": 1868, "pngSignature": true, "bytes": 1401, "sha256": "f9e63b24b3ab45dd79bafdcfe33e51eac7a206d7f2fd682ff171df7846745da6"}]
+raw: {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": "{\"channel\":\"content.text\",\"variant\":\"resource\",\"seed\":\"deploy-check-35a812c\",\"mimeType\":\"image/png\",\"width\":480,\"height\":320,\"size\":1401,\"sha256\":\"f9e63b24b3ab45dd79bafdcfe33e51eac7a206d7f2fd682ff171df7846745da6\"}"}, {"type": "resource", "resource": {"uri": "fullrepo://image-probe/f9e63b24b3ab45dd79bafdcfe33e51eac7a206d7f2fd682ff171df7846745da6.png", "mimeType": "image/png", "blob": "<base64 1868 chars>"}}], "isError": false}}
+
+== variant standard: HTTP 200 application/json, 2485 bytes
+blocks: ['text', 'image'] structuredContent: True isError: False
+image: [{"field": "data", "base64Chars": 1868, "pngSignature": true, "bytes": 1401, "sha256": "f9e63b24b3ab45dd79bafdcfe33e51eac7a206d7f2fd682ff171df7846745da6"}]
+raw: {"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": "{\"channel\":\"content.text\",\"variant\":\"standard\",\"seed\":\"deploy-check-35a812c\",\"mimeType\":\"image/png\",\"width\":480,\"height\":320,\"size\":1401,\"sha256\":\"f9e63b24b3ab45dd79bafdcfe33e51eac7a206d7f2fd682ff171df7846745da6\"}"}, {"type": "image", "data": "<base64 1868 chars>", "mimeType": "image/png"}], "isError": false, "structuredContent": {"channel": "structuredContent", "variant": "standard", "seed": "deploy-check-35a812c", "mimeType": "image/png", "width": 480, "height": 320, "size": 1401, "sha256": "f9e63b24b3ab45dd79bafdcfe33e51eac7a206d7f2fd682ff171df7846745da6"}}}
+
+== size screenshot: [{"field": "data", "base64Chars": 214208, "pngSignature": true, "bytes": 160656, "sha256": "3d5f8b5d36d222d985a9efb6d1b1fc6b7149523dd710707af92ac3ea791bd413"}] response 214831 bytes
