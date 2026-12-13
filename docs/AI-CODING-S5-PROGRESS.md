@@ -1,6 +1,6 @@
 # S5 development checkpoints and handoff: progress
 
-Branch `feat/s5-handoff` from `main` at `6002379` (S4 deployed, 0.3.0). Not merged, not deployed. S6 not started.
+Branch `feat/s5-handoff` from `main` at `6002379` (S4 deployed, 0.3.0). Merged (`bdb65bc`) and deployed as 0.4.0. S6 not started.
 This file is for a session that has to continue the work; the final report is `AI-CODING-S5-REPORT.md`.
 
 ## Design (decided)
@@ -40,7 +40,9 @@ New:
 - [x] MCP tools + instructions + schema test cases (tools/list guard 56 000 → 60 000 bytes).
 - [x] Focused tests `tests/handoff.rs` (harness = false); native harness moved to `tests/native_support/`. 6/6 pass.
 - [x] Docs: MCP.md, AI-CODING-PLAN.md S5 section, S5 report, S4 report acceptance evidence, cross-client scenario.
-- [ ] Owner review; then merge, deploy (server image only) and the cross-client acceptance. Not started by design.
+- [x] Final review, merge `bdb65bc`, deployed as 0.4.0 (see the report's deployment record).
+- [x] Acceptance environment on the Mac: project `s5-handoff-acc`, task `S5-ACC-1213`.
+- [ ] Cross-client acceptance (owner): [CROSS-CLIENT-ACCEPTANCE.md](../deploy/s5-acceptance/CROSS-CLIENT-ACCEPTANCE.md).
 
 ## How to run the focused tests
 

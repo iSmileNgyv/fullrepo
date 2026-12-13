@@ -1,7 +1,7 @@
 # AI Coding: S5 report, development checkpoints and cross-client handoff
 
-Date: 2026-12-13. Branch `feat/s5-handoff` from `main` at `6002379` (S4 in production, 0.3.0). **Not merged, not
-deployed.** S6 not started. Progress notes for a resuming session: [AI-CODING-S5-PROGRESS.md](AI-CODING-S5-PROGRESS.md).
+Date: 2026-12-13. Branch `feat/s5-handoff` from `main` at `6002379`, merged as `bdb65bc` and **deployed as 0.4.0**
+([record](#deployment-2026-12-13)). Cross-client acceptance prepared, not yet run. S6 not started. Progress notes for a resuming session: [AI-CODING-S5-PROGRESS.md](AI-CODING-S5-PROGRESS.md).
 
 A user can move a development task between ChatGPT, Claude Code, Codex, Gemini or any other MCP client without pasting
 the old conversation. The client that stops saves a checkpoint; the next one reads it and gets, computed at that moment,
@@ -22,8 +22,8 @@ that were running. FullRepo assigns no work and orchestrates nothing; the user c
 | Secrets, size and field bounds of the summary | Implemented, tested |
 | Works with runners off (branch-only handoff) | Implemented, tested |
 | MCP: `save_checkpoint`, `get_checkpoint`, `list_checkpoints` (45 tools, 72 with runners) | Implemented, tested |
-| Real cross-client acceptance | **Prepared, not run**: [CROSS-CLIENT-ACCEPTANCE.md](../deploy/s5-acceptance/CROSS-CLIENT-ACCEPTANCE.md) |
-| Deployment | Not done (requirements [below](#deployment-requirements)) |
+| Real cross-client acceptance | **Prepared, not run**: [CROSS-CLIENT-ACCEPTANCE.md](../deploy/s5-acceptance/CROSS-CLIENT-ACCEPTANCE.md), environment ready on the Mac |
+| Deployment | **Done**: `bdb65bc`, 0.4.0, 10.1 s downtime ([record](#deployment-2026-12-13)) |
 
 ## How clients should use it: checkpoint after every milestone
 
@@ -196,7 +196,10 @@ with `checkpoint_conflict`. Run by the owner after the deploy.
 | Commit | Content |
 | --- | --- |
 | `cdde513` | S5 implementation: checkpoints module and schema, handoff helpers in the runner workspaces module, MCP tools and instructions, `get_task` link, tests (`tests/handoff.rs`, shared `tests/native_support/`), progress document |
-| (this commit) | Docs: this report, MCP.md, plan, S4 production acceptance evidence, cross-client acceptance procedure, evidence, release metadata note |
+| `bb5a7a5` | Docs: this report, MCP.md, plan, S4 production acceptance evidence, cross-client acceptance procedure, evidence, release metadata note |
+
+| `a89916a` | Final review: provenance, base-commit check, parallel-save/expiry tests, incremental-checkpoint guidance, disposable acceptance task, version 0.4.0 |
+| `bdb65bc` | Merge into `main` (no fast-forward), pushed `6002379..bdb65bc` |
 
 ## Deployment requirements
 
@@ -223,3 +226,29 @@ with `checkpoint_conflict`. Run by the owner after the deploy.
 - Tests: [tests/handoff.rs](../cli/crates/fullrepo-server/tests/handoff.rs),
   [tests/native_support/mod.rs](../cli/crates/fullrepo-server/tests/native_support/mod.rs).
 - Acceptance: [deploy/s5-acceptance/](../deploy/s5-acceptance/).
+
+## Deployment (2026-12-13)
+
+| Item | Result |
+| --- | --- |
+| Merge | `feat/s5-handoff` into `main` without fast-forward: `bdb65bc`, pushed normally. `feat/modern-ui` and `feat/workbench-design` not included (`web/` unchanged) |
+| Before | Host 68 % disk (126 GB free), load ≈ 20 from other projects; `fullrepo-server` healthy on `abc5a63a0063` (`d028c90`, S4, 0.3.0); 46 containers snapshotted (`containers-pre-bdb65bc.txt`) |
+| Image | Built on the host from `git archive bdb65bc`, `FULLREPO_BUILD_VERSION=0.4.0`, `FULLREPO_BUILD_COMMIT=bdb65bc`: `fullrepo:bdb65bc` = `4ca7f3df0f5a` |
+| Backup | `backups/fullrepo-20261213T092631Z-pre-bdb65bc/`: `database.dump` (84.7 MB, 52 table-data sections), `blobs.tar.gz` (480.4 MB), `sha256sum -c` OK |
+| Switch | `fullrepo:prev` = `abc5a63a0063` (`d028c90`), `latest` = `4ca7f3df0f5a`, `docker compose up -d --no-deps --no-build --force-recreate server`. **Downtime 10.1 s** (0.1 s probes of the public `/healthz`: last 200 before to first 200 after; S4 took 3.0 s at a lower host load) |
+| After | healthy, 0 restarts, 0 error lines; `/api/version` 0.4.0 `bdb65bc`, runner protocol 1; `/healthz`, `/login`, `/api/downloads` 200; anonymous `/api/auth/self`, `/api/runners`, `…/checkpoints`, `POST /mcp` 401; runner WebSocket 101 (HTTP/1.1). Only `fullrepo-server` changed among the 46 containers. No configuration change |
+| Schema | `fullrepo_checkpoints` created at start: 15 columns, primary key, unique (repository, user, taskRef, version), FKs to repositories and users, version check, two indexes; 0 rows. `_sqlx_migrations` unchanged (14 rows, last 15) |
+| Preserved | Repositories 11, commits 154, doc pages 2, releases 0.2.0 and 0.3.0 (stable), one device (the Mac, `fr 0.3.0`): reconnected by itself 10 s after the switch with projects `native-agent-test`, `s4-browser-demo` (browser) and `s5-handoff-acc`, `browser.op` capability kept. CLI, agent and VS Code not rebuilt or republished |
+| MCP | 72 tools with runners on in the deployed commit (asserted by its tests). A live `tools/list` through production MCP was not run: it needs your credential (keychain) or a token minted in the database, which this session does not do. The connector refresh shows the live list |
+| Rollback | `docker tag fullrepo:prev fullrepo:latest && docker compose up -d --no-deps --no-build --force-recreate server` (back to `d028c90`, 0.3.0); the S4 image ignores `fullrepo_checkpoints`, no database restore needed. Data: the backup above |
+
+### Connector refresh
+
+- **ChatGPT**: https://chatgpt.com/plugins (Settings → Apps & Connectors) → FullRepo → **Refresh**. The list must have
+  72 tools including `save_checkpoint`, `get_checkpoint`, `list_checkpoints`. If they are missing, disconnect and connect
+  FullRepo again (sign in), then refresh.
+- **Claude Code** (no FullRepo server configured on this Mac yet): create an AI token in the FullRepo web UI (Settings →
+  AI tokens, kind AI, agent `Claude Code`), then
+  `claude mcp add --transport http fullrepo https://fullrepo.iso.com.az/mcp --header "Authorization: Bearer <token>"`
+  and check with `claude mcp list` (in a new Claude Code session `/mcp` lists the tools).
+- **claude.ai, Gemini, Codex or another client**: reconnect or refresh the FullRepo connector so it reads the new list.

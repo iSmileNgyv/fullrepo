@@ -29,7 +29,7 @@ The demo app's `app.js` fetches `/api/announcement.json`, which does not exist (
 A native session runs one command at a time, so while the soak test runs B must either wait for it or open a second
 session; both are fine. Starting `soak.sh` again is not.
 
-## 0. Before the conversations (done when the environment was prepared)
+## 0. Before the conversations (done 2026-12-13: project shared, agent reports it)
 
 ```sh
 mkdir -p ~/FullRepoNativeTest/s5-handoff-acc
