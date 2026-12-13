@@ -9,6 +9,9 @@ const screens = [
   { name: '2-repository-overview', path: '/orbit-api', ready: 'text=Tasks & checkpoints' },
   { name: '3-tasks-checkpoints', path: '/orbit-api/tasks', ready: 'text=ORB-131' },
   { name: '4-task-checkpoint-detail', path: '/orbit-api/tasks/ORB-142', ready: 'text=Next action' },
+  // Not yet redesigned (Phase B): kept here to show they inherit the shell and tokens without breaking.
+  { name: '5-code-explorer-unmigrated', path: '/orbit-api/blob/main/src/dispatch.ts', ready: 'table.code .tok' },
+  { name: '6-pull-request-unmigrated', path: '/orbit-api/pulls/17', ready: 'text=Add dispatch retries', indexing: true },
 ]
 const viewports = [
   { label: 'desktop', width: 1440, height: 960 },
@@ -29,7 +32,9 @@ for (const viewport of viewports) {
         for (const screen of screens) {
           await page.goto(screen.path)
           await expect(page.locator(screen.ready).first()).toBeVisible()
-          await expect(page.locator('[role="status"]')).toHaveCount(0)
+          // The fixture answers the impact graph with 202 (still indexing): that status stays on the pull page.
+          if (!('indexing' in screen)) await expect(page.locator('[role="status"]:visible')).toHaveCount(0)
+          else await page.waitForLoadState('networkidle')
           await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
           await page.evaluate(() => document.fonts.ready)
           expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(viewport.width)

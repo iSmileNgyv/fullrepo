@@ -70,7 +70,7 @@ FULLREPO_UI_SCREENSHOTS=../review-screenshots npx playwright test ui-screenshots
 
 The browser fixture (`web/tests/fixture.mjs`) is synthetic and mirrors the Rust response shapes, including the S2 runner
 list, S5 checkpoint list/detail with freshness, task detail `checkpoint`, and repository stats. Screenshots:
-`review-screenshots/{desktop,tablet,mobile}/{light,dark}/` (1440, 900 and 390 px). With the dev server, the existing
+`review-screenshots/{desktop,tablet,mobile}/{light,dark}/` (1440, 900 and 390 px): the four new screens plus the unmigrated code explorer and pull request, captured against the production build. With the dev server, the existing
 suite is flaky under two workers on both this branch and `feat/modern-ui`; against the production build it passes.
 
 ## Progress and handoff
