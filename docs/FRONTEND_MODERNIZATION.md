@@ -31,10 +31,6 @@ See the [frontend guide](../web/README.md) for local preview, library licenses, 
 - The browser fixture deliberately rejects an incorrectly encoded source path. The regression test covers both a space in a filename and a literal percent escape.
 - A separate browser run used the built frontend container behind a local same-origin edge, the existing Rust binary, an isolated PostgreSQL instance, and a local OAuth issuer. It verified OAuth redirect, PKCE, nonce validation and the HttpOnly session, repository creation, branch switching, file navigation and refresh, PR diff and close, rule persistence and Rust's rejection of an unmarked cookie mutation, and MCP token creation, revocation and resource metadata.
 
-## Design review pilot
+## Design review pilot (superseded)
 
-The refined shell and warm neutral palette apply to the repository catalog, repository overview, and source workspace. Repository links continue to open the existing screens for review, AI activity, settings, and other sections. The overview exposes existing project context, findings, activity, and MCP setup according to the current permission model.
-
-The pilot uses the existing Tailwind tokens, Radix dialogs, cmdk, and React Resizable Panels. The compact navigation follows the documented shadcn sidebar pattern. The source browser reuses Shiki and TanStack Virtual, with file-specific artwork from the pinned vscode-icons MIT distribution. [shadcn sidebar](https://ui.shadcn.com/docs/components/sidebar), [vscode-icons source](https://github.com/vscode-icons/vscode-icons/tree/003626459dd3c12f83e4f9f35a7303b36c9705f3/icons), [bundled icon license](../web/src/assets/file-icons/LICENSE)
-
-Set `FULLREPO_WORKBENCH_SCREENSHOTS` to an output directory when running Playwright to capture the three pilot screens at desktop and mobile widths in both themes. Screenshots share the same local fixture and use the real browser UI.
+The warm-palette pilot for the catalog, overview and source workspace was replaced by the single FullRepo design system described in [UI-MODERNIZATION.md](UI-MODERNIZATION.md). Its screenshot spec was removed; `FULLREPO_UI_SCREENSHOTS` captures the current screens.

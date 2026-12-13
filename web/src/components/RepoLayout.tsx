@@ -2,7 +2,6 @@
 
 import { createContext, useContext } from 'react'
 import type { ReactNode } from 'react'
-import Link from 'next/link'
 import { usePathname, useParams } from 'next/navigation'
 import {
   Activity,
@@ -14,10 +13,8 @@ import {
   GitBranch,
   GitCommitHorizontal,
   GitPullRequest,
-  Lock,
   Network,
   Search,
-  Globe,
   Settings,
   ListTodo,
   Tag,
@@ -26,7 +23,7 @@ import type { EffectivePermission, Refs, RepositoryInfo } from '../lib/api'
 import { usePermissions, useRefs, useRepo } from '../lib/queries'
 import { commitsUrl, findingsUrl, repoPath, searchUrl, tasksUrl } from '../lib/refs'
 import { WorkspaceFrame } from './AppShell'
-import { Badge, ErrorBox, Skeleton } from './ui'
+import { ErrorBox, Skeleton } from './ui'
 
 export interface RepoCtx {
   key: string
@@ -54,18 +51,15 @@ export function RepoLayout({ children }: { children: ReactNode }) {
   const base = repoPath(repo)
   const rest = pathname.slice(base.length)
   const section = rest.split('/')[1] ?? ''
-  const isSource = ['tree', 'blob'].includes(section)
-  const pilot = section === '' ? 'overview' : isSource ? 'source' : undefined
+  const isSource = ['tree', 'blob', 'blame'].includes(section)
 
-  if (info.isPending) return <WorkspaceFrame pilot={pilot}><Skeleton /></WorkspaceFrame>
-  if (info.isError) return <WorkspaceFrame pilot={pilot}><ErrorBox error={info.error} /></WorkspaceFrame>
+  if (info.isPending) return <WorkspaceFrame><Skeleton /></WorkspaceFrame>
+  if (info.isError) return <WorkspaceFrame><ErrorBox error={info.error} /></WorkspaceFrame>
 
   const canManage = perms.data?.permissions.canManageRepo === true
   const tabs = [
-    ...(pilot ? [
-      { to: base, label: 'Overview', icon: LayoutGrid, on: section === '' },
-      { to: `${base}/tree`, label: 'Source', icon: Code2, on: isSource },
-    ] : [{ to: base, label: 'Code', icon: Code2, on: section === 'blame' }]),
+    { to: base, label: 'Overview', icon: LayoutGrid, on: section === '' },
+    { to: `${base}/tree`, label: 'Code', icon: Code2, on: isSource },
     { to: `${base}/pulls`, label: 'Pull requests', icon: GitPullRequest, on: section === 'pulls' },
     ...(perms.data?.permissions.canRead
       ? [
@@ -107,33 +101,20 @@ export function RepoLayout({ children }: { children: ReactNode }) {
     perms: perms.data,
   }
 
-  const groups = pilot ? [
-    { label: 'Repository', items: tabs.filter((tab) => ['Overview', 'Source', 'Search', 'Commits', 'Branches', 'Map'].includes(tab.label)) },
-    { label: 'Review & delivery', items: tabs.filter((tab) => ['Pull requests', 'Releases', 'Tasks', 'Docs'].includes(tab.label)) },
-    { label: 'AI workspace', items: tabs.filter((tab) => ['Findings', 'AI activity', 'Automations'].includes(tab.label)) },
-    { label: 'Administration', items: tabs.filter((tab) => tab.label === 'Settings') },
-  ].filter((group) => group.items.length) : [
-    { label: 'Repository', items: tabs.filter((tab) => ['Code', 'Pull requests', 'Commits', 'Branches', 'Releases'].includes(tab.label)) },
-    { label: 'Project', items: tabs.filter((tab) => ['Search', 'Map', 'Docs', 'Tasks', 'Findings', 'Automations'].includes(tab.label)) },
-    { label: 'Administration', items: tabs.filter((tab) => ['AI activity', 'Settings'].includes(tab.label)) },
+  const pick = (...labels: string[]) => tabs.filter((tab) => labels.includes(tab.label))
+  const groups = [
+    { label: 'Repository', items: pick('Overview', 'Code', 'Commits', 'Branches', 'Search', 'Map') },
+    { label: 'Collaboration', items: pick('Pull requests', 'Releases', 'Docs') },
+    { label: 'AI & automation', items: pick('Tasks', 'Findings', 'Automations', 'AI activity') },
+    { label: 'Administration', items: pick('Settings') },
   ].filter((group) => group.items.length)
-  const visibility = info.data.privateRepo ? 'Private' : 'Public'
-  const Visibility = info.data.privateRepo ? Lock : Globe
 
   return (
     <RepoContext.Provider value={ctx}>
-      <WorkspaceFrame pilot={pilot} groups={groups} repository={{
+      <WorkspaceFrame bleed={section === 'tree' || section === 'blob'} groups={groups} repository={{
         key: repo, name: info.data.name, branch: info.data.defaultBranch,
         searchable: perms.data?.permissions.canRead === true,
       }}>
-        {!pilot && <div className="repo-heading">
-          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-            <div className="repo-mark"><Code2 size={19} aria-hidden /></div>
-            <Link href={base} className="repo-name" title={info.data.ownerUid}>{info.data.name}</Link>
-            <Badge><Visibility size={12} aria-hidden />{visibility}</Badge>
-          </div>
-          {info.data.description && <p className="mt-2 max-w-3xl text-muted">{info.data.description}</p>}
-        </div>}
         {children}
       </WorkspaceFrame>
     </RepoContext.Provider>

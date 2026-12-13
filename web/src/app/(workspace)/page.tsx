@@ -1,6 +1,6 @@
 import { WorkspaceFrame } from '../../components/AppShell'
-import RepoList from '../../features/RepoList'
+import Dashboard from '../../features/Dashboard'
 
 export default function Route() {
-  return <WorkspaceFrame pilot="catalog"><RepoList /></WorkspaceFrame>
+  return <WorkspaceFrame><Dashboard /></WorkspaceFrame>
 }

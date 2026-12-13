@@ -23,6 +23,72 @@ const pull = { id: 17, title: 'Add dispatch retries', description: 'Adds retry h
 const initialRule = { kind: 'branch_review', enabled: true, config: { branches: ['main'], approvals: 1 },
   description: 'Require human review before merging into selected branches.', updatedAt: null, updatedBy: null }
 const initialToken = { id: 1, tokenName: 'Workstation', tokenPrefix: 'fixture', expiresAt: null, createdAt: date, lastUsedAt: null, revoked: false, kind: 'ai', agent: 'Claude Code' }
+
+// S2-S5 contract data: devices, tasks and checkpoints, in the shapes the Rust API answers with.
+const hoursAgo = (hours) => new Date(Date.now() - hours * 3_600_000).toISOString()
+const runner = (id, name, status, kind, host, version, seen) => ({
+  id, name, status, host, version, createdAt: date, lastSeenAt: seen, connected: status === 'online',
+  kind, isolation: kind === 'sandbox' ? { engine: 'rootless', runtime: 'runc', network: 'none' } : {}, profiles: [],
+  projects: [], keyRotatedAt: null, pausedAt: status === 'paused' ? date : null, repositories: [repoKey],
+})
+const runners = [
+  runner('rnr_mac', 'sam-macbook', 'online', 'native', 'macOS 26 · arm64', '0.4.0', hoursAgo(0)),
+  runner('rnr_build', 'build-linux-01', 'online', 'sandbox', 'Linux · x86_64', '0.4.0', hoursAgo(0)),
+  runner('rnr_lab', 'qa-lab', 'paused', 'sandbox', 'Linux · x86_64', '0.3.2', hoursAgo(26)),
+]
+const author = (agent) => ({ actorKind: 'ai', agent, tokenId: 1 })
+const brief = (id, taskRef, version, at, agent, branch, remaining, nextAction, changedFiles) => ({
+  id, taskRef, version, createdAt: at, author: author(agent), branch, headCommit: head, workspaceId: 'wsp_7f3a91c2',
+  changedFiles, executions: 1, summary: { remaining, nextAction },
+})
+const checkpointBriefs = [
+  brief('ckp_1', 'ORB-142', 3, hoursAgo(0.6), 'Claude Code', 'ai/ORB-142', 2,
+    'Run the delivery contract suite on build-linux-01, then open the pull request into main.', 4),
+  brief('ckp_2', 'ORB-139', 1, hoursAgo(20), 'Codex', 'ai/ORB-139', 3,
+    'Replace the polling loop in src/transport.ts with the queue consumer.', 2),
+]
+const tasks = [
+  { taskRef: 'ORB-142', branch: 'ai/ORB-142', tokens: 2, activeTokens: 1, lastActivityAt: hoursAgo(0.6), finishStatus: null },
+  { taskRef: 'ORB-139', branch: 'ai/ORB-139', tokens: 1, activeTokens: 1, lastActivityAt: hoursAgo(20), finishStatus: null },
+  { taskRef: 'ORB-131', branch: 'ai/ORB-131', tokens: 1, activeTokens: 0, lastActivityAt: hoursAgo(72), finishStatus: 'done' },
+  { taskRef: 'ORB-127', branch: 'ai/ORB-127', tokens: 1, activeTokens: 0, lastActivityAt: hoursAgo(130), finishStatus: 'failed' },
+]
+const checkpointDetail = {
+  id: 'ckp_1', taskRef: 'ORB-142', version: 3, previousVersion: 2, createdAt: hoursAgo(0.6), expiresAt: '2027-03-13T10:00:00Z',
+  author: author('Claude Code'),
+  provenance: 'verified: recorded by the server at save time. summary: written by the AI client; the server checked only its size and secrets, not its truth. freshness: computed by the server now.',
+  verified: {
+    repository: { key: repoKey, defaultBranch: 'main', defaultHead: base },
+    branch: { name: 'ai/ORB-142', head },
+    workspace: { id: 'wsp_7f3a91c2', backend: 'sandbox', device: { name: 'build-linux-01', online: true }, changes: { state: 'captured', count: 4 } },
+    executions: [],
+  },
+  summary: {
+    objective: 'Retry failed deliveries with exponential backoff while keeping the original event ID, so consumers can deduplicate.',
+    acceptanceCriteria: ['Retries stop after policy.maxAttempts', 'The delivery ID never changes between attempts', 'The contract suite passes'],
+    completed: ['Added retryAfter() with doubling delay', 'Kept the original event ID on every attempt', 'Unit tests for the retry policy'],
+    remaining: ['Run the delivery contract suite on the Linux runner', 'Open the pull request into main'],
+    decisions: [{ decision: 'Backoff lives in dispatch.ts, not the transport', reason: 'The transport is shared with the console and must stay policy-free.' }],
+    blockers: [],
+    evidence: [{ label: 'Retry policy tests', ref: 'execution exe_51d2' }, { label: 'Head of the task branch', ref: head.slice(0, 12) }],
+    nextAction: 'Run the delivery contract suite on build-linux-01, then open the pull request into main.',
+  },
+  freshness: {
+    verdict: 'current', checkedAt: hoursAgo(0), latestVersion: 3, superseded: false,
+    branch: { name: 'ai/ORB-142', status: 'unchanged', commitsSince: 0, commits: [] },
+    defaultBranch: { name: 'main', moved: false }, workspace: { id: 'wsp_7f3a91c2', compared: 'checkpoint', changes: 'same' },
+    executions: [], warnings: [], guidance: ['After your next milestone, save_checkpoint with expectedVersion 3.'],
+  },
+}
+const stats = {
+  period: { from: '2026-11-14', to: '2026-12-13' }, generatedAt: date,
+  commits: { total: 48, human: 29, ai: 19, branches: [] },
+  pulls: { opened: 7, merged: 5, closed: 1, openNow: 1 },
+  findings: { new: 6, bySeverity: {}, byCategory: {}, closed: { fixed: 3, dismissed: 1, false_positive: 0 }, openNow: 2, blockingNow: 0 },
+  docs: { updated: 3, flaggedOutdated: 0, outdatedNow: 0 },
+  tasks: { started: 4, finished: { done: 1, failed: 1, cancelled: 0 } },
+  blocked: { total: 0, byReason: [] },
+}
 const states = new Map()
 
 function state(cookie) {
@@ -92,7 +158,6 @@ const data = {
   '/audit/summary': { since: date, total: 0, ai: 0, blocked: 0, agents: [] },
   '/findings': { findings: [], nextBefore: null },
   '/findings/stats': { agents: [] },
-  '/tasks': { tasks: [], nextBefore: null },
   '/releases': [],
   '/path-rules/effective': { default: 'write', rules: [] },
   '/path-rules': { rules: [] },
@@ -159,6 +224,7 @@ async function handle(req, res) {
   }
   const store = state(cookie)
   if (pathname === '/api/auth/self') return send(self)
+  if (pathname === '/api/runners') return send({ runners })
   if (pathname === '/api/task-integrations' && req.method === 'GET') return send([])
   if (pathname === '/api/repositories') {
     if (req.method === 'POST') {
@@ -257,7 +323,7 @@ async function handle(req, res) {
   }
   if (key === '/pull-requests') {
     const status = searchParams.get('status')
-    const pullRequests = !status || status === store.pull.status ? [store.pull] : []
+    const pullRequests = repo.key === repoKey && (!status || status === store.pull.status) ? [store.pull] : []
     return send({ pullRequests, totalCount: pullRequests.length })
   }
   if (key === '/pull-requests/17') return send(store.pull)
@@ -266,6 +332,23 @@ async function handle(req, res) {
     store.pull = { ...store.pull, status: 'CLOSED', closedAt: date }
     return send(store.pull)
   }
+  if (repo.key === repoKey && key === '/tasks') return send({ tasks, nextBefore: null })
+  if (repo.key === repoKey && key === '/tasks/ORB-142') return send({
+    taskRef: 'ORB-142', branch: 'ai/ORB-142', branchHead: head, defaultBranch: 'main', tokens: [],
+    changes: { baseCommitId: base, headCommitId: head, files: [{ path: 'src/dispatch.ts', change: 'MODIFIED' }, { path: 'test/retry.test.ts', change: 'ADDED' }], truncated: false },
+    blocked: [], findings: [], pulls: [], reports: [], checkpoint: { id: 'ckp_1', version: 3, createdAt: checkpointDetail.createdAt },
+  })
+  if (key === '/tasks') return send({ tasks: [], nextBefore: null })
+  if (key === '/checkpoints') {
+    const taskRef = searchParams.get('taskRef')
+    const list = repo.key !== repoKey ? [] : taskRef ? [3, 2, 1].map((version) => ({ ...checkpointBriefs[0], version })) : checkpointBriefs
+    return send({ taskRef, provenance: checkpointDetail.provenance, checkpoints: list, nextBefore: null, more: false })
+  }
+  if (repo.key === repoKey && key === '/checkpoints/ORB-142') {
+    const version = Number(searchParams.get('version') ?? 3)
+    return send({ ...checkpointDetail, version, previousVersion: version > 1 ? version - 1 : null })
+  }
+  if (key === '/stats') return send(stats)
   if (key === '/graph/impact') return send({ status: 'building', message: 'Indexing' }, 202)
   if (key === '/search') return send({ ref, index: { pending: 0, skipped: {} }, path: { items: [{ path: 'src/dispatch.ts' }] } })
   if (req.method === 'GET') {

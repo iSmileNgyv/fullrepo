@@ -554,6 +554,8 @@ export interface TaskDetail {
   findings: Finding[]
   pulls: Pick<PullRequest, 'id' | 'title' | 'status' | 'targetBranch'>[]
   reports: { pageId: number; title: string; version: number; updatedAt: string }[]
+  /** The caller's own latest checkpoint for this task (S5). */
+  checkpoint?: { id: number; version: number; createdAt: string } | null
 }
 
 export type AuditOutcome = 'allowed' | 'blocked' | 'failed'
@@ -853,6 +855,95 @@ export interface DocPage extends DocPageSummary {
   content: string
   paths: string[]
   stats: Stats | null
+}
+
+
+// ---- runners (S2/S3): devices that run workspaces for this user ----
+export type RunnerStatus = 'online' | 'offline' | 'paused' | 'unsupported'
+
+export interface Runner {
+  id: string
+  name: string
+  status: RunnerStatus
+  host: string | null
+  version: string | null
+  createdAt: string
+  lastSeenAt: string | null
+  connected: boolean
+  kind: 'native' | 'sandbox'
+  isolation: { engine?: string; runtime?: string; network?: string }
+  profiles: unknown
+  projects: { name: string; repository: string | null; write: boolean; exec: boolean; pty: boolean; browser: boolean }[]
+  keyRotatedAt: string | null
+  pausedAt: string | null
+  /** Present on the account-wide list only. */
+  repositories?: string[]
+}
+
+// ---- checkpoints (S5): handoff state of one task, saved by an AI client ----
+export interface CheckpointAuthor {
+  actorKind: TokenKind | string
+  agent: string | null
+  tokenId: number | null
+}
+
+export interface CheckpointBrief {
+  id: number
+  taskRef: string
+  version: number
+  createdAt: string
+  author: CheckpointAuthor
+  branch: string | null
+  headCommit: string | null
+  workspaceId: string | null
+  changedFiles: number | null
+  executions: number
+  /** Written by the AI client; the server checked only size and secrets. */
+  summary: { remaining: number; nextAction: string }
+}
+
+export interface CheckpointList {
+  taskRef: string | null
+  provenance: string
+  checkpoints: CheckpointBrief[]
+  nextBefore: number | null
+  more: boolean
+}
+
+export interface CheckpointSummary {
+  objective: string
+  acceptanceCriteria: string[]
+  completed: string[]
+  remaining: string[]
+  decisions: { decision: string; reason: string }[]
+  blockers: string[]
+  evidence: { label: string; ref: string }[]
+  nextAction: string
+}
+
+export type FreshnessVerdict = 'current' | 'changed' | 'unknown'
+
+export interface CheckpointDetail {
+  id: number
+  taskRef: string
+  version: number
+  previousVersion: number | null
+  createdAt: string
+  expiresAt: string
+  author: CheckpointAuthor
+  provenance: string
+  verified: Record<string, unknown>
+  summary: CheckpointSummary
+  freshness?: {
+    verdict: FreshnessVerdict
+    checkedAt: string
+    latestVersion: number
+    superseded: boolean
+    branch?: { status: string; commitsSince?: number } | null
+    defaultBranch?: { moved?: boolean } | null
+    workspace?: { changes: string; reason?: string } | null
+    warnings?: string[]
+  }
 }
 
 export interface Stats {
@@ -1404,6 +1495,12 @@ export const api = {
   archiveDoc: (key: string, id: number, reason: string) =>
     post<DocPage>(`${repoBase(key)}/docs/${id}/archive`, { reason }),
   projectContext: (key: string) => json<{ sections: ContextSection[] }>(`${repoBase(key)}/context`),
+  runners: () => json<{ runners: Runner[] }>('/api/runners'),
+  repoRunners: (key: string) => json<{ runners: Runner[] }>(`${repoBase(key)}/runners`),
+  checkpoints: (key: string, q: { taskRef?: string; before?: number; limit?: number } = {}) =>
+    json<CheckpointList>(`${repoBase(key)}/checkpoints${qs(q)}`),
+  checkpoint: (key: string, taskRef: string, version?: number) =>
+    json<CheckpointDetail>(`${repoBase(key)}/checkpoints/${encodeURIComponent(taskRef)}${qs({ version })}`),
   findingStats: (key: string, days = 90) =>
     json<FindingStats>(`${repoBase(key)}/findings/stats${qs({ days })}`),
   repoTokens: (key: string) => json<{ tokens: RepoToken[] }>(`${repoBase(key)}/tokens`),

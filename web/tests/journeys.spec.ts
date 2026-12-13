@@ -20,9 +20,9 @@ test('ISO entry preserves the deep return path and forwards the session cookie',
 test('browse repositories, switch branches, and open encoded source paths', async ({ page }) => {
   await session(page, 'browse')
   await expect(page.getByRole('heading', { name: 'Repositories' })).toBeVisible()
-  await page.getByRole('textbox', { name: 'Find a repository' }).fill('delivery')
-  await expect(page.getByRole('link', { name: /Orbit SDK/ })).toHaveCount(0)
-  await page.getByRole('link', { name: /Orbit API/ }).click()
+  await page.getByRole('textbox', { name: 'Search repositories' }).fill('delivery')
+  await expect(page.getByRole('table').getByRole('link', { name: /Orbit SDK/ })).toHaveCount(0)
+  await page.getByRole('table').getByRole('link', { name: /Orbit API/ }).click()
   await page.getByRole('link', { name: 'src', exact: true }).click()
   await expect(page.getByRole('link', { name: 'dispatch.ts', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'main', exact: true }).click()

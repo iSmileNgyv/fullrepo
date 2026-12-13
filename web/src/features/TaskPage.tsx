@@ -7,7 +7,8 @@ import { FindingsTable } from '../components/findingParts'
 import { PullStatusBadge } from '../components/pullParts'
 import { useRepoCtx } from '../components/RepoLayout'
 import { TaskTokenStatusBadge } from '../components/taskParts'
-import { Badge, Box, btn, Empty, ErrorBox, Spinner } from '../components/ui'
+import { Badge, Box, Empty, ErrorBox, PageHeader, Spinner } from '../components/ui'
+import { CheckpointPanel } from '../components/checkpointParts'
 import { api, ApiError } from '../lib/api'
 import type { AuditEvent, TaskDetail, TaskToken } from '../lib/api'
 import { fullDate, timeAgo } from '../lib/format'
@@ -88,14 +89,17 @@ function BlockedAttempts({ events }: { events: AuditEvent[] }) {
 function TaskContent({ repo, task }: { repo: string; task: TaskDetail }) {
   const { changes } = task
   return (
-    <div className="space-y-4">
-      <header className="flex flex-wrap items-end justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="wrap-anywhere page-title">{task.taskRef}</h1>
-          <Link href={treeUrl(repo, task.branch)} className="wrap-anywhere font-mono text-sm">{task.branch}</Link>
-        </div>
-        <Link href={compareUrl(repo, task.defaultBranch, task.branch)} className={btn}>Compare changes</Link>
-      </header>
+    <div className="stack">
+      <PageHeader
+        eyebrow={<><Link href={tasksUrl(repo)} className="link-quiet">Tasks</Link><span className="text-hint">/</span><span>Task</span></>}
+        title={<span className="mono" style={{ fontSize: 'inherit' }}>{task.taskRef}</span>}
+        subtitle={<Link href={treeUrl(repo, task.branch)} className="mono">{task.branch}</Link>}
+        actions={<Link href={compareUrl(repo, task.defaultBranch, task.branch)} className="button button--primary">Compare changes</Link>}
+      />
+      {task.checkpoint ? <CheckpointPanel repo={repo} taskRef={task.taskRef} latestVersion={task.checkpoint.version} /> : (
+        <section className="panel"><p className="empty-note"><strong>No checkpoint for this task</strong>An AI client saves one with <code className="mono">save_checkpoint</code>; another client then continues from it with <code className="mono">get_checkpoint</code>.</p></section>
+      )}
+      <div className="grid-2">
       <TaskTokens repo={repo} tokens={task.tokens} />
       <Box title="Changed files">
         {changes.truncated && (
@@ -112,6 +116,8 @@ function TaskContent({ repo, task }: { repo: string; task: TaskDetail }) {
           </ul>
         )}
       </Box>
+      </div>
+      <div className="grid-2">
       <BlockedAttempts events={task.blocked} />
       <Box title="Findings">
         {task.findings.length === 0 ? <Empty>No findings.</Empty> : <FindingsTable repo={repo} findings={task.findings} />}
@@ -144,6 +150,7 @@ function TaskContent({ repo, task }: { repo: string; task: TaskDetail }) {
           </ul>
         )}
       </Box>
+      </div>
     </div>
   )
 }
@@ -159,8 +166,7 @@ export default function TaskPage() {
   })
 
   return (
-    <div className="space-y-3">
-      <Link href={tasksUrl(repo)} className="text-sm">← Tasks</Link>
+    <div>
       {!validRef || (task.error instanceof ApiError && task.error.status === 404) ? (
         <Box><Empty>Task not found.</Empty></Box>
       ) : task.isPending ? <Spinner /> : task.isError ? (
