@@ -66,6 +66,10 @@ pub(crate) struct Probe {
     pub number: String,
     /// `(color, shape)` pairs for top-left, top-right, bottom-left, bottom-right.
     pub shapes: [(&'static str, &'static str); 4],
+    /// Seed-derived position of each shape inside its quadrant, used by [`screenshot_png`].
+    pub offsets: [(u8, u8); 4],
+    /// Seed for the background texture of [`screenshot_png`].
+    pub texture: u64,
 }
 
 /// Derives a deterministic [`Probe`] from an arbitrary seed string.
@@ -86,7 +90,15 @@ pub(crate) fn probe(seed: &str) -> Probe {
         (color, shape)
     });
 
-    Probe { number, shapes }
+    let offsets = std::array::from_fn(|i| (digest[12 + 2 * i], digest[13 + 2 * i]));
+    let texture = u64::from_be_bytes(digest[20..28].try_into().expect("8 bytes"));
+
+    Probe {
+        number,
+        shapes,
+        offsets,
+        texture,
+    }
 }
 
 /// Encodes a [`Probe`] as an 8-bit indexed PNG image.
@@ -214,6 +226,109 @@ fn draw_number(buf: &mut [u8], number: &str, color: u8) {
     }
 }
 
+/// Width of the screenshot-sized variant.
+pub(crate) const SCREENSHOT_WIDTH: usize = 1280;
+
+/// Height of the screenshot-sized variant.
+pub(crate) const SCREENSHOT_HEIGHT: usize = 800;
+
+/// The same answer as [`png`] in a 1280x800 RGB PNG that compresses like a real page screenshot
+/// (roughly 100-180 KB): a textured background and each shape at a seed-chosen place inside its
+/// quadrant, clear of the number in the middle.
+pub(crate) fn screenshot_png(probe: &Probe) -> Vec<u8> {
+    const HALF: isize = 80;
+    let (w, h) = (SCREENSHOT_WIDTH, SCREENSHOT_HEIGHT);
+    let mut idx = vec![0u8; w * h];
+    let mut set = |x: isize, y: isize, c: u8| {
+        if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+            idx[y as usize * w + x as usize] = c;
+        }
+    };
+    for (i, &(color, shape)) in probe.shapes.iter().enumerate() {
+        let (ox, oy) = probe.offsets[i];
+        // Left shapes x 90..=550, right 730..=1190; top y 90..=254, bottom 546..=710.
+        let cx = if i % 2 == 0 { 90 } else { 730 } + (isize::from(ox) * 460) / 255;
+        let cy = if i < 2 { 90 } else { 546 } + (isize::from(oy) * 164) / 255;
+        let c = color_index(color);
+        for dy in -HALF..=HALF {
+            for dx in -HALF..=HALF {
+                if inside(shape, dx, dy, HALF) {
+                    set(cx + dx, cy + dy, c);
+                }
+            }
+        }
+    }
+    let scale = 16isize;
+    let total_w = (probe.number.len() as isize * 6 - 1) * scale;
+    let (sx, sy) = ((w as isize - total_w) / 2, (h as isize - 7 * scale) / 2);
+    for (n, ch) in probe.number.chars().enumerate() {
+        let Some(digit) = ch.to_digit(10) else {
+            continue;
+        };
+        for (row, &bits) in DIGITS[digit as usize].iter().enumerate() {
+            for col in 0..5isize {
+                if (bits >> (4 - col)) & 1 == 1 {
+                    let (px, py) = (
+                        sx + (n as isize * 6 + col) * scale,
+                        sy + row as isize * scale,
+                    );
+                    for y in 0..scale {
+                        for x in 0..scale {
+                            set(px + x, py + y, 1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut state = probe.texture | 1;
+    let mut raw = Vec::with_capacity((w * 3 + 1) * h);
+    for y in 0..h {
+        raw.push(0u8);
+        for x in 0..w {
+            let i = idx[y * w + x];
+            if i != 0 {
+                raw.extend_from_slice(&PALETTE[i as usize]);
+                continue;
+            }
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let noise = if state.is_multiple_of(9) { 3 } else { 0 };
+            let base = 236 + ((x + y) * 12 / (w + h)) as u8;
+            raw.extend_from_slice(&[base - noise, base - noise, base + 3 - noise]);
+        }
+    }
+    let mut ihdr = [0u8; 13];
+    ihdr[0..4].copy_from_slice(&(w as u32).to_be_bytes());
+    ihdr[4..8].copy_from_slice(&(h as u32).to_be_bytes());
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 2; // truecolor
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&raw).expect("zlib write failed");
+    let idat = encoder.finish().expect("zlib finish failed");
+    let mut out = vec![137, 80, 78, 71, 13, 10, 26, 10];
+    write_chunk(&mut out, b"IHDR", &ihdr);
+    write_chunk(&mut out, b"IDAT", &idat);
+    write_chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+fn inside(shape: &str, dx: isize, dy: isize, half: isize) -> bool {
+    match shape {
+        "circle" => dx * dx + dy * dy <= half * half,
+        "square" => dx >= -half && dx < half && dy >= -half && dy < half,
+        "triangle" => dx.abs() <= (dy + half) / 2,
+        "cross" => {
+            let arm = half * 3 / 10;
+            (dx >= -half && dx < half && dy >= -arm && dy < arm)
+                || (dy >= -half && dy < half && dx >= -arm && dx < arm)
+        }
+        _ => false,
+    }
+}
+
 fn write_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&(data.len() as u32).to_be_bytes());
     out.extend_from_slice(chunk_type);
@@ -274,6 +389,20 @@ mod tests {
     }
 
     #[test]
+    fn screenshot_is_screenshot_sized_and_fits_the_response_cap() {
+        for seed in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+            let bytes = screenshot_png(&probe(seed));
+            assert_eq!(&bytes[12..16], b"IHDR");
+            let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+            assert_eq!(width as usize, SCREENSHOT_WIDTH);
+            // base64 of the PNG stays under the 256 KiB MCP response default.
+            assert!(bytes.len() * 4 / 3 < 240 * 1024, "{seed}: {}", bytes.len());
+            assert!(bytes.len() > 60 * 1024, "{seed}: {}", bytes.len());
+        }
+        assert_ne!(screenshot_png(&probe("a")), screenshot_png(&probe("b")));
+    }
+
+    #[test]
     fn square_center_pixel_has_expected_palette_index() {
         let p = Probe {
             number: "1234".to_string(),
@@ -283,6 +412,8 @@ mod tests {
                 ("blue", "triangle"),
                 ("purple", "cross"),
             ],
+            offsets: [(0, 0); 4],
+            texture: 0,
         };
         let buf = render(&p);
         let (cx, cy) = CENTERS[0];

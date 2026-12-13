@@ -502,6 +502,14 @@ async fn tools_are_listed_with_annotations_and_the_image_probe_hides_its_answer(
             let color = answer[key].as_str().unwrap().split(' ').next().unwrap();
             assert!(!text.contains(color), "{text}");
         }
+        let large = client.result("get_image_probe", json!({"seed":"s0","size":"screenshot"}));
+        let shot = &large["result"]["structuredContent"];
+        assert_eq!((shot["width"].clone(), shot["height"].clone()), (json!(1280), json!(800)));
+        let data = large["result"]["content"][1]["data"].as_str().unwrap();
+        assert!(data.len() > 80_000 && data.len() < 256 * 1024, "{}", data.len());
+        assert_ne!(data, image["data"].as_str().unwrap());
+        let text = large["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(!text.contains(answer["number"].as_str().unwrap()), "{text}");
         http.req("GET", "/api/image-probe/s0")
             .bearer(&client.token)
             .send()

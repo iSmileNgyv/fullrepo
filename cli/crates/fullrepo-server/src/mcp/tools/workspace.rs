@@ -343,17 +343,27 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             "get_image_probe",
             "Test whether you can see images returned by tools: returns a picture that depends on seed. Describe only what you see in it; if you cannot see a picture, say so and do not guess.",
             ("", None, &[], Shape::ImageProbe),
-            (&["seed"], json!({"seed":{"type":"string","minLength":1,"description":"Any short text."}})),
+            (&["seed"], json!({"seed":{"type":"string","minLength":1,"description":"Any short text."},
+                "size":{"type":"string","enum":["small","screenshot"],"default":"small",
+                    "description":"small: 480x320, about 1 KB. screenshot: 1280x800, about 150 KB, like a page screenshot."}})),
             (&["seed", "mimeType", "sha256"], json!({"seed":string,"mimeType":string,"sha256":string})),
         ),
     ]
 });
 
 /// The text says nothing about the picture's content, so a right description proves it was seen.
-pub(super) fn image_result(seed: &str) -> Value {
-    let png = crate::image_probe::png(&crate::image_probe::probe(seed));
-    let value = json!({"seed":seed,"mimeType":"image/png","width":crate::image_probe::WIDTH,
-        "height":crate::image_probe::HEIGHT,"size":png.len(),"sha256":fullrepo_runner::protocol::sha256_hex(&png)});
+pub(super) fn image_result(seed: &str, screenshot: bool) -> Value {
+    use crate::image_probe::{
+        png, probe, screenshot_png, HEIGHT, SCREENSHOT_HEIGHT, SCREENSHOT_WIDTH, WIDTH,
+    };
+    let probe = probe(seed);
+    let (png, width, height) = if screenshot {
+        (screenshot_png(&probe), SCREENSHOT_WIDTH, SCREENSHOT_HEIGHT)
+    } else {
+        (png(&probe), WIDTH, HEIGHT)
+    };
+    let value = json!({"seed":seed,"mimeType":"image/png","width":width,
+        "height":height,"size":png.len(),"sha256":fullrepo_runner::protocol::sha256_hex(&png)});
     json!({"content":[{"type":"text","text":value.to_string()},
             {"type":"image","data":STANDARD.encode(&png),"mimeType":"image/png"}],
         "structuredContent":value,"isError":false})

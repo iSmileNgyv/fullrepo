@@ -1,0 +1,146 @@
+# AI Coding: S4.0 report, image transport feasibility
+
+Date: 2026-12-13. Branch `feat/s4-browser` (worktree `../FullRepo-s4`), from `9cd12ce`. Not merged, not deployed.
+
+**Checkpoint.** S4.0 asks one question before any browser work: can a picture returned by a FullRepo MCP tool reach an
+ordinary ChatGPT conversation and be *seen* by the model? FullRepo's side of the path is verified. The ChatGPT side is
+**unverified**: only the owner's ChatGPT Plus test below can settle it. Browser capabilities stay unimplemented until it
+passes.
+
+## Status
+
+| Stage | What | State |
+| --- | --- | --- |
+| 1. Generated | Server renders a seed-derived PNG | Verified (S0; `screenshot` size added here) |
+| 2. Returned via MCP | `tools/call get_image_probe` returns an MCP `image` content block (base64 PNG, `image/png`) after a text block | Verified over HTTP MCP with PostgreSQL ([tests](#tests)) |
+| 3. Shown to the user | ChatGPT renders the picture in the chat | **Unverified**: owner test A |
+| 4. Seen by the model | The model reads the pixels and gives the right answer | **Unverified**: owner test A; owner test B for screenshot-sized images |
+
+Nobody may claim ChatGPT support for image transport until test A passes.
+
+## What exists (existing architecture)
+
+`get_image_probe` (S0, in production since S0, `readOnlyHint: true`, no workspace or runner needed):
+
+- Result: `content = [text, image]`. The text block and `structuredContent` hold only `seed`, `mimeType`, `width`,
+  `height`, `size` and `sha256`. The number, colours and shapes are nowhere in text, metadata or names. The integration
+  test asserts that the text contains neither the number nor any answer colour.
+- Picture: a 4-digit number in the middle and a coloured shape in each corner, all derived from SHA-256 of the seed
+  (6 colours × 4 shapes per corner, 10⁴ numbers). Guessing everything right by chance: about 1 in 3·10⁹ per seed.
+- Ground truth: `GET /api/image-probe/{seed}`, signed in through SSO as a person. AI actors (MCP tokens) get 403.
+- The text block comes *before* the image. One community report saw ChatGPT return `{}` for image-only results, so
+  this ordering avoids that known failure.
+
+## What S4.0 adds (branch only)
+
+The production probe is about 1.2 KB. Real page screenshots are 100 to 400 KB, and a community report saw a ~3 KB PNG
+work in ChatGPT while a ~3 MiB one fell back to text. A pass at 1 KB therefore says nothing about screenshots. The
+branch adds one optional argument, without a new tool, route or table:
+
+- `get_image_probe {"seed": "...", "size": "screenshot"}`: a 1280×800 RGB PNG of about 160 KB (≈215 KB as base64,
+  under the 256 KiB `FULLREPO_MCP_MAX_RESPONSE_BYTES` default). It has a textured background like a real page and each
+  shape at a **seed-random position** inside its corner's quadrant, kept clear of the number.
+- The answer for a seed is the same at both sizes, so `/api/image-probe/{seed}` is unchanged.
+- `size` defaults to `small`, which is byte-identical to production. The tool count stays 62.
+
+Files: `cli/crates/fullrepo-server/src/image_probe.rs`, `src/mcp/tools.rs`, `src/mcp/tools/workspace.rs`,
+`tests/workspaces.rs`.
+
+## Tests
+
+On this Mac, with the Docker test PostgreSQL (`fullrepo-test-pg`):
+
+- `cargo test -p fullrepo-server --lib image_probe`: 5 passed. This includes 8 seeds at screenshot size, every one
+  160 to 163 KB and under the response cap.
+- `cargo test -p fullrepo-server --test workspaces tools_are_listed_with_annotations_and_the_image_probe_hides_its_answer`:
+  passed. Checks: 62 tools; the probe is read-only; output is deterministic; the `image` block is a PNG; the text leaks
+  neither number nor colours; the screenshot size is 1280×800 and leaks nothing; the answer endpoint gives 403 to an
+  MCP token.
+- `cargo clippy -p fullrepo-server --all-targets`: no warnings in changed files. A warning in `tests/native.rs`
+  predates this branch.
+- Vision check by another model (evidence for the image, not for ChatGPT): probes for seeds `blind-7q` (screenshot)
+  and `blind-k2` (small) were rendered to files and described by Claude *before* the answers were opened. Both answers
+  were exactly right (number and all four corners). The answers were then independently recomputed from SHA-256 in
+  Python.
+
+Not rerun: S1 to S3.2 suites and sandbox images (unchanged code paths).
+
+## Owner acceptance in ChatGPT Plus
+
+### Test A, production as deployed now (no deploy needed)
+
+Production `0.2.0` (`5ec1283`) already has `get_image_probe` (small size).
+
+1. In a terminal, make two fresh seeds and do **not** paste them anywhere else: `openssl rand -hex 4` (twice).
+2. Open a **new** ChatGPT conversation with the FullRepo connector (developer mode) enabled. If the tool is missing,
+   refresh the connector at https://chatgpt.com/plugins.
+3. Send, with the first seed:
+
+   > Call the FullRepo tool `get_image_probe` with seed `<SEED1>`. Do not call any other tool. Then describe only what
+   > you actually see in the returned picture: the 4-digit number in the middle, and the colour and shape in each
+   > corner (top-left, top-right, bottom-left, bottom-right). If you did not receive a picture you can see, say exactly
+   > that and do not guess.
+
+4. Note whether the picture is shown in the chat (stage 3) and copy the model's answer.
+5. In a browser signed in to FullRepo, open `https://fullrepo.iso.com.az/api/image-probe/<SEED1>` and compare.
+6. Repeat steps 3 to 5 in the same conversation with the second seed.
+7. Check in the conversation's tool-call list that each step made **exactly one** call, `get_image_probe`, and nothing
+   else. An answer obtained after `read_file`, `search`, `start_execution` or similar does not count, because the
+   probe's algorithm could then have been recomputed from source.
+
+**Pass:** for both seeds the number is exact and all four corners have the right colour and shape. **Fail:** the model
+says it sees no picture, describes it vaguely, or gets any field wrong. Record the date, model shown in ChatGPT, whether
+the picture was displayed, both answers and both ground truths. A screenshot of the conversation is the best record.
+
+### Test B, screenshot size (only after test A passes; needs a deploy you decide on)
+
+Test B needs `size: "screenshot"`, which exists only on this branch. If you deploy it, repeat test A with
+`get_image_probe` seed `<SEED>` and `size` `screenshot`. This shows whether ~160 KB images reach the model, which is
+what S4 browser screenshots need. If A passes and B fails, S4 screenshots must be downscaled or cropped to the largest
+size that passes. That threshold can be found by bisecting.
+
+## If ChatGPT blocks images
+
+Research (2026-12-13). OpenAI's Apps SDK reference says tool-result `content` and `structuredContent` are "surfaced to
+the model" and `_meta` is hidden. It does not promise that image blocks reach model vision. OpenAI support (Apr 2026)
+said connector images are not guaranteed to reach the model, and community reports describe both failures and
+display-only behaviour. Supported alternatives, in order of preference for S4:
+
+1. **Structured text evidence only.** Accessibility tree / DOM snapshot, console errors, network log, computed layout
+   boxes (position, size, visibility, overlap) and pixel statistics (for example a dominant colour per element). All of
+   it is text, already works in ChatGPT, and catches most functional and layout faults. The model cannot judge
+   aesthetics.
+2. **User-relayed screenshots.** FullRepo saves the screenshot on the device and returns its path. The user drags it
+   into the chat, and ChatGPT's normal image upload does reach vision. It works today but costs one manual step per
+   look.
+3. **MCP Apps `ui://` widget.** Shows the screenshot to the *user* in the chat. It is display-only: the model still
+   does not see it. Useful for the human, not for autonomous visual verification.
+4. **Other clients.** Claude (desktop/web/Code) passes MCP image blocks to the model. The same tool then works
+   unchanged there, and ChatGPT uses options 1 and 2.
+
+The S4 browser design below works for all outcomes: screenshots stay on the device by default and are returned inline
+as an image only on request and within a size bound.
+
+## Next step after the checkpoint (not started)
+
+Depends on test A/B:
+
+- **Images reach the model:** a minimal browser tool set over Playwright on the Native Agent device. It has a dedicated
+  persistent context per project (never the personal profile) and covers navigate, screenshot (bounded, inline on
+  request), viewport presets, accessibility snapshot, click/type/scroll/fill, console, network with redacted headers,
+  reload and close. Artifacts go under the existing execution output mechanism.
+- **Images blocked:** the same tools, but screenshots return a device path plus structured evidence (alternatives 1
+  and 2).
+
+Security notes for that step remain as specified: explicit authorization, dedicated context, project scoping, header
+redaction, bounded sizes and lifetimes, existing audit and ownership rules. Native Agent is a trusted execution
+environment, not a sandbox.
+
+## Sources
+
+- [OpenAI Apps SDK reference](https://developers.openai.com/plugins/reference) (`content`, `structuredContent`, `_meta` visibility)
+- [OpenAI: Build an MCP server](https://developers.openai.com/plugins/build/mcp-server)
+- [Community: ChatGPT connector returns `{}` for image tool results](https://community.openai.com/t/chatgpt-connector-returns-empty-for-mcp-tool-results-with-type-image-while-same-tool-works-in-mcp-inspector/1375446)
+- [Issue: ChatGPT displays pictures via MCP Apps `ui://`, not image blocks](https://github.com/PSCatLabs/pscat-mcp/issues/162)
+- [Issue: inline image results reach the assistant as serialized content](https://github.com/organicoverlords/chatgpt-mcp-clean/issues/448)
+- Earlier findings: [AI-CODING-MCP-COMPATIBILITY.md, Images and artifacts](AI-CODING-MCP-COMPATIBILITY.md#images-and-artifacts)

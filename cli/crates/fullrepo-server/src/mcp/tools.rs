@@ -1001,6 +1001,7 @@ impl Tool {
         if matches!(self.rest.shape, Shape::ImageProbe) {
             return Ok(workspace::image_result(
                 args["seed"].as_str().unwrap_or_default(),
+                args["size"] == "screenshot",
             ));
         }
         if matches!(self.rest.shape, Shape::TaskScope | Shape::FinishTask) {

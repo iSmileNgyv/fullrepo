@@ -130,6 +130,9 @@ text. People can inspect the ground truth at `GET /api/image-probe/{seed}`.
 | 3. Shown to user | Conversational client renders image in chat UI | unverified |
 | 4. Seen by model | Model reads image pixels as vision input | unverified (at risk in ChatGPT) |
 
+S4.0 (branch `feat/s4-browser`) adds `size: "screenshot"` (1280x800, ~160 KB) and the owner acceptance procedure for
+stages 3-4: [AI-CODING-S4.0-REPORT.md](AI-CODING-S4.0-REPORT.md).
+
 OpenAI support (22 Apr 2026) states connector images are not guaranteed to reach model vision; a community report
 (22 Sep 2026) saw a ~3 KB PNG display while a ~3 MiB PNG fell back to text. OpenAI Apps SDK docs note `content` and
 `structuredContent` go to the model while `_meta` stays hidden. **Planned** fallbacks for S4 browser verification:
