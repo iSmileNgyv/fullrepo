@@ -15,6 +15,7 @@ import { useRepoCtx } from '../components/RepoLayout'
 import { RefSelector } from '../components/RefSelector'
 import { Empty, ErrorBox, PageHeader, Skeleton, Stat } from '../components/ui'
 import { EmptyRepo, Readme } from './TreePage'
+import { Collapsible } from '../components/runtimeParts'
 
 const day = (date: Date) => date.toISOString().slice(0, 10)
 const firstLine = (message: string | null) => (message ?? '').split('\n')[0]
@@ -180,11 +181,7 @@ export default function RepoOverview() {
             </section>
           )}
 
-          <section className="panel" aria-labelledby="recent-title">
-            <header className="panel-header">
-              <h2 id="recent-title" className="panel-title"><GitCommitHorizontal size={15} aria-hidden /> Recent commits</h2>
-              <Link className="link-quiet" href={commitsUrl(key, refName)}>History <ArrowRight size={13} aria-hidden /></Link>
-            </header>
+          <Collapsible title={<><GitCommitHorizontal size={15} aria-hidden /> Recent commits</>} meta={<Link className="link-quiet" href={commitsUrl(key, refName)}>History <ArrowRight size={13} aria-hidden /></Link>}>
             {empty ? <p className="empty-note">No commits yet.</p> : history.isPending ? <div className="panel-body"><Skeleton label="Loading commits" /></div> : history.isError ? <ErrorBox error={history.error} /> : (
               <ul className="row-list">
                 {history.data.commits.map((commit) => (
@@ -203,10 +200,9 @@ export default function RepoOverview() {
                 ))}
               </ul>
             )}
-          </section>
+          </Collapsible>
 
-          <section className="panel" aria-labelledby="ai-title">
-            <header className="panel-header"><h2 id="ai-title" className="panel-title"><Bot size={15} aria-hidden /> AI workspace</h2></header>
+          <Collapsible title={<><Bot size={15} aria-hidden /> AI workspace</>}>
             <ul className="row-list">
               {aiLinks.map(({ title, detail, href, icon: Icon }) => (
                 <li key={href}>
@@ -218,7 +214,7 @@ export default function RepoOverview() {
                 </li>
               ))}
             </ul>
-          </section>
+          </Collapsible>
         </div>
       </div>
     </>

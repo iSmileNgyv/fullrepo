@@ -17,7 +17,7 @@ test('repository catalog, overview and explorer form a working navigation flow',
   await expect(page.getByRole('heading', { name: 'dispatch.ts' })).toBeVisible()
   await expect(explorer.getByRole('link', { name: 'Open dispatch.ts', exact: true })).toHaveAttribute('aria-current', 'page')
   await expect(page.getByRole('link', { name: 'Line 1', exact: true })).toBeVisible()
-  await expect(page.getByRole('link', { name: 'Download' })).toHaveAttribute('href', /\/api\/repositories\/orbit-api\/content/)
+  await expect(page.getByRole('link', { name: 'Download', exact: true })).toHaveAttribute('href', /\/api\/repositories\/orbit-api\/content/)
   await page.getByRole('button', { name: 'Outline', exact: true }).click()
   await expect(page.getByRole('complementary', { name: 'Outline and dependencies' })).toHaveCount(0)
 })

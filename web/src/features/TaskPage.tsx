@@ -7,7 +7,8 @@ import { FindingsTable } from '../components/findingParts'
 import { PullStatusBadge } from '../components/pullParts'
 import { useRepoCtx } from '../components/RepoLayout'
 import { TaskTokenStatusBadge } from '../components/taskParts'
-import { Badge, Box, Empty, ErrorBox, PageHeader, Spinner } from '../components/ui'
+import { Badge, Empty, ErrorBox, PageHeader, Spinner } from '../components/ui'
+import { Collapsible } from '../components/runtimeParts'
 import { CheckpointPanel } from '../components/checkpointParts'
 import { api, ApiError } from '../lib/api'
 import type { AuditEvent, TaskDetail, TaskToken } from '../lib/api'
@@ -16,9 +17,9 @@ import { compareUrl, docsUrl, isTaskRef, pullsUrl, repoPath, tasksUrl, treeUrl }
 
 function TaskTokens({ repo, tokens }: { repo: string; tokens: TaskToken[] }) {
   return (
-    <Box
+    <Collapsible
       title="Tokens"
-      right={tokens.length > 0 && <Link href={`${repoPath(repo)}/settings/task-tokens`}>Task token settings</Link>}
+      meta={tokens.length > 0 && <Link href={`${repoPath(repo)}/settings/task-tokens`}>Settings</Link>}
     >
       {tokens.length === 0 ? <Empty>No tokens are visible to you for this task.</Empty> : (
         <div className="overflow-x-auto">
@@ -52,13 +53,13 @@ function TaskTokens({ repo, tokens }: { repo: string; tokens: TaskToken[] }) {
           </table>
         </div>
       )}
-    </Box>
+    </Collapsible>
   )
 }
 
 function BlockedAttempts({ events }: { events: AuditEvent[] }) {
   return (
-    <Box title="Blocked attempts">
+    <Collapsible title="Blocked attempts">
       {events.length === 0 ? <Empty>No blocked attempts.</Empty> : (
         <ul className="divide-y divide-line text-sm">
           {events.map((event) => {
@@ -82,7 +83,7 @@ function BlockedAttempts({ events }: { events: AuditEvent[] }) {
           })}
         </ul>
       )}
-    </Box>
+    </Collapsible>
   )
 }
 
@@ -101,7 +102,7 @@ function TaskContent({ repo, task }: { repo: string; task: TaskDetail }) {
       )}
       <div className="grid-2">
       <TaskTokens repo={repo} tokens={task.tokens} />
-      <Box title="Changed files">
+      <Collapsible title="Changed files">
         {changes.truncated && (
           <p className="border-b border-line px-3 py-2 text-sm text-muted">Showing the first {changes.files.length} changed files.</p>
         )}
@@ -115,14 +116,14 @@ function TaskContent({ repo, task }: { repo: string; task: TaskDetail }) {
             ))}
           </ul>
         )}
-      </Box>
+      </Collapsible>
       </div>
       <div className="grid-2">
       <BlockedAttempts events={task.blocked} />
-      <Box title="Findings">
+      <Collapsible title="Findings">
         {task.findings.length === 0 ? <Empty>No findings.</Empty> : <FindingsTable repo={repo} findings={task.findings} />}
-      </Box>
-      <Box title="Pull requests">
+      </Collapsible>
+      <Collapsible title="Pull requests">
         {task.pulls.length === 0 ? <Empty>No pull requests.</Empty> : (
           <ul className="divide-y divide-line text-sm">
             {task.pulls.map((pull) => (
@@ -134,8 +135,8 @@ function TaskContent({ repo, task }: { repo: string; task: TaskDetail }) {
             ))}
           </ul>
         )}
-      </Box>
-      <Box title="Reports">
+      </Collapsible>
+      <Collapsible title="Reports">
         {task.reports.length === 0 ? <Empty>No reports.</Empty> : (
           <ul className="divide-y divide-line text-sm">
             {task.reports.map((report) => (
@@ -149,7 +150,7 @@ function TaskContent({ repo, task }: { repo: string; task: TaskDetail }) {
             ))}
           </ul>
         )}
-      </Box>
+      </Collapsible>
       </div>
     </div>
   )
@@ -168,7 +169,7 @@ export default function TaskPage() {
   return (
     <div>
       {!validRef || (task.error instanceof ApiError && task.error.status === 404) ? (
-        <Box><Empty>Task not found.</Empty></Box>
+        <div className="panel"><Empty>Task not found.</Empty></div>
       ) : task.isPending ? <Spinner /> : task.isError ? (
         <ErrorBox error={task.error} />
       ) : <TaskContent repo={repo} task={task.data} />}

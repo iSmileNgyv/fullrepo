@@ -61,7 +61,7 @@ const checkpointDetail = {
     repository: { key: repoKey, defaultBranch: 'main', defaultHead: base },
     branch: { name: 'ai/ORB-142', head },
     workspace: { id: 'wsp_7f3a91c2', backend: 'sandbox', device: { name: 'build-linux-01', online: true }, changes: { state: 'captured', count: 4 } },
-    executions: [],
+    executions: [{ id: 'exe_51d2', status: 'completed', command: 'npm test -- test/retry.test.ts' }],
   },
   summary: {
     objective: 'Retry failed deliveries with exponential backoff while keeping the original event ID, so consumers can deduplicate.',
@@ -74,10 +74,15 @@ const checkpointDetail = {
     nextAction: 'Run the delivery contract suite on build-linux-01, then open the pull request into main.',
   },
   freshness: {
-    verdict: 'current', checkedAt: hoursAgo(0), latestVersion: 3, superseded: false,
+    verdict: 'changed', checkedAt: hoursAgo(0), latestVersion: 3, superseded: false,
     branch: { name: 'ai/ORB-142', status: 'unchanged', commitsSince: 0, commits: [] },
     defaultBranch: { name: 'main', moved: false }, workspace: { id: 'wsp_7f3a91c2', compared: 'checkpoint', changes: 'same' },
-    executions: [], warnings: [], guidance: ['After your next milestone, save_checkpoint with expectedVersion 3.'],
+    executions: [
+      { id: 'exe_51d2', status: 'completed', checkpointStatus: 'completed', startedAfterCheckpoint: false, advice: 'Finished before the checkpoint: read its result, do not run it again unless the code changed.' },
+      { id: 'exe_9c11', status: 'running', checkpointStatus: null, startedAfterCheckpoint: true, advice: 'Still running: follow it with get_execution or get_execution_logs; do not start it again.' },
+    ],
+    warnings: ['exe_9c11 started after the checkpoint and is still running: another client may be working in this workspace'],
+    guidance: ['After your next milestone, save_checkpoint with expectedVersion 3.'],
   },
 }
 const stats = {
@@ -88,6 +93,50 @@ const stats = {
   docs: { updated: 3, flaggedOutdated: 0, outdatedNow: 0 },
   tasks: { started: 4, finished: { done: 1, failed: 1, cancelled: 0 } },
   blocked: { total: 0, byReason: [] },
+}
+
+const workspaceRow = (id, repo, status, backend, runnerName, runnerId, branch, created, extra = {}) => ({
+  id, status, profile: backend === 'native' ? 'native' : 'default', backend, project: backend === 'native' ? 'orbit' : null,
+  runner: { id: runnerId, name: runnerName, status: 'online' }, limits: null, error: null, network: 'none',
+  source: { ref: branch, branch, commit: head, files: 412, bytes: 1830400 }, createdAt: created, expiresAt: hoursAgo(-2),
+  repository: repo, runnerAllowed: true, byTaskToken: true, finishedAt: null, ...extra,
+})
+const workspaces = [
+  workspaceRow('wsp_7f3a91c2', repoKey, 'ready', 'sandbox', 'build-linux-01', 'rnr_build', 'ai/ORB-142', hoursAgo(1.2)),
+  workspaceRow('wsp_2b81d0e4', repoKey, 'ready', 'native', 'sam-macbook', 'rnr_mac', 'ai/ORB-139', hoursAgo(20)),
+  workspaceRow('wsp_c90e55a1', 'console', 'destroyed', 'sandbox', 'build-linux-01', 'rnr_build', 'ai/CON-12', hoursAgo(50), { finishedAt: hoursAgo(48) }),
+]
+const executionRow = (id, workspaceId, repo, command, status, exitCode, durationMs, created, extra = {}) => ({
+  id, workspaceId, status, exitCode, command, error: null, durationMs, logBytes: 18234, logTruncated: false, cancelRequested: false,
+  workingDirectory: null, network: 'none', envNames: ['CI'], networkUsage: null, pty: false, recovered: false, outputOnDevice: null,
+  createdAt: created, finishedAt: status === 'running' ? null : hoursAgo(0.1), repository: repo, backend: 'sandbox',
+  runner: { id: 'rnr_build', status: 'online' }, ...extra,
+})
+const executions = [
+  executionRow('exe_9c11', 'wsp_7f3a91c2', repoKey, 'npm test -- --grep "delivery contract"', 'running', null, null, hoursAgo(0.05)),
+  executionRow('exe_51d2', 'wsp_7f3a91c2', repoKey, 'npm test -- test/retry.test.ts', 'completed', 0, 8421, hoursAgo(0.7)),
+  executionRow('exe_44a0', 'wsp_7f3a91c2', repoKey, 'npm run lint', 'completed', 1, 3120, hoursAgo(0.9)),
+  executionRow('exe_3e7b', 'wsp_2b81d0e4', repoKey, 'cargo build --release', 'failed', null, 61200, hoursAgo(19), { error: 'The device went offline during the command' }),
+]
+const logEntries = [
+  ['stdout', '> orbit-api@1.4.0 test\n> node --test test/retry.test.ts\n\n'],
+  ['stdout', '▶ retryAfter\n  ✔ doubles the delay after each failed delivery (0.8ms)\n  ✔ stops after policy.maxAttempts (0.2ms)\n'],
+  ['stdout', '  ✔ keeps the original event ID on every attempt (0.3ms)\n▶ retryAfter (2.1ms)\n\n'],
+  ['stderr', '(node:4127) ExperimentalWarning: test runner coverage is experimental\n'],
+  ['stdout', 'ℹ tests 3\nℹ suites 1\nℹ pass 3\nℹ fail 0\nℹ duration_ms 84.2\n'],
+].map(([stream, text], index) => ({ seq: index + 1, stream, text }))
+const version = { product: 'FullRepo', version: '0.4.0', commit: 'bdb65bc', runnerProtocol: 3, minimumClient: '0.3.0', downloads: true }
+const artifact = (name, component, os, arch, size, agent) => ({ name, component, os, arch, size, agent, sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', url: `/api/downloads/0.4.0/${name}` })
+const downloads = {
+  product: 'FullRepo', server: version, latest: { stable: '0.4.0', beta: null },
+  releases: [
+    { schema: 1, product: 'FullRepo', version: '0.4.0', channel: 'stable', commit: 'bdb65bc', publishedAt: '2026-12-12T09:00:00Z',
+      notes: 'Development checkpoints and cross-client handoff: `save_checkpoint`, `get_checkpoint` and `list_checkpoints`.',
+      compatibility: { minimumServer: '0.4.0' },
+      artifacts: [artifact('fr-0.4.0-macos-arm64.tar.gz', 'cli', 'macos', 'arm64', 6930112, true), artifact('fr-0.4.0-linux-x86_64.tar.gz', 'cli', 'linux', 'x86_64', 7340032, true), artifact('fullrepo-0.4.0.vsix', 'vscode', 'any', 'any', 412000)] },
+    { schema: 1, product: 'FullRepo', version: '0.3.2', channel: 'stable', publishedAt: '2026-12-05T09:00:00Z', compatibility: {},
+      artifacts: [artifact('fr-0.3.2-macos-arm64.tar.gz', 'cli', 'macos', 'arm64', 6810112, true)] },
+  ],
 }
 const states = new Map()
 
@@ -194,6 +243,19 @@ function fileText(file) {
   }
 }
 
+const open = (workspace) => ['creating', 'ready', 'destroying'].includes(workspace.status)
+function listWorkspaces(params, repo) {
+  const status = params.get('status')
+  return workspaces.filter((item) => (!repo || item.repository === repo)
+    && (!status || (status === 'open' ? open(item) : status === 'closed' ? !open(item) : item.status === status)))
+}
+function listExecutions(params, repo) {
+  const status = params.get('status')
+  const workspace = params.get('workspaceId')
+  return executions.filter((item) => (!repo || item.repository === repo) && (!workspace || item.workspaceId === workspace)
+    && (!status || (status === 'active' ? item.status === 'running' : status === 'finished' ? item.status !== 'running' : item.status === status)))
+}
+
 async function handle(req, res) {
   const { pathname, searchParams } = new URL(req.url, 'http://fixture');
   const send = (value, status = 200) => {
@@ -225,6 +287,10 @@ async function handle(req, res) {
   const store = state(cookie)
   if (pathname === '/api/auth/self') return send(self)
   if (pathname === '/api/runners') return send({ runners })
+  if (pathname === '/api/version') return send(version)
+  if (pathname === '/api/downloads') return send(downloads)
+  if (pathname === '/api/workspaces') return send({ workspaces: listWorkspaces(searchParams), nextBefore: null })
+  if (pathname === '/api/executions') return send({ executions: listExecutions(searchParams), nextBefore: null })
   if (pathname === '/api/task-integrations' && req.method === 'GET') return send([])
   if (pathname === '/api/repositories') {
     if (req.method === 'POST') {
@@ -346,9 +412,37 @@ async function handle(req, res) {
   }
   if (repo.key === repoKey && key === '/checkpoints/ORB-142') {
     const version = Number(searchParams.get('version') ?? 3)
-    return send({ ...checkpointDetail, version, previousVersion: version > 1 ? version - 1 : null })
+    const summary = version === 3 ? checkpointDetail.summary : {
+      ...checkpointDetail.summary,
+      completed: checkpointDetail.summary.completed.slice(0, version),
+      remaining: ['Keep the original event ID on every attempt', ...checkpointDetail.summary.remaining],
+      nextAction: version === 2 ? 'Make every retry keep the original event ID, then add unit tests.' : 'Add exponential backoff to dispatch retries.',
+    }
+    return send({ ...checkpointDetail, version, previousVersion: version > 1 ? version - 1 : null, summary,
+      freshness: { ...checkpointDetail.freshness, superseded: version < 3 } })
   }
   if (key === '/stats') return send(stats)
+  if (key === '/workspaces' && req.method === 'GET') return send({ workspaces: listWorkspaces(searchParams, repo.key), nextBefore: null })
+  if (key === '/executions' && req.method === 'GET') return send({ executions: listExecutions(searchParams, repo.key), nextBefore: null })
+  const workspaceMatch = /^\/workspaces\/([^/]+)(\/changes)?$/.exec(key)
+  if (workspaceMatch) {
+    const found = workspaces.find((item) => item.id === workspaceMatch[1] && item.repository === repo.key)
+    if (!found) return send({ error: 'workspace_not_found', message: 'Workspace not found' }, 404)
+    if (workspaceMatch[2]) return send({ workspaceId: found.id, base: { commit: head, branch: found.source.branch }, counts: { added: 1, modified: 2, deleted: 0 },
+      changes: [{ path: 'src/dispatch.ts', status: 'modified' }, { path: 'src/transport.ts', status: 'modified' }, { path: 'test/retry.test.ts', status: 'added' }], truncated: false, unsupported: [] })
+    return send({ ...found, executions: executions.filter((item) => item.workspaceId === found.id) })
+  }
+  const executionMatch = /^\/executions\/([^/]+)(\/logs)?$/.exec(key)
+  if (executionMatch) {
+    const found = executions.find((item) => item.id === executionMatch[1] && item.repository === repo.key)
+    if (!found) return send({ error: 'execution_not_found', message: 'Execution not found' }, 404)
+    if (executionMatch[2]) {
+      const after = Number(searchParams.get('after') ?? 0)
+      const entries = logEntries.filter((entry) => entry.seq > after)
+      return send({ executionId: found.id, status: found.status, exitCode: found.exitCode, entries, nextAfter: entries.length ? entries.at(-1).seq : after, truncated: false })
+    }
+    return send({ ...found, logTail: logEntries.map((entry) => entry.text).join('') })
+  }
   if (key === '/graph/impact') return send({ status: 'building', message: 'Indexing' }, 202)
   if (key === '/search') return send({ ref, index: { pending: 0, skipped: {} }, path: { items: [{ path: 'src/dispatch.ts' }] } })
   if (req.method === 'GET') {

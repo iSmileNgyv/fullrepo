@@ -18,6 +18,8 @@ import {
   Settings,
   ListTodo,
   Tag,
+  Box as BoxIcon,
+  SquareTerminal,
 } from 'lucide-react'
 import type { EffectivePermission, Refs, RepositoryInfo } from '../lib/api'
 import { usePermissions, useRefs, useRepo } from '../lib/queries'
@@ -66,6 +68,8 @@ export function RepoLayout({ children }: { children: ReactNode }) {
           { to: tasksUrl(repo), label: 'Tasks', icon: ListTodo, on: section === 'tasks' },
           { to: findingsUrl(repo), label: 'Findings', icon: ClipboardList, on: section === 'findings' },
           { to: `${base}/automations`, label: 'Automations', icon: CalendarClock, on: section === 'automations' },
+          { to: `${base}/workspaces`, label: 'Workspaces', icon: BoxIcon, on: section === 'workspaces' },
+          { to: `${base}/executions`, label: 'Executions', icon: SquareTerminal, on: section === 'executions' },
         ]
       : []),
     ...(perms.data?.permissions.canRead
@@ -103,9 +107,9 @@ export function RepoLayout({ children }: { children: ReactNode }) {
 
   const pick = (...labels: string[]) => tabs.filter((tab) => labels.includes(tab.label))
   const groups = [
-    { label: 'Repository', items: pick('Overview', 'Code', 'Commits', 'Branches', 'Search', 'Map') },
+    { label: info.data.name, items: pick('Overview', 'Code', 'Commits', 'Branches', 'Search', 'Map') },
     { label: 'Collaboration', items: pick('Pull requests', 'Releases', 'Docs') },
-    { label: 'AI & automation', items: pick('Tasks', 'Findings', 'Automations', 'AI activity') },
+    { label: 'AI & automation', items: pick('Tasks', 'Workspaces', 'Executions', 'Findings', 'Automations', 'AI activity') },
     { label: 'Administration', items: pick('Settings') },
   ].filter((group) => group.items.length)
 

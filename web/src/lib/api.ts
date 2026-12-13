@@ -946,6 +946,121 @@ export interface CheckpointDetail {
   }
 }
 
+
+// ---- workspaces and executions (S3): the caller's own, newest first ----
+export type WorkspaceStatus = 'creating' | 'ready' | 'failed' | 'destroying' | 'destroyed' | 'expired'
+
+export interface Workspace {
+  id: string
+  status: WorkspaceStatus
+  profile: string
+  backend: 'native' | 'sandbox'
+  project: string | null
+  runner: { id: string; name: string; status: 'online' | 'offline' }
+  limits: Record<string, unknown> | null
+  error: string | null
+  network: string
+  source: { ref: string | null; branch: string | null; commit: string | null; files?: number | null; bytes?: number | null }
+  createdAt: string
+  expiresAt: string
+  /** On lists. */
+  repository?: string
+  runnerAllowed?: boolean
+  byTaskToken?: boolean
+  finishedAt?: string | null
+  /** On a single read: the latest 10. */
+  executions?: Execution[]
+}
+
+export type ExecutionStatus = 'running' | 'completed' | 'failed' | 'timed_out' | 'cancelled' | 'lost'
+
+export interface Execution {
+  id: string
+  workspaceId: string
+  status: ExecutionStatus
+  exitCode: number | null
+  command: string
+  error: string | null
+  durationMs: number | null
+  logBytes: number
+  logTruncated: boolean
+  cancelRequested: boolean
+  workingDirectory: string | null
+  network: string
+  envNames: string[] | null
+  pty: boolean
+  recovered: boolean
+  /** Native sessions: where the output stays on the device. */
+  outputOnDevice?: unknown
+  createdAt: string
+  finishedAt: string | null
+  /** On lists. */
+  repository?: string
+  backend?: 'native' | 'sandbox'
+  runner?: { id: string; status: 'online' | 'offline' }
+  /** On a single read: the last 4000 characters of output. */
+  logTail?: string
+}
+
+export interface ExecutionLogs {
+  executionId: string
+  status: ExecutionStatus
+  exitCode: number | null
+  entries: { seq: number; stream: 'stdout' | 'stderr'; text: string }[]
+  nextAfter: number | null
+  truncated: boolean
+}
+
+export interface WorkspaceChanges {
+  workspaceId: string
+  base: { commit: string | null; branch: string | null }
+  counts: { added: number; modified: number; deleted: number }
+  changes: { path: string; status: string }[]
+  truncated: boolean
+}
+
+export interface WorkspaceQuery { status?: string; runnerId?: string; before?: string; limit?: number }
+export interface ExecutionQuery { status?: string; workspaceId?: string; before?: string; limit?: number }
+
+// ---- downloads (S3.2) ----
+export interface DownloadArtifact {
+  name: string
+  component: string
+  os: string
+  arch: string
+  target?: string
+  agent?: boolean
+  size: number
+  sha256: string
+  url?: string
+}
+
+export interface DownloadManifest {
+  version: string
+  channel: string
+  commit?: string
+  publishedAt?: string
+  notes?: string
+  compatibility: { minimumServer?: string; runnerProtocol?: number; minimumCli?: string }
+  artifacts: DownloadArtifact[]
+}
+
+export interface ServerVersion {
+  product: string
+  version: string
+  commit?: string
+  runnerProtocol: number
+  minimumClient: string
+  downloads: boolean
+}
+
+export interface DownloadsOverview {
+  product: string
+  server: ServerVersion
+  latest: { stable: string | null; beta: string | null }
+  releases: DownloadManifest[]
+}
+
 export interface Stats {
   period: { from: string; to: string }
   generatedAt: string
@@ -1501,6 +1616,22 @@ export const api = {
     json<CheckpointList>(`${repoBase(key)}/checkpoints${qs(q)}`),
   checkpoint: (key: string, taskRef: string, version?: number) =>
     json<CheckpointDetail>(`${repoBase(key)}/checkpoints/${encodeURIComponent(taskRef)}${qs({ version })}`),
+  runnerAction: (id: string, action: 'pause' | 'resume') => post<unknown>(`/api/runners/${encodeURIComponent(id)}/${action}`, {}),
+  revokeRunner: (id: string) => del(`/api/runners/${encodeURIComponent(id)}`),
+  workspaces: (q: WorkspaceQuery = {}) => json<{ workspaces: Workspace[]; nextBefore: string | null }>(`/api/workspaces${qs({ ...q })}`),
+  executions: (q: ExecutionQuery = {}) => json<{ executions: Execution[]; nextBefore: string | null }>(`/api/executions${qs({ ...q })}`),
+  repoWorkspaces: (key: string, q: WorkspaceQuery = {}) =>
+    json<{ workspaces: Workspace[]; nextBefore: string | null }>(`${repoBase(key)}/workspaces${qs({ ...q })}`),
+  repoExecutions: (key: string, q: ExecutionQuery = {}) =>
+    json<{ executions: Execution[]; nextBefore: string | null }>(`${repoBase(key)}/executions${qs({ ...q })}`),
+  workspace: (key: string, id: string) => json<Workspace>(`${repoBase(key)}/workspaces/${encodeURIComponent(id)}`),
+  workspaceChanges: (key: string, id: string) => json<WorkspaceChanges>(`${repoBase(key)}/workspaces/${encodeURIComponent(id)}/changes`),
+  execution: (key: string, id: string) => json<Execution>(`${repoBase(key)}/executions/${encodeURIComponent(id)}`),
+  executionLogs: (key: string, id: string, q: { after?: number; limit?: number; stream?: 'stdout' | 'stderr' } = {}) =>
+    json<ExecutionLogs>(`${repoBase(key)}/executions/${encodeURIComponent(id)}/logs${qs({ ...q })}`),
+  cancelExecution: (key: string, id: string) => post<Execution>(`${repoBase(key)}/executions/${encodeURIComponent(id)}/cancel`, {}),
+  version: () => json<ServerVersion>('/api/version'),
+  downloads: () => json<DownloadsOverview>('/api/downloads'),
   findingStats: (key: string, days = 90) =>
     json<FindingStats>(`${repoBase(key)}/findings/stats${qs({ days })}`),
   repoTokens: (key: string) => json<{ tokens: RepoToken[] }>(`${repoBase(key)}/tokens`),

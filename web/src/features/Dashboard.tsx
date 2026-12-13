@@ -3,13 +3,13 @@
 import { useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useQueries, useQuery } from '@tanstack/react-query'
-import { ArrowUpRight, BookMarked, Cpu, GitBranch, GitPullRequest, Globe, History, Lock, Plug, Plus, Search } from 'lucide-react'
-import { api, ApiError } from '../lib/api'
-import type { CheckpointBrief, RepositoryInfo, Runner } from '../lib/api'
+import { Activity, ArrowRight, Box as BoxIcon, BookMarked, Cpu, GitBranch, GitPullRequest, Globe, History, Lock, Plug, Plus, Search, SquareTerminal } from 'lucide-react'
+import { api } from '../lib/api'
+import type { CheckpointBrief, Execution, RepositoryInfo } from '../lib/api'
 import { fullDate, timeAgo } from '../lib/format'
 import { tasksUrl } from '../lib/refs'
 import { ErrorBox, PageHeader, Skeleton, Stat, StatusDot } from '../components/ui'
-import type { Tone } from '../components/ui'
+import { Collapsible, ExecutionState, RuntimeOff, WorkspaceState, duration, executionUrl, runnerTones, runtimeUnavailable, workspaceUrl } from '../components/runtimeParts'
 import { NewRepositoryDialog } from './NewRepositoryDialog'
 
 /** Per-repository figures are fetched for the most recently updated repositories only. */
@@ -19,8 +19,9 @@ const initials = (name: string) => (name.match(/[A-Za-z0-9]+/g) ?? ['?']).slice(
 
 const updated = (repo: RepositoryInfo) => Date.parse(repo.updatedAt ?? repo.createdAt)
 
-const runnerTone: Record<Runner['status'], Tone> = { online: 'good', paused: 'warn', offline: 'idle', unsupported: 'bad' }
-const runnerLabel: Record<Runner['status'], string> = { online: 'Online', paused: 'Paused', offline: 'Offline', unsupported: 'Update required' }
+type ActivityItem =
+  | { kind: 'execution'; at: string; execution: Execution }
+  | { kind: 'checkpoint'; at: string; checkpoint: CheckpointBrief & { repo: RepositoryInfo } }
 
 const visibilities = [
   { key: 'all', label: 'All' },
@@ -31,6 +32,14 @@ const visibilities = [
 export default function Dashboard() {
   const repos = useQuery({ queryKey: ['repositories'], queryFn: api.repositories })
   const runners = useQuery({ queryKey: ['runners'], queryFn: api.runners, retry: false })
+  const openWorkspaces = useQuery({ queryKey: ['workspaces', '*', 'open', 'dashboard'], queryFn: () => api.workspaces({ status: 'open', limit: 6 }), retry: false })
+  const running = useQuery({
+    queryKey: ['executions', '*', 'active', 'dashboard'],
+    queryFn: () => api.executions({ status: 'active', limit: 6 }),
+    retry: false,
+    refetchInterval: (query) => (query.state.data?.executions.length ? 5000 : 30000),
+  })
+  const recentRuns = useQuery({ queryKey: ['executions', '*', 'finished', 'dashboard'], queryFn: () => api.executions({ status: 'finished', limit: 8 }), retry: false })
   const [creating, setCreating] = useState(false)
   const [filter, setFilter] = useState('')
   const [visibility, setVisibility] = useState<(typeof visibilities)[number]['key']>('all')
@@ -66,7 +75,12 @@ export default function Dashboard() {
 
   const devices = runners.data?.runners ?? []
   const online = devices.filter((runner) => runner.status === 'online').length
-  const runnersDisabled = runners.error instanceof ApiError && runners.error.code === 'runners_disabled'
+  const runtimeOff = runtimeUnavailable(runners.error)
+  const activity: ActivityItem[] = [
+    ...(recentRuns.data?.executions ?? []).map((execution) => ({ kind: 'execution' as const, at: execution.finishedAt ?? execution.createdAt, execution })),
+    ...latest.map((checkpoint) => ({ kind: 'checkpoint' as const, at: checkpoint.createdAt, checkpoint })),
+  ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 8)
+  const activityReady = checkpointsReady && !recentRuns.isPending
 
   const q = filter.trim().toLowerCase()
   const shown = (repos.data ?? [])
@@ -78,7 +92,7 @@ export default function Dashboard() {
     <>
       <PageHeader
         title="Dashboard"
-        subtitle="Repositories, devices and AI handoffs on this FullRepo server"
+        subtitle="What is running now, recent AI work, and your repositories"
         actions={<>
           <Link className="button" href="/connect"><Plug size={15} aria-hidden /> Connect AI</Link>
           <button type="button" className="button button--primary" onClick={() => setCreating(true)}><Plus size={15} aria-hidden /> New repository</button>
@@ -90,11 +104,61 @@ export default function Dashboard() {
           meta={repos.data && `${privateCount} private · ${total - privateCount} public`} />
         <Stat icon={GitPullRequest} label="Open pull requests" value={pullsReady ? openPullTotal : undefined}
           meta={repos.data && scope} />
-        <Stat icon={Cpu} label="Devices online" value={runners.isPending ? undefined : runners.isError ? '—' : `${online} / ${devices.length}`}
-          meta={runners.isError ? (runnersDisabled ? 'Runners are not enabled on this server' : 'Unavailable') : devices.length === 0 && !runners.isPending ? 'No devices enrolled' : `${devices.filter((runner) => runner.status === 'paused').length} paused`} />
-        <Stat icon={History} label="AI checkpoints" value={checkpointsReady ? latest.length : undefined}
-          meta={checkpointsReady && (latest[0] ? `Latest ${timeAgo(latest[0].createdAt)}` : 'Tasks with a saved handoff')} />
+        <Stat icon={Cpu} label="Devices online" href="/devices" value={runners.isPending ? undefined : runners.isError ? '—' : `${online} / ${devices.length}`}
+          meta={runners.isError ? (runtimeOff ? 'Runners are off on this server' : 'Unavailable') : devices.length === 0 ? 'No devices registered' : `${devices.filter((runner) => runner.status === 'paused').length} paused`} />
+        <Stat icon={BoxIcon} label="Open workspaces" href="/workspaces" value={openWorkspaces.isPending ? undefined : openWorkspaces.isError ? '—' : openWorkspaces.data.workspaces.length + (openWorkspaces.data.nextBefore ? '+' : '')} />
+        <Stat icon={SquareTerminal} label="Running now" href="/executions" value={running.isPending ? undefined : running.isError ? '—' : running.data.executions.length + (running.data.nextBefore ? '+' : '')}
+          meta={running.data && (running.data.executions.length ? 'Refreshing every 5 s' : 'No commands running')} />
       </div>
+
+      {!runtimeOff && (
+        <div className="grid-2 section">
+          <section className="panel" aria-labelledby="running-title">
+            <header className="panel-header">
+              <h2 id="running-title" className="panel-title"><SquareTerminal size={15} aria-hidden /> Running executions</h2>
+              <Link className="link-quiet" href="/executions">All <ArrowRight size={13} aria-hidden /></Link>
+            </header>
+            {running.isPending ? <div className="panel-body"><Skeleton label="Loading executions" /></div> : running.isError ? <p className="empty-note">{(running.error as Error).message}</p>
+              : running.data.executions.length === 0 ? <p className="empty-note">Nothing is running. Commands appear here while an AI client runs them.</p> : (
+                <ul className="row-list">
+                  {running.data.executions.map((execution) => (
+                    <li key={execution.id}>
+                      <Link className="row-item" href={executionUrl(execution.repository!, execution.id)} prefetch={false}>
+                        <div className="grow">
+                          <div className="row-title"><span className="mono" title={execution.command}>{execution.command}</span></div>
+                          <div className="row-meta"><span className="mono">{execution.repository}</span><span>started {timeAgo(execution.createdAt)}</span></div>
+                        </div>
+                        <ExecutionState execution={execution} />
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              )}
+          </section>
+          <section className="panel" aria-labelledby="workspaces-title">
+            <header className="panel-header">
+              <h2 id="workspaces-title" className="panel-title"><BoxIcon size={15} aria-hidden /> Open workspaces</h2>
+              <Link className="link-quiet" href="/workspaces">All <ArrowRight size={13} aria-hidden /></Link>
+            </header>
+            {openWorkspaces.isPending ? <div className="panel-body"><Skeleton label="Loading workspaces" /></div> : openWorkspaces.isError ? <p className="empty-note">{(openWorkspaces.error as Error).message}</p>
+              : openWorkspaces.data.workspaces.length === 0 ? <p className="empty-note">No open workspaces. AI clients create them on your devices.</p> : (
+                <ul className="row-list">
+                  {openWorkspaces.data.workspaces.map((workspace) => (
+                    <li key={workspace.id}>
+                      <Link className="row-item" href={workspaceUrl(workspace.repository!, workspace.id)} prefetch={false}>
+                        <div className="grow">
+                          <div className="row-title"><span className="mono">{workspace.source.branch ?? workspace.id}</span><span className="chip">{workspace.backend === 'native' ? 'Native' : 'Sandbox'}</span></div>
+                          <div className="row-meta"><span className="mono">{workspace.repository}</span><span>{workspace.runner.name}</span><span>expires {timeAgo(workspace.expiresAt)}</span></div>
+                        </div>
+                        <WorkspaceState workspace={workspace} />
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              )}
+          </section>
+        </div>
+      )}
 
       <div className="split section">
         <section aria-labelledby="repositories-title" className="min-w-0">
@@ -173,13 +237,44 @@ export default function Dashboard() {
         </section>
 
         <div className="stack">
-          <section className="panel" aria-labelledby="devices-title">
+          <section className="panel" aria-labelledby="activity-title">
             <header className="panel-header">
-              <h2 id="devices-title" className="panel-title"><Cpu size={15} aria-hidden /> Devices</h2>
-              {devices.length > 0 && <span className="section-note">{online} online</span>}
+              <h2 id="activity-title" className="panel-title"><Activity size={15} aria-hidden /> Recent development activity</h2>
             </header>
+            {!activityReady ? <div className="panel-body"><Skeleton label="Loading activity" /></div> : activity.length === 0 ? (
+              <p className="empty-note"><strong>No activity yet</strong>Finished commands and saved checkpoints appear here.</p>
+            ) : (
+              <ul className="row-list">
+                {activity.map((item) => item.kind === 'execution' ? (
+                  <li key={`e-${item.execution.id}`}>
+                    <Link className="row-item" href={executionUrl(item.execution.repository!, item.execution.id)} prefetch={false}>
+                      <span className="mark"><SquareTerminal size={14} aria-hidden /></span>
+                      <div className="grow">
+                        <div className="row-title"><span className="mono" title={item.execution.command}>{item.execution.command}</span></div>
+                        <div className="row-meta"><ExecutionState execution={item.execution} /><span>{duration(item.execution.durationMs)}</span><span className="mono">{item.execution.repository}</span><time dateTime={item.at} title={fullDate(item.at)}>{timeAgo(item.at)}</time></div>
+                      </div>
+                    </Link>
+                  </li>
+                ) : (
+                  <li key={`c-${item.checkpoint.repo.key}-${item.checkpoint.id}`}>
+                    <Link className="row-item" href={tasksUrl(item.checkpoint.repo.key, item.checkpoint.taskRef)} prefetch={false}>
+                      <span className="mark mark--accent"><History size={14} aria-hidden /></span>
+                      <div className="grow">
+                        <div className="row-title"><span>Checkpoint <span className="mono">{item.checkpoint.taskRef}</span></span><span className="chip chip--mono">v{item.checkpoint.version}</span></div>
+                        {item.checkpoint.summary.nextAction && <p className="row-meta"><span className="truncate">Next: {item.checkpoint.summary.nextAction}</span></p>}
+                        <div className="row-meta"><span>{item.checkpoint.author.agent ?? 'AI client'}</span><span className="mono">{item.checkpoint.repo.key}</span><time dateTime={item.at} title={fullDate(item.at)}>{timeAgo(item.at)}</time></div>
+                      </div>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {activityReady && <footer className="panel-footer">Your commands, and your checkpoints {scope}</footer>}
+          </section>
+
+          <Collapsible title={<><Cpu size={15} aria-hidden /> Devices</>} meta={devices.length > 0 && `${online} online`}>
             {runners.isPending ? <div className="panel-body"><Skeleton label="Loading devices" /></div> : runners.isError ? (
-              <p className="empty-note">{runnersDisabled ? 'Runners are not enabled on this server.' : (runners.error as Error).message}</p>
+              runtimeOff ? <RuntimeOff /> : <p className="empty-note">{(runners.error as Error).message}</p>
             ) : devices.length === 0 ? (
               <p className="empty-note"><strong>No devices yet</strong>Register this computer with <code className="mono">fr agent setup</code> to run workspaces on it.</p>
             ) : (
@@ -195,41 +290,13 @@ export default function Dashboard() {
                         <span>{runner.connected ? 'Connected now' : runner.lastSeenAt ? `Seen ${timeAgo(runner.lastSeenAt)}` : 'Never connected'}</span>
                       </div>
                     </div>
-                    <StatusDot tone={runnerTone[runner.status]}>{runnerLabel[runner.status]}</StatusDot>
+                    <StatusDot tone={runnerTones[runner.status][0]}>{runnerTones[runner.status][1]}</StatusDot>
                   </li>
                 ))}
               </ul>
             )}
-          </section>
-
-          <section className="panel" aria-labelledby="checkpoints-title">
-            <header className="panel-header">
-              <h2 id="checkpoints-title" className="panel-title"><History size={15} aria-hidden /> Latest AI checkpoints</h2>
-            </header>
-            {!checkpointsReady ? <div className="panel-body"><Skeleton label="Loading checkpoints" /></div> : latest.length === 0 ? (
-              <p className="empty-note"><strong>No checkpoints</strong>AI clients save one with <code className="mono">save_checkpoint</code> so another client can continue the task.</p>
-            ) : (
-              <ul className="row-list">
-                {latest.slice(0, 6).map((checkpoint) => (
-                  <li key={`${checkpoint.repo.key}-${checkpoint.id}`}>
-                    <Link className="row-item" href={tasksUrl(checkpoint.repo.key, checkpoint.taskRef)} prefetch={false}>
-                      <div className="grow">
-                        <div className="row-title"><span className="mono">{checkpoint.taskRef}</span><span className="chip chip--mono">v{checkpoint.version}</span></div>
-                        {checkpoint.summary.nextAction && <p className="row-meta"><span className="truncate">Next: {checkpoint.summary.nextAction}</span></p>}
-                        <div className="row-meta">
-                          <span>{checkpoint.repo.name}</span>
-                          <span>{checkpoint.author.agent ?? (checkpoint.author.actorKind === 'ai' ? 'AI client' : 'Person')}</span>
-                          <time dateTime={checkpoint.createdAt} title={fullDate(checkpoint.createdAt)}>{timeAgo(checkpoint.createdAt)}</time>
-                        </div>
-                      </div>
-                      <ArrowUpRight size={14} className="text-hint" aria-hidden />
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {checkpointsReady && <footer className="panel-footer">Your own checkpoints, {scope}</footer>}
-          </section>
+            {devices.length > 0 && <footer className="panel-footer"><Link href="/devices">Manage devices</Link></footer>}
+          </Collapsible>
         </div>
       </div>
       {creating && <NewRepositoryDialog onClose={() => setCreating(false)} />}

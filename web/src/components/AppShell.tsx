@@ -6,7 +6,7 @@ import Image from 'next/image'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import * as Dialog from '@radix-ui/react-dialog'
-import { ChevronRight, LayoutDashboard, LogOut, Menu, Moon, PanelLeft, Plug, Sun, X } from 'lucide-react'
+import { Box as BoxIcon, ChevronRight, Cpu, Download, History, LayoutDashboard, ListTodo, LogOut, Menu, Moon, PanelLeft, Plug, SquareTerminal, Sun, X } from 'lucide-react'
 import { useTheme } from 'next-themes'
 import { logoutUrl } from '../lib/api'
 import { useSelf } from '../lib/queries'
@@ -54,12 +54,11 @@ export function WorkspaceFrame({ children, groups, repository, bleed = false }: 
   }, [])
   const [mobileOpen, setMobileOpen] = useState(false)
   const name = self.data?.displayName || self.data?.email
-  const current = groups?.flatMap((group) => group.items).find((item) => item.on)
-  const workspace = [
-    { to: '/', label: 'Dashboard', icon: LayoutDashboard, on: pathname === '/' },
-    { to: '/connect', label: 'Connect AI', icon: Plug, on: pathname === '/connect' },
-  ]
-  const navigation = [{ label: 'Workspace', items: workspace }, ...(groups ?? [])]
+  const at = (path: string) => pathname === path || pathname.startsWith(`${path}/`)
+  const global = globalNavigation(at)
+  const workspace = global.flatMap((group) => group.items)
+  const current = groups?.flatMap((group) => group.items).find((item) => item.on) ?? (repository ? undefined : workspace.find((item) => item.on))
+  const navigation = [...global, ...(groups ?? [])]
   const sidebar = (
     <>
       <Link href="/" className="sidebar-brand" onClick={() => setMobileOpen(false)}>
@@ -123,7 +122,7 @@ export function WorkspaceFrame({ children, groups, repository, bleed = false }: 
                 <Link href={`/${encodeURIComponent(repository.key)}`} className="truncate font-medium text-fg">{repository.name}</Link>
                 {current && <><ChevronRight size={14} className="text-muted" aria-hidden /><span className="truncate text-muted">{current.label}</span></>}
               </>
-            ) : <span>{pathname === '/connect' ? 'Connect AI' : 'Dashboard'}</span>}
+            ) : <span>{current?.label ?? 'Dashboard'}</span>}
           </div>
           <QuickSearch repository={repository?.searchable ? repository : undefined} commands={[...workspace, ...(groups?.flatMap((group) => group.items) ?? [])]} />
           <ThemeToggle />
@@ -132,6 +131,24 @@ export function WorkspaceFrame({ children, groups, repository, bleed = false }: 
       </div>
     </div>
   )
+}
+
+/** Account-wide pages, reachable from every page without choosing a repository first. */
+function globalNavigation(at: (path: string) => boolean): { label: string; items: NavItem[] }[] {
+  return [
+    { label: 'Workspace', items: [{ to: '/', label: 'Dashboard', icon: LayoutDashboard, on: at('/') }] },
+    { label: 'Runtime', items: [
+      { to: '/devices', label: 'Devices', icon: Cpu, on: at('/devices') },
+      { to: '/workspaces', label: 'Workspaces', icon: BoxIcon, on: at('/workspaces') },
+      { to: '/executions', label: 'Executions', icon: SquareTerminal, on: at('/executions') },
+    ] },
+    { label: 'AI work', items: [
+      { to: '/tasks', label: 'Tasks', icon: ListTodo, on: at('/tasks') },
+      { to: '/checkpoints', label: 'Checkpoints', icon: History, on: at('/checkpoints') },
+      { to: '/connect', label: 'AI connections', icon: Plug, on: at('/connect') },
+    ] },
+    { label: 'Distribution', items: [{ to: '/downloads', label: 'Downloads', icon: Download, on: at('/downloads') }] },
+  ]
 }
 
 export interface NavItem {

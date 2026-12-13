@@ -5,13 +5,20 @@ import { resolve } from 'node:path'
 // Visual evidence for the UI modernization review: FULLREPO_UI_SCREENSHOTS=<dir> npx playwright test ui-screenshots
 const output = process.env.FULLREPO_UI_SCREENSHOTS
 const screens = [
-  { name: '1-dashboard', path: '/', ready: 'text=Latest AI checkpoints' },
-  { name: '2-repository-overview', path: '/orbit-api', ready: 'text=Tasks & checkpoints' },
-  { name: '3-tasks-checkpoints', path: '/orbit-api/tasks', ready: 'text=ORB-131' },
-  { name: '4-task-checkpoint-detail', path: '/orbit-api/tasks/ORB-142', ready: 'text=Next action' },
-  // Not yet redesigned (Phase B): kept here to show they inherit the shell and tokens without breaking.
-  { name: '5-code-explorer-unmigrated', path: '/orbit-api/blob/main/src/dispatch.ts', ready: 'table.code .tok' },
-  { name: '6-pull-request-unmigrated', path: '/orbit-api/pulls/17', ready: 'text=Add dispatch retries', indexing: true },
+  { name: '01-dashboard', path: '/', ready: 'text=Recent development activity' },
+  { name: '02-devices', path: '/devices', ready: 'text=build-linux-01' },
+  { name: '03-workspaces', path: '/workspaces', ready: 'text=wsp_7f3a91c2' },
+  { name: '04-executions', path: '/executions', ready: 'text=exe_51d2' },
+  { name: '05-execution-detail', path: '/orbit-api/executions/exe_51d2', ready: 'text=ℹ pass 3' },
+  { name: '06-workspace-detail', path: '/orbit-api/workspaces/wsp_7f3a91c2', ready: 'text=test/retry.test.ts' },
+  { name: '07-tasks-account', path: '/tasks', ready: 'text=ORB-131' },
+  { name: '08-checkpoints-account', path: '/checkpoints', ready: 'text=ORB-139' },
+  { name: '09-downloads', path: '/downloads', ready: 'text=fr-0.4.0-macos-arm64.tar.gz' },
+  { name: '10-repository-overview', path: '/orbit-api', ready: 'text=Tasks & checkpoints' },
+  { name: '11-tasks-repository', path: '/orbit-api/tasks', ready: 'text=ORB-131' },
+  { name: '12-task-checkpoint-detail', path: '/orbit-api/tasks/ORB-142', ready: 'text=Continue in another AI client' },
+  { name: '13-code-explorer', path: '/orbit-api/blob/main/src/dispatch.ts', ready: 'table.code .tok' },
+  { name: '14-pull-request', path: '/orbit-api/pulls/17', ready: 'text=Add dispatch retries', indexing: true },
 ]
 const viewports = [
   { label: 'desktop', width: 1440, height: 960 },
