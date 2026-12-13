@@ -294,3 +294,33 @@ runs failed only on script errors (a missing `idempotencyKey`, which the schema 
   Limitation: the hold is after dispatch, not between the DB commit and the send inside `start_step` (that would need
   a production seam); a cancel landing before the runner knows the job is covered by the post-dispatch cancel re-send.
 - The log review was static (code review), not a dynamic capture of log output.
+
+## Deployment (2026-12-14, 0.6.0)
+
+| Item | Result |
+| --- | --- |
+| Merge | `feat/o1-batch` into `main` without fast-forward: `862f918` (version commit `c98ae91`), pushed. Untracked `.fullrepo/` and `.fullrepoignore` files untouched |
+| Final changes before merge | `709f584` revoked PAT/task token or disabled account ends a batch with `authorization_revoked`; `6311511` identity-provider errors are logged as the OAuth `error` code plus an `error_description` with secret patterns and words of 32+ characters redacted, control characters removed, cut to 200 characters (unit test `idp_errors_are_reduced_to_a_code_and_a_redacted_description`; lib tests 110 passed) |
+| Component | **server** only: `fullrepo:862f918` = `589aae685cc3` (0.6.0). Web (`fullrepo-web`, 0.5.1), CLI, native agent and VS Code extension not rebuilt or republished |
+| Drain | Before the switch: 0 running executions (`timed_out` 2, `completed` 34, `cancelled` 1); no batch table existed yet, so no active batches |
+| Backup | `/srv/fullrepo/backups/fullrepo-20261213T215644Z-pre-862f918/`: `database.dump` (84.9 MB, 53 table-data sections), `blobs.tar.gz` (480.5 MB), `compose.yaml`, `.env` (0600), `containers-pre-862f918.txt`; `SHA256SUMS` verified |
+| Switch | `fullrepo:prev` = `b4ec8e1b3663` (`0afe204`, 0.5.0); `docker compose up -d --no-deps --no-build --force-recreate server`. No other container changed (name/image list identical before and after) |
+| Downtime | `/healthz` probed every 0.1 s: 19 failed probes over **7.8 s** |
+| Migration | Idempotent schema at start: `fullrepo_execution_batches` (with `deadline_at`, `auth_expires_at`, `session_id`), `fullrepo_executions.batch_id/batch_step`, indexes `execution_batches_{idempotency,finished,running}_idx`, `executions_batch_step_idx`. No error lines |
+| Data | Row counts of all 53 tables before/after: identical except `fullrepo_audit_events` +1 (`runner.connect` of the MacBook agent) and the new empty `fullrepo_execution_batches`. Repositories 11, commits 156, releases 2, user tokens 6, devices 1, checkpoints 4, executions 37 |
+| After | `/api/version` 0.6.0 `862f918`, runner protocol 1; `/healthz` 200; `/` 200; `/install.sh` 200; `/.well-known/oauth-protected-resource/mcp` 200; anonymous `/api/auth/self` and `POST /mcp` 401; runner WebSocket 101; container healthy, 0 restarts, 0 error lines |
+| Agent | The MacBook `fr 0.3.0` reconnected by itself (runner protocol 1); no agent release needed |
+| MCP | Tool set as in §MCP (`run_batch`, `get_batch`, `start_execution.waitSeconds`, `cancel_execution` with `batchId`). An authenticated production `tools/list`/`run_batch` was **not** run here (needs your credential); it is the first step of the ChatGPT acceptance |
+| Sandbox | Not run: no FullRepo sandbox images exist locally or on the host; none built. Outstanding |
+
+### Rollback
+
+1. `ssh lifehub 'docker tag fullrepo:prev fullrepo:latest && cd /srv/fullrepo && docker compose up -d --no-deps --no-build --force-recreate server'` (back to `0afe204`, 0.5.0).
+2. Before rolling back with batches running: list them (`SELECT id,status FROM fullrepo_execution_batches WHERE status='running'`) and cancel them (`cancel_execution` with `batchId`) or wait for them to end. 0.5.0 ignores the batch table and columns; a batch left `running` is not continued by 0.5.0; if 0.6.0+ is started again it resumes the batch within its 24 h deadline, each step at most once (or ends it `interrupted` when it needs env values held only in memory), so cancel before rolling back.
+3. No database restore is needed (additive schema only). Data backup: `backups/fullrepo-20261213T215644Z-pre-862f918/`.
+
+### ChatGPT acceptance
+
+Prepared, not run: [O1-CHATGPT-ACCEPTANCE.md](O1-CHATGPT-ACCEPTANCE.md) and the disposable project with setup and teardown in
+[deploy/o1-acceptance/chatgpt-project/](../../deploy/o1-acceptance/chatgpt-project/SETUP.md). Approval counts and client
+latency must be measured in the real ChatGPT conversation.
