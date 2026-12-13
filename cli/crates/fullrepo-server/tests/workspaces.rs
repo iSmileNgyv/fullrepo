@@ -5259,6 +5259,10 @@ print(json.dumps(out))
 #[derive(Clone, Default)]
 struct Scripted {
     execs: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    /// `gate` execs wait, neither accepted nor answered, until `release` is called.
+    gate: std::sync::Arc<tokio::sync::Notify>,
+    /// The job ids a cancellation was received for.
+    cancels: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 type Sink = std::sync::Arc<tokio::sync::Mutex<futures_util::stream::SplitSink<Socket, Frame>>>;
@@ -5292,6 +5296,7 @@ impl Scripted {
                 };
                 match message {
                     Message::JobCancel { job, .. } => {
+                        me.cancels.lock().unwrap().push(job.job_id.clone());
                         if let Some(job) = hung.remove(&job.job_id) {
                             send(
                                 &sink,
@@ -5302,7 +5307,11 @@ impl Scripted {
                     }
                     Message::JobAssign(assignment) => {
                         let job = assignment.job.clone();
-                        send(&sink, Message::JobAccept { job: job.clone() }).await;
+                        let gated = assignment.tool == protocol::tool::EXEC
+                            && assignment.input["command"].as_str() == Some("gate");
+                        if !gated {
+                            send(&sink, Message::JobAccept { job: job.clone() }).await;
+                        }
                         if assignment.tool != protocol::tool::EXEC {
                             let output = match assignment.tool.as_str() {
                                 protocol::tool::RECONCILE => json!({"present":[],"removed":[]}),
@@ -5328,22 +5337,41 @@ impl Scripted {
                             .as_str()
                             .unwrap_or_default()
                             .to_owned();
-                        send(
-                            &sink,
-                            Message::JobEvent {
-                                reference: SeqRef {
-                                    job: job.clone(),
-                                    seq: 1,
+                        if !gated {
+                            send(
+                                &sink,
+                                Message::JobEvent {
+                                    reference: SeqRef {
+                                        job: job.clone(),
+                                        seq: 1,
+                                    },
+                                    at: String::new(),
+                                    kind: "log".into(),
+                                    stream: Some("stdout".into()),
+                                    text: Some(format!("ran {command}\n")),
                                 },
-                                at: String::new(),
-                                kind: "log".into(),
-                                stream: Some("stdout".into()),
-                                text: Some(format!("ran {command}\n")),
-                            },
-                        )
-                        .await;
+                            )
+                            .await;
+                        }
                         let mut words = command.split_whitespace();
                         match (words.next(), words.next()) {
+                            (Some("gate"), _) => {
+                                // Held: no accept yet. Once released it accepts and, when a
+                                // cancellation arrived meanwhile, ends the job as cancelled.
+                                let (sink, me) = (sink.clone(), me.clone());
+                                tokio::spawn(async move {
+                                    me.gate.notified().await;
+                                    send(&sink, Message::JobAccept { job: job.clone() }).await;
+                                    let cancelled =
+                                        me.cancels.lock().unwrap().contains(&job.job_id);
+                                    let (status, code) = if cancelled {
+                                        (protocol::Status::Cancelled, None)
+                                    } else {
+                                        (protocol::Status::Succeeded, Some(0))
+                                    };
+                                    send(&sink, exec_result(job, 2, status, code)).await;
+                                });
+                            }
                             (Some("hang"), _) => {
                                 hung.insert(job.job_id.clone(), job);
                             }
@@ -5382,6 +5410,15 @@ impl Scripted {
             }
         });
         this
+    }
+
+    /// Lets a held `gate` exec go on.
+    fn release(&self) {
+        self.gate.notify_one();
+    }
+
+    fn cancelled_jobs(&self) -> Vec<String> {
+        self.cancels.lock().unwrap().clone()
     }
 
     /// The commands it was asked to run, in order.
@@ -6302,5 +6339,56 @@ async fn o1_a_cancellation_during_the_step_transition_wins_over_the_next_step() 
         !runner.commands().iter().any(|c| c == "echo after"),
         "step 2 never started"
     );
+    server.close().await;
+}
+
+#[tokio::test]
+async fn o1_cancel_between_step_record_and_dispatch_is_not_lost() {
+    let (server, _http, _repo, client, runner, workspace) = batch_setup(|_| {}).await;
+    let pool = &server.state.pool;
+    let batch = client
+        .call(
+            "run_batch",
+            json!({"workspaceId":workspace,"steps":steps(&["gate","echo later","echo last"]),
+                "idempotencyKey":"window"}),
+        )
+        .await;
+    let id = batch["id"].as_str().unwrap().to_owned();
+    // The step is recorded and its job assigned, but the runner has not accepted it yet: the window.
+    eventually("the first job reaches the runner", || async {
+        runner.commands() == ["gate"]
+    })
+    .await;
+    let job: String = sqlx::query_scalar(
+        "SELECT id FROM fullrepo_executions WHERE batch_id=$1 AND batch_step=0",
+    )
+    .bind(&id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let cancelled = client.call("cancel_execution", json!({"batchId":id})).await;
+    assert_eq!(cancelled["cancelRequested"], true, "{cancelled}");
+    runner.release();
+    eventually("the batch ends", || async {
+        batch_status(pool, &id).await != "running"
+    })
+    .await;
+    assert_eq!(batch_status(pool, &id).await, "cancelled");
+    assert!(
+        runner.cancelled_jobs().contains(&job),
+        "the runner was told to cancel the job"
+    );
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(runner.commands(), ["gate"], "no later step was assigned");
+    let rows: Vec<(i32, String)> = sqlx::query_as(
+        "SELECT batch_step, status FROM fullrepo_executions WHERE batch_id=$1 ORDER BY batch_step",
+    )
+    .bind(&id)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1, "one execution per started step: {rows:?}");
+    assert_eq!(rows[0].0, 0);
+    assert_eq!(rows[0].1, "cancelled");
     server.close().await;
 }
