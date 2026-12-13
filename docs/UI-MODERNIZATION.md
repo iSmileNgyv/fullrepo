@@ -190,6 +190,37 @@ are decoded, the page is at the top and nothing has focus.
 | Dependencies | `npm audit --omit=dev`: 0 vulnerabilities; runtime licences MIT/ISC, fonts OFL-1.1; one new dependency `@xterm/xterm` 5.5 (MIT) |
 | Protocol compatibility | Runner protocol 1 unchanged, no MCP tool change. The deployed agent `fr 0.3.0` (`d028c90`) has every browser action, PTY input and output range the web uses: **no agent update needed** |
 
+## Deployment (2026-12-13, 0.5.0)
+
+| Item | Result |
+| --- | --- |
+| Merge | `feat/ui-modernization` into `main` without fast-forward: `0afe204`, pushed normally. `main` had no commits since the branch merged it; `FullRepo-design-next` and the untracked `.fullrepoignore` files untouched |
+| Components changed | **server** (`fullrepo:0afe204` = `b4ec8e1b3663`, 0.5.0) and **web** (new service `fullrepo-web`, `fullrepo-web:0afe204` = `8851059c48fc`, Next.js standalone). CLI, native agent, VS Code extension not rebuilt or republished |
+| Images | Built on the host from `git archive 0afe204` (`src.0afe204`, logs `build-0afe204.log`, `build-web-0afe204.log`) while the old server ran; web image checked in an isolated container (200, security headers), server binary checked to start |
+| Backup | `backups/fullrepo-20261213T180849Z-pre-0afe204/`: `database.dump` (84.8 MB, 53 table-data sections), `blobs.tar.gz` (480.5 MB, 22 997 entries), `compose.yaml`, `.env` (0600), `Caddyfile`, `containers-pre-0afe204.txt` (64 containers); `sha256sum -c` OK. Also `compose.yaml.pre-0afe204` and `/var/www/html/OrderHub1/Caddyfile.pre-fullrepo-0afe204` |
+| Configuration | `compose.yaml`: service `web` (`fullrepo-web`, network `edge`, no published port). Edge Caddy, FullRepo block only: `/api`, `/auth`, `/mcp`, `/.well-known`, `/healthz`, `/runner`, `/install.sh` → `fullrepo-server:8081`, everything else → `fullrepo-web:3000`; validated with `caddy validate`, applied with a graceful `caddy reload` (no restart). SSO, domain, MCP endpoint and `.env` unchanged |
+| Switch | `fullrepo:prev` = `4ca7f3df0f5a` (`bdb65bc`, 0.4.0), `latest` = `b4ec8e1b3663`; `docker compose up -d --no-deps web`, then `--force-recreate server`. Only `fullrepo-server` was recreated and `fullrepo-web` created; no other container touched |
+| Downtime | API (`/healthz`, 0.1 s probes): **4.6 s**. Web pages: **75.5 s** — see the incident below |
+| Incident | The shared Caddy container mounts the Caddyfile as a single file; the host file had been replaced earlier by another edit, so the container kept reading an older copy (identical content until this change). The first reload therefore kept sending pages to the server, which no longer serves them (404 from the switch). Fixed by writing the current file into the container's copy and reloading; the running configuration was compared first and differed only in FullRepo's block. A restart of the Caddy container reads the host file, which has the same content |
+| After | `/api/version` 0.5.0 `0afe204`, runner protocol 1; pages 200 with the security headers; `/auth/login` 302; `/.well-known/oauth-protected-resource/mcp` 200; `/install.sh` 200; anonymous `/api/auth/self`, `/api/runners`, `/api/workspaces`, `/api/executions`, `POST /mcp` 401; runner WebSocket 101. Containers healthy, 0 restarts, 0 error lines |
+| Preserved | Repositories 11, commits 156, branch heads 17, releases 2, user tokens 6, devices 1 (the MacBook, reconnected by itself), checkpoints 4. No schema change in 0.5.0 |
+| Agent | The MacBook stays on `fr 0.3.0`: runner protocol 1, every browser action, PTY input and output range used by the web exist in it. No update needed |
+| MCP | No tool change (72 with runners on); a live `tools/list` through production MCP was not run (needs your credential) |
+
+### Rollback
+
+1. Server: `docker tag fullrepo:prev fullrepo:latest && docker compose up -d --no-deps --no-build --force-recreate server` (back to `bdb65bc`, 0.4.0, which serves its own web UI).
+2. Edge: write `/var/www/html/OrderHub1/Caddyfile.pre-fullrepo-0afe204` over the live Caddyfile **and** into the container's
+   `/etc/caddy/Caddyfile` (`docker exec 25baa62a526f_orderhub-caddy sh -c 'cat /var/www/html/OrderHub1/Caddyfile > /etc/caddy/Caddyfile'`),
+   then `caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile`.
+3. Web: `docker compose stop web` and restore `compose.yaml.pre-0afe204`.
+No database restore is needed (no schema change); data backup: `backups/fullrepo-20261213T180849Z-pre-0afe204/`.
+
+### Production acceptance
+
+Prepared, not run: [deploy/s6-acceptance/PRODUCTION-ACCEPTANCE.md](../deploy/s6-acceptance/PRODUCTION-ACCEPTANCE.md). The
+synthetic frontend acceptance and the real native-device E2E above are not production acceptance.
+
 ## Progress and handoff
 
 Checkpoint for the next client. The FullRepo checkpoint API needs an AI task token, which this session does not have, so
@@ -203,5 +234,5 @@ this section is the handoff.
   screenshots (the device keeps artifacts, the server stores none); an account-wide audit view (audit is per repository).
 - Remaining, cosmetic (lower priority by instruction): pull list, commits, commit, compare, findings, docs, automations and
   settings pages still use their earlier layouts under the new tokens and shell.
-- S6 final polish: see the section above; not committed by instruction.
+- Deployed 2026-12-13 as 0.5.0 (`0afe204`); production acceptance prepared, to be run by the owner.
 - Not merged, not deployed, S7 not started.
