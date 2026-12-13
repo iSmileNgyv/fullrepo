@@ -1,0 +1,75 @@
+# O1 independent local acceptance, 2026-12-14. Server binary built from 09b5d38 server code (597ca1d adds tests only).
+# Command: deploy/o1-acceptance/run.sh (SKIP_BUILD=1 after CARGO_INCREMENTAL=0 cargo build --release -p fullrepo-server). Trimmed: scratch paths, idp termination notice.
+agent: fr 0.3.0   server: 597ca1d feat/o1-batch
+date: 2026-12-13T21:22:14Z   host: Darwin arm64   scratch: <tmp>/o1-acc.U5B9w6
+
+== server, identity, repository, PAT, agent
+device rnr_11A9ABEK6H2YTG3HWV8WYGWX6R workspace wsp_41AH7VMYQD1YZPRHCWE8SFK5KE ({"kind":"native","status":"online"})
+
+== 1. ten sequential commands in one batch
+  PASS  1 ten sequential steps
+      observed: run_batch+get_batch: status completed; [{"n":"s1","s":"completed","x":0},{"n":"s2","s":"completed","x":0},{"n":"s3","s":"completed","x":0},{"n":"s4","s":"completed","x":0},{"n":"s5","s":"completed","x":0},{"n":"s6","s":"completed","x":0},{"n":"s7","s":"completed","x":0},{"n":"s8","s":"completed","x":0},{"n":"s9","s":"completed","x":0},{"n":"s10","s":"completed","x":0}]; file order: 1 2 3 4 5 6 7 8 9 10 
+
+== 2. bounded waiting
+  PASS  2 waitSeconds bounded
+      observed: fast: {"status":"completed","exitCode":0,"logTail":"quick\n"}; slow returned after 2s: {"id":"job_1PYWBAZS5YZ2D5VBMMB2RG5XCB","status":"running"}
+  slow execution ended: completed
+
+== 3. step history and full output
+  PASS  3 execution history + full logs of a step
+      observed: get_execution: {"status":"completed","exitCode":0,"batchId":"bat_0VN26WKGJQ6DJRZAX2V9H248ZD","batchStep":1,"durationMs":68}; get_execution_logs returned 300/300 lines; logTail 3192 chars
+
+== 4. cancel a running batch
+  PASS  4 batch cancellation
+      observed: cancel: {"id":"bat_0WTBAN8TRYMDK37Y281Y2ND4XF","workspaceId":"wsp_41AH7VMYQD1YZPRHCWE8SFK5KE","status":"cancelled","currentStep"; batch cancelled [{"n":"s1","s":"cancelled","x":null},{"n":"s2","s":"skipped","x":null},{"n":"s3","s":"skipped","x":null},{"n":"s4","s":"skipped","x":null},{"n":"s5","s":"skipped","x":null}]; steps that ran: 1
+
+== 5. stop-on-error and continueOnError
+  PASS  5 stop-on-error / continueOnError
+      observed: default: failed [{"n":"a","s":"completed","x":0},{"n":"b","s":"failed","x":3},{"n":"c","s":"skipped","x":null}]; continueOnError: completed [{"n":"a","s":"completed","x":0},{"n":"b","s":"failed","x":3},{"n":"c","s":"completed","x":0}]
+
+== 6. idempotent replay
+  PASS  6 idempotent replay
+      observed: same id bat_7QE6SGDQ3FGTRRHR1M6VNR9YAB (replay status completed); command ran 3 times for 3 steps; executions rows in DB: 3
+
+== 10a. revoke the PAT mid-batch
+  PASS  10a PAT revoked mid-batch
+      observed: DELETE token -> HTTP 204; batch failed endReason=step_not_allowed error=step_not_allowed: step 2: the account is disabled or the token was revoked or ex; [{"n":"r1","s":"completed","x":0},{"n":"r2","s":"skipped","x":null},{"n":"r3","s":"skipped","x":null}]; later steps ran: no
+
+== 8. agent disconnect / reconnect during a batch
+  disc.txt: d1 
+  PASS  8 agent stop/start mid-batch (documented: interrupted step ends the batch, never re-run)
+      observed: batch interrupted [{"n":"d1","s":"completed","x":0},{"n":"d2","s":"interrupted","x":null},{"n":"d3","s":"skipped","x":null}]; error=Step 2 was interrupted: it may have run partly and is never started again; d3 ran: 0
+
+== 7. server killed (kill -9) while a step runs, then restarted
+  kill.txt: k1 k2 k3 k4  ; duplicate step rows: 0
+  PASS  7 server kill -9 mid-batch
+      observed: batch completed [{"n":"k1","s":"completed","x":0},{"n":"k2","s":"completed","x":0},{"n":"k3","s":"completed","x":0},{"n":"k4","s":"completed","x":0}]; error=null; marker lines: k1 k2 k3 k4 ; duplicate step rows 0
+
+== 9. execution rate limit (MAX_EXECUTIONS_PER_MINUTE=6)
+  waiting 65 s so earlier executions leave the one-minute window
+  after 20 s: running [{"n":"s1","s":"completed","x":0},{"n":"s2","s":"completed","x":0},{"n":"s3","s":"completed","x":0},{"n":"s4","s":"completed","x":0},{"n":"s5","s":"completed","x":0},{"n":"s6","s":"completed","x":0},{"n":"s7","s":"pending","x":null},{"n":"s8","s":"pending","x":null},{"n":"s9","s":"pending","x":null}]; ran 6
+  PASS  9 rate limit counts batch steps
+      observed: limit 6/min, 9-step batch: only 6 steps ran in the first 20 s; final completed endReason=null [{"n":"s1","s":"completed","x":0},{"n":"s2","s":"completed","x":0},{"n":"s3","s":"completed","x":0},{"n":"s4","s":"completed","x":0},{"n":"s5","s":"completed","x":0},{"n":"s6","s":"completed","x":0},{"n":"s7","s":"completed","x":0},{"n":"s8","s":"completed","x":0},{"n":"s9","s":"completed","x":0}] (ran 9); then start_execution: {"id":"job_51TW7RPY1GWA8B2PN79PWR6JS0","workspaceId":"wsp_41AH7VMYQD1YZPRHCWE8SFK5KE","status":"running","exitCode":null,"command":"echo x",
+
+== 10b. batch lifetime 5 s
+  PASS  10b lifetime 5 s -> batch_expired
+      observed: status failed endReason=batch_expired error=batch_expired: the batch reached its maximum lifetime; step 2 was not started; [{"n":"l1","s":"completed","x":0},{"n":"l2","s":"skipped","x":null}]; step 2 ran: no
+
+== sandbox
+  SKIP  sandbox batch
+      observed: no local FullRepo sandbox images (docker images); not built
+
+== SUMMARY
+PASS	1 ten sequential steps
+PASS	2 waitSeconds bounded
+PASS	3 execution history + full logs of a step
+PASS	4 batch cancellation
+PASS	5 stop-on-error / continueOnError
+PASS	6 idempotent replay
+PASS	10a PAT revoked mid-batch
+PASS	8 agent stop/start mid-batch (documented: interrupted step ends the batch, never re-run)
+PASS	7 server kill -9 mid-batch
+PASS	9 rate limit counts batch steps
+PASS	10b lifetime 5 s -> batch_expired
+SKIP	sandbox batch
+(Bearer-JWT exp and web-session expiry: covered by integration tests, not repeated here.)

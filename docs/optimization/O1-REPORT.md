@@ -246,3 +246,30 @@ O1 is **ready for independent acceptance** on a non-production server:
 2. Run one real ChatGPT session of the 16-step workflow (O12-lite #1), counting calls and confirmations from the new
    `durationMs` audit rows.
 3. Decide on the batch lifetime cap (§6) before production.
+
+## Independent local acceptance
+
+2026-12-14, this Mac only: server built from `09b5d38` (`597ca1d` adds tests only), released agent **`fr 0.3.0`** (the
+installed binary), fake identity provider, throwaway database `fullrepo_o1_acc_*` (dropped), PAT created through
+`/api/auth/tokens`, all calls over MCP. Script `deploy/o1-acceptance/run.sh`, trimmed log
+`docs/optimization/o1-evidence/acceptance-2026-12-14.txt`.
+
+| # | Check | Result | Observed |
+|---|---|---|---|
+| 1 | Ten sequential steps, one batch | PASS | `completed`, 10 steps exit 0, side-effect file in order 1..10 |
+| 2 | `waitSeconds` bounded | PASS | fast: `completed` inline with `logTail`; `sleep 8` with wait 2: `running` after 2 s, later `completed` |
+| 3 | Step history and full output | PASS | `get_execution` shows `batchId`/`batchStep`/duration; `get_execution_logs` returned all 300 lines |
+| 4 | Cancel running batch | PASS | `cancel_execution{batchId}`: step 1 `cancelled`, steps 2-5 `skipped`, only step 1 started |
+| 5 | Stop-on-error / `continueOnError` | PASS | default: `failed`, exit 3, next `skipped`; with flag: `completed`, next step ran |
+| 6 | Idempotent replay | PASS | same batch id, 3 steps ran 3 times, 3 execution rows |
+| 7 | Server `kill -9` mid-step, restart | PASS | batch resumed and `completed`; every step ran exactly once; no duplicate `(batch, step)` rows |
+| 8 | Agent stop/start mid-step | PASS | step `interrupted`, batch `interrupted`, later steps `skipped`, never re-run (as documented) |
+| 9 | Rate limit (6/min, 9 steps) | PASS | 6 steps ran at once, 3 held back, run after the window slid; batch `completed`; steps count against the limit |
+| 10a | PAT revoked mid-batch | PASS | `DELETE` token 204; running step finished, next `skipped`, batch `failed` (`step_not_allowed: ... token was revoked`) |
+| 10b | Lifetime 5 s | PASS | `failed`, `endReason=batch_expired`, step 2 not started; running step 1 completed |
+| - | Bearer `exp`, web session | Not rerun | covered by integration tests |
+| - | Sandbox batch | Outstanding | no local FullRepo sandbox images; none built |
+
+Notes: a revoked PAT reports `endReason=step_not_allowed` (the PAT path goes through `reload_user`), not
+`authorization_revoked`, which is for the Bearer/web-session credentials. No server defects found; the first script
+runs failed only on script errors (a missing `idempotencyKey`, which the schema requires).
