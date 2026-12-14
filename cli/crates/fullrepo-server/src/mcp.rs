@@ -426,6 +426,10 @@ async fn call(
         if let Some(steps) = args["steps"].as_array() {
             details["steps"] = json!(steps.len());
         }
+        // O2/O3: how many file operations; the paths are in the workspace.files.apply event.
+        if let Some(operations) = args["operations"].as_array() {
+            details["operations"] = json!(operations.len());
+        }
     }
     audit::mcp_call(&state.pool, user, repo, &target, status, reason, details).await;
     result

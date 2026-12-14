@@ -599,11 +599,7 @@ fn changed(hash: &str) -> (&'static str, String) {
 }
 
 /// Checks one operation against what is in the workspace now.
-fn plan(
-    operation: &Operation,
-    found: &HashMap<String, Found>,
-    texts: &Texts,
-) -> Planned {
+fn plan(operation: &Operation, found: &HashMap<String, Found>, texts: &Texts) -> Planned {
     let at = |path: &str| found.get(path).cloned().unwrap_or(Found::Missing);
     let here = at(&operation.path);
     let refuse =
@@ -780,6 +776,7 @@ pub(super) async fn apply(
     Input(changes): Input<Changes>,
 ) -> Result<Json<Value>> {
     let clock = Clock::start();
+    let started = Instant::now();
     check_changes(&changes)?;
     let dry_run = changes.dry_run == Some(true);
     let (repo, workspace) = usable(&state, &user, &key, &id, Access::Push).await?;
@@ -882,10 +879,23 @@ pub(super) async fn apply(
             "Dry run: every operation can be applied now; nothing was changed".to_owned()
         };
         let counted: &[&str] = if refused > 0 { &[] } else { &["valid"] };
-        return Ok(Json(
-            json!({"workspaceId":id,"dryRun":dry_run,"status":status,"atomic":false,
-            "message":message,"summary":summary(operations, &views, counted),"operations":views}),
-        ));
+        let mut answer = json!({"workspaceId":id,"dryRun":dry_run,"status":status,"atomic":false,
+            "message":message,"summary":summary(operations, &views, counted),"operations":views});
+        if !dry_run {
+            let request = super::super::new_id("wch");
+            record(
+                &state,
+                &user,
+                repo.id,
+                &request,
+                idempotency.is_some(),
+                &answer,
+                started,
+            )
+            .await;
+            answer["requestId"] = json!(request);
+        }
+        return Ok(Json(answer));
     }
 
     // 2. Apply in order; each operation is a compare-and-swap on the runner.
@@ -895,14 +905,13 @@ pub(super) async fn apply(
         .enumerate()
         .map(|(index, (operation, plan))| view(index, operation, plan, "not_applied"))
         .collect();
-    let record = match idempotency {
-        Some(idempotency) => Some(
-            begin(&state, &id, idempotency, &fingerprint, &views)
-                .await?
-                .ok_or_else(in_progress)?,
-        ),
-        None => None,
-    };
+    // One id per applied request: the idempotency record's, the audit event's, the answer's.
+    let request = super::super::new_id("wch");
+    if let Some(idempotency) = idempotency {
+        if !begin(&state, &request, &id, idempotency, &fingerprint, &views).await? {
+            return Err(in_progress());
+        }
+    }
     let mut stopped: Option<String> = None;
     for (index, (operation, plan)) in operations.iter().zip(&plans).enumerate() {
         let Some(seconds) = clock.call(PROBE_SECONDS) else {
@@ -943,17 +952,20 @@ pub(super) async fn apply(
                 };
             }
             Err(error) if error.code == "runner_timeout" => {
-                // The runner may or may not have done it: look, never send it again.
+                // The runner may or may not have done it: look, never send it again. A file still
+                // as it was proves nothing: the runner may yet finish the job (its own check
+                // still holds then), so only a finished change counts as verified.
                 let outcome = verify(&state, &workspace, operation, plan, &clock).await;
-                view["status"] = json!(outcome);
+                let applied = outcome == Seen::Applied;
+                view["status"] = json!(if applied { "applied" } else { "unknown" });
                 view["error"] = json!("runner_timeout");
                 view["message"] = json!(match outcome {
-                    "applied" => "The runner did not answer in time; the file shows the change was made",
-                    "not_applied" => "The runner did not answer in time; the file shows the change was not made",
-                    _ => "The runner did not answer in time and the file could not be checked: read it before changing it again",
+                    Seen::Applied => "The runner did not answer in time; the file shows the change was made",
+                    Seen::Untouched => "The runner did not answer in time; the file was unchanged when checked, but the runner may still finish this operation (only while the file stays unchanged). Read it before changing it again",
+                    Seen::Unknown => "The runner did not answer in time and the file could not be checked: read it before changing it again",
                 });
-                view["verified"] = json!(outcome != "unknown");
-                if outcome == "applied" {
+                view["verified"] = json!(applied);
+                if applied {
                     view["hash"] = view["plannedHash"].clone();
                 }
                 stopped = Some(format!("Operation {} did not get an answer", index + 1));
@@ -996,20 +1008,81 @@ pub(super) async fn apply(
     };
     let mut answer = json!({"workspaceId":id,"dryRun":false,"status":status,"atomic":false,
         "message":message,"summary":summary(operations, &views, &["applied"]),"operations":views});
-    if let Some(record) = record {
-        finish(&state, &record, status, &answer).await;
+    answer["requestId"] = json!(request);
+    if idempotency.is_some() {
+        finish(&state, &request, status, &answer).await;
         answer["idempotencyKey"] = json!(idempotency);
     }
-    audit::allowed(
-        &state.pool,
+    record(
+        &state,
         &user,
-        Some(repo.id),
-        "workspace.files.apply",
-        &id,
-        json!({"workspaceId":id,"status":status,"operations":operations.len(),"applied":applied}),
+        repo.id,
+        &request,
+        idempotency.is_some(),
+        &answer,
+        started,
     )
     .await;
     Ok(Json(answer))
+}
+
+/// The audit event of an applied or refused request (not of dry runs or repeats), for history
+/// views: per operation its type, paths, status, error code and hashes. Never content, edits,
+/// patches, runner messages or the idempotency key.
+async fn record(
+    state: &AppState,
+    user: &User,
+    repository: i64,
+    request: &str,
+    idempotent: bool,
+    answer: &Value,
+    started: Instant,
+) {
+    let operations: Vec<Value> = answer["operations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|operation| {
+            let mut kept = serde_json::Map::new();
+            for key in [
+                "index",
+                "op",
+                "path",
+                "to",
+                "status",
+                "error",
+                "previousHash",
+                "hash",
+            ] {
+                if let Some(value) = operation.get(key).filter(|value| !value.is_null()) {
+                    kept.insert(key.into(), value.clone());
+                }
+            }
+            Value::Object(kept)
+        })
+        .collect();
+    let workspace = answer["workspaceId"].as_str().unwrap_or_default();
+    audit::allowed(
+        &state.pool,
+        user,
+        Some(repository),
+        "workspace.files.apply",
+        workspace,
+        json!({"requestId":request,"workspaceId":workspace,"status":answer["status"],
+            "durationMs":started.elapsed().as_millis() as u64,"idempotent":idempotent,
+            "summary":answer["summary"],"operations":operations}),
+    )
+    .await;
+}
+
+/// What a read after an unanswered operation shows.
+#[derive(PartialEq, Eq)]
+enum Seen {
+    /// The file is as the operation leaves it.
+    Applied,
+    /// The file is as it was before: not applied yet.
+    Untouched,
+    Unknown,
 }
 
 /// After an unanswered operation: is the file as it would be after it, as it was before, or
@@ -1020,12 +1093,12 @@ async fn verify(
     operation: &Operation,
     plan: &Planned,
     clock: &Clock,
-) -> &'static str {
+) -> Seen {
     let seconds = clock.left().clamp(1, PROBE_SECONDS);
     let mut paths = BTreeSet::from([operation.path.clone()]);
     paths.extend(operation.to.clone());
     let Ok(found) = hashes(state, workspace, &paths, seconds).await else {
-        return "unknown";
+        return Seen::Unknown;
     };
     let hash_at = |path: &str| match found.get(path) {
         Some(Found::File { hash, .. }) => Some(hash.as_str()),
@@ -1053,9 +1126,9 @@ async fn verify(
         ),
     };
     match (done, untouched) {
-        (true, _) => "applied",
-        (false, true) => "not_applied",
-        _ => "unknown",
+        (true, _) => Seen::Applied,
+        (false, true) => Seen::Untouched,
+        _ => Seen::Unknown,
     }
 }
 
@@ -1112,21 +1185,21 @@ async fn replay(
     Ok(Some(answer))
 }
 
-/// Records that the request is being applied; `None` when another request with this key won.
+/// Records that the request is being applied; `false` when another request with this key won.
 async fn begin(
     state: &AppState,
+    id: &str,
     workspace: &str,
     key: &str,
     fingerprint: &str,
     planned: &[Value],
-) -> Result<Option<String>> {
-    let id = super::super::new_id("wch");
+) -> Result<bool> {
     let inserted = sqlx::query(
         "INSERT INTO fullrepo_workspace_changes
            (id,workspace_id,idempotency_key,request_sha256,status,result,created_at)
          VALUES ($1,$2,$3,$4,'applying',$5,$6) ON CONFLICT DO NOTHING",
     )
-    .bind(&id)
+    .bind(id)
     .bind(workspace)
     .bind(key)
     .bind(fingerprint)
@@ -1135,7 +1208,7 @@ async fn begin(
     .execute(&state.pool)
     .await?
     .rows_affected();
-    Ok((inserted == 1).then_some(id))
+    Ok(inserted == 1)
 }
 
 async fn finish(state: &AppState, record: &str, status: &str, answer: &Value) {

@@ -142,11 +142,59 @@ apply_workspace_changes ─► bulk::apply
 | No broader rights than the single-file tools | The same `usable(Access::Read/Push)` route checks: repository permission, workspace owner, task-token ownership, runner still allowed for the repository, workspace ready, runner online. The native project `write` flag is checked by the server before anything (dry run included) and again by the agent on every write |
 | Paths | `check_path` on every path and destination (no absolute paths, `..`, `.`, empty parts, backslashes or control characters). The agent opens each component with `O_NOFOLLOW` (`fsops::Root`). A link anywhere on the path is refused (tested for a link file and a linked folder, for read and write), and nothing outside the share is read or written (tested) |
 | No silent overwrite | `create` sends `expected_sha256: ""`, so an existing file is refused, also one created between check and write. `write`, `delete` and `move` need `expectedHash`. `edit` and `patch` are anchored on content and written with the hash they were computed from. `move` renames with `RENAME_NOREPLACE` (`renameatx_np`/`renameat2`), so an existing destination is never replaced, even one that appears after the check |
-| Concurrent modification | Per-file compare-and-swap at the moment of each operation. A file changed after the check is refused (`conflict`), the request stops there, and the user's content is kept (tested: mid-request through the runner, and between a dry run and the apply on a real directory) |
+| Concurrent modification | Per-file compare-and-swap at the moment of each operation. A file changed after the check is refused (`conflict`), the request stops there, and the user's content is kept (tested: mid-request through the runner, and between a dry run and the apply on a real directory). See §4.1 for the exact limits against external editors and processes |
 | Contradictions | One operation per file, compared without case (macOS volumes are usually case-insensitive), and no file inside another operation's path. Refused before the workspace is looked at |
 | Validation before mutation | Every refusal (hash, existence, type, link, edit not found or ambiguous, patch not applying, result > 256 KiB, binary) is found in the preflight. Then nothing is changed (tested by comparing the full file set before and after) |
 | Bounded | Reads: ≤ 20 items, content ≤ `maxBytes` (≤ response limit − 4096), ranges ≤ 128 KiB. Writes: ≤ 50 operations, ≤ 256 KiB per file, ≤ 1 MiB content/edits/patches per request, ≤ 100 edits per operation. Time ≤ 26 s per call |
-| No content kept | Idempotency rows and audit store paths, hashes, statuses and counts only. The audit event `workspace.files.apply` holds the status, the number of operations and the number applied |
+| No content kept | Idempotency rows and audit store paths, hashes, statuses and counts only (§4.2) |
+
+### 4.2 Audit record (for the future O13 history view)
+
+Every non-dry-run `apply_workspace_changes`, refused or applied, writes one audit event `workspace.files.apply`.
+Repeats with a stored answer and dry runs write none. The event holds:
+
+| Column / field | Content |
+| --- | --- |
+| `repository_id` | The repository |
+| `target`, `details.workspaceId` | The workspace |
+| `user_id`, actor | The caller, as for every audit event |
+| `details.requestId` | `wch_…`. The same id is in the answer (`requestId`) and, with a key, in the idempotency row |
+| `details.status` | `refused`, `applied`, `partial`, `failed` or `unknown` |
+| `details.durationMs` | Server time of the request |
+| `details.idempotent` | Whether a key was given. The key itself is not stored |
+| `details.summary` | Created, modified, deleted and moved; applied, failed, unknown and notApplied |
+| `details.operations[]` | `index`, `op`, `path`, `to`, `status`, `error` (code only), `previousHash`, `hash` |
+
+It never contains content, edits, patches, runner messages or credentials, and the usual credential redaction of the
+audit writer applies. The per-call `mcp.call` row also gains `operations` (a count) next to its `durationMs`. Tested:
+`o3_changes_are_checked_together_applied_in_order_and_reported` checks the fields and that no content, patch or key
+reaches the audit.
+
+### 4.1 What the guarantees mean against external editors and processes (final review)
+
+FullRepo cannot lock a user's files: editors and other processes on the device use no lock FullRepo knows of. The
+guarantee is therefore **compare-and-swap per file at the moment of each operation**, not mutual exclusion and not
+atomicity. Precisely:
+
+| Situation | Result |
+| --- | --- |
+| A file changes **between the read and the request**: its hash differs from `expectedHash`, or from the hash read in the preflight for edit/patch | Refused in the preflight; nothing in the request is applied |
+| A file changes **between the preflight and its own operation** (an earlier operation of the same request is still running) | The agent's check before the write sees the new hash: `failed` with `conflict`; that file and every later operation are untouched; earlier ones stay applied |
+| A file changes **during the agent's own check-then-write** | Not detected. The agent hashes the file, writes the new content to a temporary file and renames it over the name; these are separate system calls (about 1 ms for small files, longer for 256 KiB on slow disks). An editor that saves in that window (in place, or by its own rename) loses that save. `delete` has the same window between its hash and `unlink`. This is the same window as `write_workspace_file`/`delete_workspace_file` since S3 |
+| `create` racing another creator of the same path | The other file is overwritten only if it appears inside the same window; otherwise `conflict` (`""` expected) |
+| `move` racing a creator of the destination | Never overwritten: the rename itself refuses an existing destination (`RENAME_NOREPLACE`/`RENAME_EXCL`), with no window |
+| `move` racing an edit of the source | The edited file is moved, edits included. No content is lost, but the moved file may differ from `expectedHash` |
+| Two `apply_workspace_changes` requests on the same files | Each operation is compare-and-swap, so the second sees the first's hashes and is refused; requests are not serialised against each other |
+
+**Metadata:**
+- `write`, `edit` and `patch` replace the file's inode, like the single-file tools. The permission bits are kept. Owner
+  (the device account), extended attributes, ACLs and hard links are **not** kept.
+- `move` is one `rename` of the same inode. Content, permissions, owner, timestamps, extended attributes and ACLs are
+  all kept (the permission bits are tested on macOS and Linux).
+- A move across file systems, or onto one without no-replace renames, is refused with `move_unsupported`; it never
+  copies.
+
+**Not atomic** across files, in any case.
 
 ## 5. Partial failure semantics
 
@@ -159,14 +207,28 @@ apply_workspace_changes ─► bulk::apply
   | --- | --- |
   | `applied` | Done; `hash` is the file's hash |
   | `failed` | The runner refused it. Its check runs before it changes anything, so the file is unchanged |
-  | `unknown` | No answer, and the file could not be checked afterwards: read it before changing it again |
+  | `unknown` | No answer, and the file does not (yet) show the change, or could not be checked: read it before changing it again |
   | `not_applied` | Not sent |
   | `refused` / `valid` | Preflight results: nothing was sent |
 
-- **No answer from the runner** (`runner_timeout`):
-  - The server reads the file's hash once (`fs.hash`, read-only). It compares it with `plannedHash` and
-    `previousHash` and reports `applied` or `not_applied` with `verified: true`, or else `unknown`.
-  - The operation is **never sent again** (tested: the write was made exactly once, also after a replay).
+- **No answer from the runner** (`runner_timeout`, e.g. the agent disconnected or stalled):
+  - The server reads the file's hash once (`fs.hash`, read-only).
+  - It reports `applied` with `verified: true` only if the file shows the planned result. In every other case it
+    reports `unknown` with `verified: false`.
+  - A file still showing its old hash is also `unknown`. *(Final-review fix: this earlier build reported it as
+    `not_applied`.)* The reason: an agent that accepted the job finishes it even after the server stopped waiting. Its
+    compare-and-swap still holds while the file is unchanged, so the change may land later. The message says so. It
+    can never overwrite a newer edit.
+  - The operation is **never sent again**. The agent also refuses a job it has already seen. Tested: made exactly once,
+    also after a replay; not made and not resent in the stalled case.
+- **Server restart during a request:**
+  - Operations not yet sent are never sent.
+  - The idempotency row stays `applying`: a repeat within 10 min gets `request_in_progress`, later `status: unknown`.
+  - Without a key, the client gets a transport error. Repeating it is safe: applied files have new hashes, so their
+    operations are refused.
+- **Agent restart or disconnect during a request:**
+  - The current operation ends as above (`unknown` or a verified `applied`).
+  - An agent that is offline when an operation is sent gives `failed` (`runner_offline`; nothing was sent).
 - **Overall status:**
 
   | Status | Meaning |
@@ -242,9 +304,10 @@ Run locally against a disposable PostgreSQL 16 container on 127.0.0.1:55432 (rem
 - **Real sandbox containers.** There is no container engine with the S3 images on this machine. Sandbox behaviour was
   tested through the protocol-level in-memory runner. The server path is identical, and the helper's `fs.*`
   operations are the ones unit-tested in `fsops`.
-- **Linux devices.** `fs.move` was tested on macOS APFS (`renameatx_np` with `RENAME_EXCL`). The Linux path
-  (`renameat2` with `RENAME_NOREPLACE`) was compiled but not run. File systems without no-replace renames answer
-  `move_unsupported`.
+- **Linux devices.** Final review: the helper's unit tests, the move test included, passed on the Linux host (Ubuntu
+  24.04, kernel 6.8, ext4, `renameat2` with `RENAME_NOREPLACE`): 11/11, run as a cross-built binary in a run-ID
+  directory on the shared host, removed afterwards. A full Linux agent session was not run. File systems without
+  no-replace renames answer `move_unsupported`.
 - **An actual 0.6.0 agent binary was not run.** The refusal depends only on the advertised capability list, which
   0.6.0 does not include. It is tested with a runner that does not advertise `fs.move`.
 - **Real ChatGPT.** Confirmation counts below are derived from tool annotations; ChatGPT was not run.
@@ -329,11 +392,11 @@ Run locally against a disposable PostgreSQL 16 container on 127.0.0.1:55432 (rem
 ## 10. Remaining limitations
 
 - **Not atomic, no rollback.** This is by design (§2). `previousHash` per operation lets a caller restore.
-- **Per-file check-then-act window.**
-  - On the device, the hash check and the `rename`/`unlink` are separate system calls, exactly as in
-    `write_workspace_file` and `delete_workspace_file` today.
-  - An edit by another process in that microsecond window can be lost.
-  - `move` closes the window for the destination (no-replace), not for the source content.
+- **Per-file check-then-act window** (§4.1). On the device, the hash check and the `rename`/`unlink` are separate
+  system calls, as in the single-file tools: a save by another process inside that window (about a millisecond) can
+  be lost. Moves never overwrite.
+- **An unanswered operation that did not land is `unknown`, not `not_applied`.** The agent may still finish it
+  (§5): read the file before changing it again.
 - **Text only for content.** `create`, `write`, `edit` and `patch` take UTF-8 without NUL, up to 256 KiB per file, like
   `write_workspace_file`. Binary files can be read (`binary: true`, use `read_workspace_file` base64), moved and
   deleted, but not written.

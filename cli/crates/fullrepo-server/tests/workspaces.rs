@@ -3482,6 +3482,8 @@ struct Memory {
 enum Hook {
     Change(String, Vec<u8>),
     Silent,
+    /// Accepts the write but neither makes it nor answers (yet).
+    Stall,
 }
 
 impl Memory {
@@ -3502,6 +3504,13 @@ impl Memory {
                     if assignment.input["command"] == "hang" {
                         continue;
                     }
+                }
+                let stalled = matches!(
+                    this.hook.lock().unwrap().clone(),
+                    Some((after, Hook::Stall)) if assignment.input["path"] == after.as_str()
+                );
+                if stalled && assignment.tool == protocol::tool::WRITE {
+                    continue;
                 }
                 let answer = this.answer(&assignment.tool, &assignment.input);
                 if matches!(
@@ -6599,7 +6608,7 @@ async fn o2_ten_files_and_partial_reads_come_in_one_call() {
 
 #[tokio::test]
 async fn o3_changes_are_checked_together_applied_in_order_and_reported() {
-    let (_server, http, repo, client, memory, id) = bulk_workspace().await;
+    let (server, http, repo, client, memory, id) = bulk_workspace().await;
     let hash = |n: usize| sha(f_content(n).as_bytes());
     let before = memory.files(&id);
     let apply = |arguments: Value| {
@@ -6710,6 +6719,39 @@ async fn o3_changes_are_checked_together_applied_in_order_and_reported() {
     assert_eq!(body["operations"][2]["previousHash"], hash(0));
     assert_eq!(body["operations"][5]["hash"], Value::Null);
     evidence("apply_workspace_changes: applied", &body);
+
+    // The audit keeps what a history view needs (request, paths, statuses, hashes, duration) for
+    // the refused and the applied request, and never content, edits or patches. Dry runs: nothing.
+    let events: Vec<(Value, i64)> = sqlx::query_as(
+        "SELECT details,repository_id FROM fullrepo_audit_events
+         WHERE action='workspace.files.apply' AND target=$1 ORDER BY id",
+    )
+    .bind(&id)
+    .fetch_all(&server.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(events.len(), 6, "1 refused + 4 content refusals + 1 applied: {events:?}");
+    let (first, _) = &events[0];
+    assert_eq!(first["status"], "refused");
+    assert_eq!(first["operations"][1]["error"], "conflict");
+    let (event, repository) = &events[5];
+    assert_eq!(event["requestId"], body["requestId"]);
+    assert!(event["requestId"].as_str().unwrap().starts_with("wch_"));
+    assert!(*repository > 0);
+    assert_eq!(event["workspaceId"], id);
+    assert_eq!(event["status"], "applied");
+    assert_eq!(event["idempotent"], true);
+    assert!(event["durationMs"].is_u64());
+    assert_eq!(event["summary"], body["summary"]);
+    assert_eq!(
+        event["operations"][4],
+        json!({"index":4,"op":"patch","path":"src/f2.py","status":"applied",
+            "previousHash":body["operations"][4]["previousHash"],"hash":body["operations"][4]["hash"]})
+    );
+    let text = json!(events).to_string();
+    for secret in ["A = 1", "VALUE_0 = 100", "= 11", "@@", "o3-apply-1"] {
+        assert!(!text.contains(secret), "{secret} in the audit");
+    }
 
     // 4. The same request again: the first answer, nothing changed again.
     let written = memory.changed.lock().unwrap().len();
@@ -6875,4 +6917,28 @@ async fn o3_a_concurrent_change_stops_the_request_and_is_never_overwritten() {
     );
     assert_eq!(memory.files(&id)[&f(7)], f_content(7).as_bytes());
     evidence("apply_workspace_changes: unanswered write", &body);
+
+    // Unanswered and not (yet) made: the runner may still finish it, so it is unknown, not
+    // "not applied", and nothing is sent again.
+    *memory.hook.lock().unwrap() = Some((f(8), Hook::Stall));
+    let stalled = raw(
+        &client,
+        "apply_workspace_changes",
+        json!({"workspaceId":id,"operations":[
+            {"op":"write","path":f(8),"content":"eight
+","expectedHash":hash(8)},
+            {"op":"write","path":f(9),"content":"nine
+","expectedHash":hash(9)}]}),
+    )
+    .await;
+    let body = &stalled["result"]["structuredContent"];
+    assert_eq!(stalled["result"]["isError"], true);
+    assert_eq!(body["status"], "unknown", "{stalled}");
+    assert_eq!(body["operations"][0]["status"], "unknown");
+    assert_eq!(body["operations"][0]["verified"], false);
+    assert!(body["operations"][0]["message"].as_str().unwrap().contains("may still finish"));
+    assert_eq!(body["operations"][1]["status"], "not_applied");
+    assert_eq!(memory.files(&id)[&f(8)], f_content(8).as_bytes());
+    assert!(!memory.changed.lock().unwrap().contains(&f(8)));
+    evidence("apply_workspace_changes: unanswered, not made", body);
 }
