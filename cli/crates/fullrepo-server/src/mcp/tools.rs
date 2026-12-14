@@ -902,6 +902,16 @@ impl Tool {
                                                     }
                                                     // O1: run_batch steps (continueOnError).
                                                     Some("boolean") => value.is_boolean(),
+                                                    // O2/O3: edits of one operation; the REST
+                                                    // handler checks every edit.
+                                                    Some("array") => {
+                                                        value.as_array().is_some_and(|list| {
+                                                            list.len() as u64
+                                                                <= property["maxItems"]
+                                                                    .as_u64()
+                                                                    .unwrap_or(u64::MAX)
+                                                        })
+                                                    }
                                                     _ => false,
                                                 }
                                             })
@@ -1271,12 +1281,19 @@ impl Tool {
                     );
                 }
             }
-            _ if self.name == "read_files" => {
+            _ if matches!(self.name, "read_files" | "read_workspace_files") => {
                 // Content as plain text: no JSON escaping of every line.
                 let text = files_text(&value);
                 if text.len() <= limit {
                     return Ok(success(&text, value));
                 }
+            }
+            _ if self.name == "apply_workspace_changes" => {
+                // Refused or stopped part-way: an error result that still shows each operation.
+                let failed = !matches!(value["status"].as_str(), Some("applied" | "validated"));
+                let mut result = json_result(value, limit);
+                result["isError"] = json!(failed);
+                return Ok(result);
             }
             _ if self.name == "search" => {
                 // Every result is at the commit given once at the top.
@@ -1300,14 +1317,17 @@ impl Tool {
     }
 }
 
-/// `read_files` as text: per item a header line `--- path lines a-b hash h` (or the error or
-/// `unchanged`), then its content.
+/// `read_files` and `read_workspace_files` as text: per item a header line
+/// `--- path lines a-b hash h` (or the error or `unchanged`), then its content.
 fn files_text(value: &Value) -> String {
-    let mut text = format!(
-        "ref {} commit {}\n",
-        value["ref"].as_str().unwrap_or_default(),
-        value["commit"].as_str().unwrap_or_default()
-    );
+    let mut text = match value["workspaceId"].as_str() {
+        Some(workspace) => format!("workspace {workspace}\n"),
+        None => format!(
+            "ref {} commit {}\n",
+            value["ref"].as_str().unwrap_or_default(),
+            value["commit"].as_str().unwrap_or_default()
+        ),
+    };
     for item in value["files"].as_array().into_iter().flatten() {
         let _ = write!(text, "--- {}", item["path"].as_str().unwrap_or_default());
         if let Some(symbol) = item["symbol"].as_str() {
@@ -1319,18 +1339,33 @@ fn files_text(value: &Value) -> String {
         if let Some(total) = item["totalLines"].as_u64() {
             let _ = write!(text, " of {total}");
         }
+        // O2/O3: a byte range of a workspace file.
+        if let (Some(offset), Some(length)) = (item["offset"].as_u64(), item["length"].as_u64()) {
+            let _ = write!(text, " bytes {offset}+{length} of {}", item["size"]);
+            if item["encoding"] == "base64" {
+                text.push_str(" base64");
+            }
+        }
         if let Some(hash) = item["hash"].as_str() {
             let _ = write!(text, " hash {hash}");
         }
-        for flag in ["unchanged", "truncated"] {
+        for flag in ["unchanged", "truncated", "binary"] {
             if item[flag] == true {
                 let _ = write!(text, " {flag}");
             }
+        }
+        if matches!(item["status"].as_str(), Some("unchanged" | "omitted"))
+            && item["unchanged"].is_null()
+        {
+            let _ = write!(text, " {}", item["status"].as_str().unwrap_or_default());
         }
         if let Some(error) = item["error"].as_str() {
             let _ = write!(text, " error {error}");
             if let Some(matches) = item.get("matches") {
                 let _ = write!(text, " {matches}");
+            }
+            if let Some(message) = item["message"].as_str() {
+                let _ = write!(text, " ({message})");
             }
         }
         text.push('\n');
