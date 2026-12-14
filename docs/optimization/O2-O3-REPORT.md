@@ -432,3 +432,67 @@ Run locally against a disposable PostgreSQL 16 container on 127.0.0.1:55432 (rem
   image pulled for it were removed after the runs.
 - Test projects lived in temporary directories that the tests delete.
 - No real project file was modified by any test.
+
+## 12. Final review and release (2026-12-14, 0.7.0)
+
+### Final review: findings and fixes
+
+| Area | Finding | Action |
+| --- | --- | --- |
+| Expected hashes and concurrent modification | The guarantee is per-file compare-and-swap. There is a check-then-act window inside the agent's write and delete, the same as the single-file tools since S3. Moves never overwrite | Documented precisely in §4.1; no code change |
+| Idempotency and uncertain writes | **Fixed.** After a timeout, a file still showing its old hash was reported `not_applied (verified)`. But an agent that accepted the job may still finish it, so that state is now `unknown` (`verified: false`); only a visible result is `applied (verified)`. Nothing is ever resent. Server restart: the idempotency row reports `request_in_progress`, then `unknown`. Agent disconnect: `unknown`, or `failed` with `runner_offline` before sending | `c398d8c`, test `o3_a_concurrent_change…` (stalled write) |
+| Move safety | An existing destination (file, link, dangling link) is refused by the kernel (`RENAME_NOREPLACE`/`RENAME_EXCL`). Links in either path are refused. The inode is kept, so mode, owner, timestamps, xattrs and ACLs are kept. Moves across file systems are refused, never copied. The project `write` flag is checked by the server and the agent. **Linux verified**: helper tests 11/11 on the Linux host (Ubuntu 24.04, kernel 6.8, ext4) | Documented; no code change |
+| Capability negotiation | `fs.move` is optional and not in `tool::ALL`. The capability list is refreshed on every agent connect. A stale entry would give `unsupported_tool`, which becomes `failed`, never a silent no-op. Production confirms that the 0.3.0 device has `fs.read_many`/`fs.read_range` and lacks `fs.move` | No change |
+| Audit for O13 | **Fixed.** The event held only counts. It now has request ID, workspace, repository, status, duration, summary, and per operation the type, paths, status, error code and hashes. Contents, edits, patches, messages, credentials and keys are kept out | `c398d8c`, §4.2, tested |
+
+Focused tests after the fixes: `--test workspaces` O2/O3 + catalogue 4/4, `--test native o3_native` 1/1, `--test mcp`
+7/7, `--lib workspaces` 7/7, clippy clean. No full regression run or benchmark (as instructed).
+
+### Release
+
+| Item | Result |
+| --- | --- |
+| Merge | `feat/o2-o3-bulk-files` into `main` without fast-forward: **`222edb5`**, pushed (feature branch pushed too). Commits since O1: `00f380a`, `9e06091`, `9b44c24`, `0b9cbda`, `4a82324`, `c398d8c` (final review), `44d4e38` (version 0.7.0), `3e06f82` (release notes, acceptance kit). Untracked `.fullrepo*` files untouched |
+| Server | `fullrepo:222edb5` = `b763eeef1cc3`, built on the host from `git archive 222edb5` (`build-222edb5.log`, exit 0). Web, Postgres and sandbox images not rebuilt |
+| Drain | 0 running executions, 0 running batches, 0 open workspaces before the switch |
+| Backup | `/srv/fullrepo/backups/fullrepo-20261214T075407Z-pre-222edb5/`: `database.dump` (84.9 MB, 54 table-data sections), `blobs.tar.gz` (480.5 MB), `compose.yaml`, `.env` (0600), `containers-pre-222edb5.txt`; `SHA256SUMS` verified. `.env` unchanged (no new variables) |
+| Switch | `fullrepo:prev` = `589aae685cc3` (`862f918`, 0.6.0); `docker compose up -d --no-deps --no-build --force-recreate server` |
+| Downtime | `/healthz` probed every 0.1 s on the host: 43 failed probes over **7.5 s** (`probe-222edb5.log`) |
+| Migration | Idempotent schema at start: `fullrepo_workspace_changes` (0 rows) with `_pkey`, `workspace_changes_idempotency_idx`, `workspace_changes_created_idx`. No error lines; container healthy, 0 restarts |
+| Data | Row counts of all 55 tables before/after (`rowcounts-{pre,post}-222edb5.txt`): identical except `fullrepo_audit_events` +1 (`runner.connect` of the MacBook) and `fullrepo_audit_logs` +1 (a `SUSPICIOUS_ACTIVITY` warning for 101 requests from the Docker gateway: the deployment's own health probe), plus the new empty table |
+| Other containers | Name, image and ID of every container on the host unchanged, except `fullrepo-server` |
+| After | `/api/version` 0.7.0 `222edb5`, runner protocol 1; `/healthz`, `/`, `/install.sh`, `/.well-known/oauth-protected-resource/mcp`, `/api/downloads` 200; anonymous `/api/auth/self` and `POST /mcp` 401; runner WebSocket 101 |
+| Agent connectivity | The MacBook agent `fr 0.3.0` reconnected by itself 4 s after the start (runner protocol 1). It was **not** updated or restarted (same process). Recorded capabilities: `fs.read_many`, `fs.read_range`, no `fs.move` |
+| CLI/agent 0.7.0 | `release/build.sh 0.7.0 --cli --clean` at `222edb5`: 5 archives (macOS arm64/x86_64, Linux arm64/x86_64, Windows x86_64), `fullrepo-release verify` OK, published to `downloads` as **0.7.0 stable** (`minimumServer` 0.7.0, runner protocol 1). `resolve` gives 0.7.0 for macOS and Linux; `fr self-update --check` on the MacBook: "Available fr 0.7.0, Fits yes". The VS Code extension was not rebuilt (0.5.0 stays current) |
+| MCP | Catalogue 76 tools (74 + 2), tested in `tools_are_listed…`. An authenticated production `tools/list` was **not** run here (it needs your credential); it is step 5 of the ChatGPT acceptance |
+
+**Agent update** (on each device, when you choose):
+```sh
+fr self-update            # downloads 0.7.0, checks size and SHA-256, restarts a running agent; commands continue
+fr --version              # fr 0.7.0
+fr agent status           # running, connected
+```
+`fr self-update --rollback` returns to the previous binary. New install: `curl -fsSL https://fullrepo.iso.com.az/install.sh | sh`.
+
+**ChatGPT connector:** Settings → Apps & Connectors → FullRepo → **Refresh**. Check `read_workspace_files` and
+`apply_workspace_changes`, then start a new conversation. Reconnect only if the tools do not appear. Scenario:
+[O2-O3-CHATGPT-ACCEPTANCE.md](O2-O3-CHATGPT-ACCEPTANCE.md).
+
+### Rollback
+
+1. Server:
+   ```sh
+   ssh lifehub 'docker tag fullrepo:prev fullrepo:latest && cd /srv/fullrepo && docker compose up -d --no-deps --no-build --force-recreate server'
+   ```
+   This goes back to `862f918` (0.6.0). 0.6.0 ignores `fullrepo_workspace_changes`. No database restore is needed:
+   the schema change is additive.
+2. Agent release: withdraw it with `DELETE /api/repositories/downloads/releases/0.7.0/publish` (0.3.0 is then current
+   again). Devices that updated run `fr self-update --rollback`.
+   - A 0.7.0 agent works with a 0.6.0 server for everything 0.6.0 offers. Its `fs.move` capability is unused.
+   - `fr self-update` refuses 0.7.0 on a server below 0.7.0 unless `--force`.
+3. Only if data is damaged: stop the server, restore `database.dump` and `blobs.tar.gz` from the pre-222edb5 backup, and
+   start it again.
+
+**Remaining limitations:** §10, plus:
+- the per-file check-then-act window against external editors (§4.1);
+- authenticated production MCP, and a 0.7.0 agent on a real device, are first exercised by the ChatGPT acceptance.
