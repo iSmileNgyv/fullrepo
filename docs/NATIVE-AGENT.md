@@ -88,6 +88,10 @@ Discovery and sessions use the workspace tools ([MCP.md](MCP.md)):
 3. Files: `read_workspace_file`, `list_workspace_files`, `search_workspace`, `edit_workspace_file` (targeted edits with
    `expectedHash`), `write_workspace_file`, `delete_workspace_file`, `read_workspace_file_range` (any size, in parts),
    `get_workspace_changes`, `commit_workspace` (through every repository rule and commit protection, as any commit).
+   Several files in one call: `read_workspace_files` (up to 20, also byte ranges) and `apply_workspace_changes` (up to
+   50 creates, writes, edits, patches, deletes and moves, checked together; see
+   [RUNNERS.md](RUNNERS.md#bulk-file-operations-o2o3)). Moving a file needs an agent from this release (capability
+   `fs.move`: one rename that never replaces a file); everything else works with older agents.
 4. Commands: `start_execution` (`workingDirectory`, `env`, `timeoutSeconds` up to 86400, `pty`), `get_execution`
    (`waitSeconds`), `get_execution_logs` (cursor `after`/`nextAfter`), `read_execution_output` (full output on the
    device, by byte range), `send_execution_input` (text, `interrupt`, `eof`, `terminate`, `kill`), `cancel_execution`.

@@ -369,6 +369,50 @@ pub fn delete(root: &Root, path: &str, expected: Option<&str>) -> R<Value> {
     Ok(json!({"path":path,"deleted":true,"type":type_name(kind)}))
 }
 
+/// O2/O3: renames one regular file to a path that must not exist yet, in one `rename` that never
+/// replaces (`RENAME_NOREPLACE` / `RENAME_EXCL`): content, permission bits and size do not matter
+/// and a file another process creates at `to` meanwhile is never overwritten. Missing folders of
+/// `to` are created. `expected`: the content hash the caller read.
+pub fn move_file(root: &Root, from: &str, to: &str, expected: Option<&str>) -> R<Value> {
+    let from_parts = parts(from)?;
+    let to_parts = parts(to)?;
+    if from == to {
+        return Err(fail(
+            "invalid_path",
+            "The source and destination are the same",
+        ));
+    }
+    let (source_dir, source) = root.parent(&from_parts, false)?;
+    let (mut file, size, _) =
+        open_file(&source_dir, source)?.ok_or_else(|| fail("file_not_found", "No such file"))?;
+    let actual = hash_file(&mut file)?;
+    if expected.is_some_and(|expected| expected != actual) {
+        return Err(fail(
+            "conflict",
+            format!("The file changed: its hash is {actual}"),
+        ));
+    }
+    let (target_dir, target) = root.parent(&to_parts, true)?;
+    match rfs::renameat_with(
+        &source_dir,
+        source,
+        &target_dir,
+        target,
+        rfs::RenameFlags::NOREPLACE,
+    ) {
+        Ok(()) => {}
+        Err(Errno::EXIST) => return Err(fail("already_exists", "The destination already exists")),
+        Err(errno @ (Errno::INVAL | Errno::NOSYS | Errno::XDEV | Errno::NOTSUP)) => {
+            return Err(fail(
+                "move_unsupported",
+                format!("This file system cannot move without replacing: {errno}"),
+            ))
+        }
+        Err(errno) => return Err(classify(&target_dir, target, errno)),
+    }
+    Ok(json!({"path":from,"to":to,"moved":true,"sha256":actual,"size":size}))
+}
+
 /// Writes repository files into a new workspace. A file larger than one batch arrives in parts,
 /// the later ones with `append`.
 pub fn unpack(root: &Root, files: &[Value]) -> R<Value> {
@@ -809,6 +853,12 @@ pub fn answer(request: &Value) -> R<Value> {
             text(request, "path")?,
             request["expected_sha256"].as_str(),
         ),
+        "move" => move_file(
+            &root,
+            text(request, "path")?,
+            text(request, "to")?,
+            request["expected_sha256"].as_str(),
+        ),
         "unpack" => unpack(
             &root,
             request["files"]
@@ -940,6 +990,67 @@ mod tests {
         assert_eq!(delete(&root, "src/a.py", None).unwrap()["deleted"], true);
         assert_eq!(code(read(&root, "src/a.py", 1024)), "file_not_found");
         assert_eq!(code(delete(&root, "src", None)), "invalid_path");
+    }
+
+    #[test]
+    fn a_move_checks_the_hash_never_replaces_and_never_follows_links() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, root) = setup();
+        let outside = tempfile::tempdir().unwrap();
+        let hash = write(&root, "a.sh", b"#!/bin/sh\n", Some("")).unwrap()["sha256"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        std::fs::set_permissions(
+            dir.path().join("a.sh"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        write(&root, "taken.txt", b"user\n", Some("")).unwrap();
+        assert_eq!(
+            code(move_file(&root, "a.sh", "b.sh", Some("abc"))),
+            "conflict"
+        );
+        assert_eq!(
+            code(move_file(&root, "a.sh", "taken.txt", Some(&hash))),
+            "already_exists"
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("taken.txt")).unwrap(),
+            b"user\n"
+        );
+        assert_eq!(code(move_file(&root, "a.sh", "a.sh", None)), "invalid_path");
+        assert_eq!(
+            code(move_file(&root, "missing", "x", None)),
+            "file_not_found"
+        );
+        let moved = move_file(&root, "a.sh", "bin/run.sh", Some(&hash)).unwrap();
+        assert_eq!(moved["sha256"], json!(hash));
+        assert!(!dir.path().join("a.sh").exists());
+        let mode = std::fs::metadata(dir.path().join("bin/run.sh"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o755);
+        // Links: neither a linked source nor a destination through a linked folder.
+        symlink(outside.path(), dir.path().join("out")).unwrap();
+        symlink(dir.path().join("taken.txt"), dir.path().join("link")).unwrap();
+        assert_eq!(
+            code(move_file(&root, "link", "moved", None)),
+            "symlink_refused"
+        );
+        assert_eq!(
+            code(move_file(&root, "taken.txt", "out/x.txt", None)),
+            "symlink_refused"
+        );
+        assert!(std::fs::read_dir(outside.path()).unwrap().next().is_none());
+        assert_eq!(
+            code(answer(
+                &json!({"op":"move","root":dir.path(),"path":"bin/run.sh",
+                "to":"../escape"})
+            )),
+            "invalid_path"
+        );
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Experimental workspace tools, listed only when `fullrepo.runners.enabled` is on.
 use super::{read, write, Shape, Tool};
 use crate::repositories::Access;
+use axum::http::Method;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::sync::LazyLock;
@@ -8,7 +9,10 @@ use std::sync::LazyLock;
 pub(in crate::mcp) const INSTRUCTIONS: &str = concat!(
     "\n- run code (experimental): list_runners, then create_workspace from a branch, tag or commit (its files are ",
     "copied in). Inspect and change files with list_workspace_files, search_workspace, read_workspace_file, ",
-    "edit_workspace_file, write_workspace_file and delete_workspace_file. Run commands with start_execution, then ",
+    "edit_workspace_file, write_workspace_file and delete_workspace_file. Several files: read_workspace_files reads up ",
+    "to 20 in one call, apply_workspace_changes creates, writes, edits, patches, deletes and moves up to 50 in one ",
+    "call after checking all of them (dryRun to check only); it is not atomic: if it stops part-way, its answer lists ",
+    "what was applied. Run commands with start_execution, then ",
     "get_execution (waitSeconds) and get_execution_logs; stop with cancel_execution. Several commands in a row (inspect, ",
     "build, test, clean up): run_batch, one call for all of them, not one start_execution each. A short command: ",
     "start_execution with waitSeconds answers with its result. get_workspace_changes shows the ",
@@ -85,6 +89,65 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         (&["path", "hash"], json!({"path":string,"hash":string,"size":integer})),
     );
     file.rest.suffix = "/files";
+    let mut files = read(
+        "read_workspace_files",
+        "Read up to 20 workspace files in one call: whole, startLine/endLine, or (native sessions) offset/length. knownHash: status unchanged and no content if the file still has it. Item status: ok (content, hash, size), unchanged, error (file_not_found, symlink_refused...; the others still come) or omitted. Content stops at maxBytes in total at a whole line: the cut item has truncated and endLine, later ones are omitted. Binary files: binary=true, no content.",
+        ("/workspaces/", Some("workspaceId"), &[], Shape::Json),
+        (
+            &["repo", "workspaceId", "files"],
+            json!({"repo":segment,"workspaceId":segment,
+                "files":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","required":["path"],
+                    "additionalProperties":false,"properties":{"path":file_path,"startLine":line,"endLine":line,
+                        "offset":{"type":"integer","minimum":0,"description":"Native sessions: first byte."},
+                        "length":{"type":"integer","minimum":1,"maximum":131072,"description":"Native sessions: bytes from offset (default 65536)."},
+                        "knownHash":{"type":"string","minLength":1,"description":"The hash you already have."}}}},
+                "maxBytes":{"type":"integer","minimum":1000,"default":100000,"description":"Content bytes in total, at most the response limit minus 4096."}}),
+        ),
+        (
+            &["workspaceId", "files"],
+            json!({"workspaceId":string,"files":array,"bytes":integer,"truncated":{"type":"boolean"},
+                "omitted":{"type":"array","items":string}}),
+        ),
+    );
+    files.rest.method = Method::POST;
+    files.rest.suffix = "/files/read";
+    files.rest.body = &["files", "maxBytes"];
+    let mut apply = write(
+        read(
+            "apply_workspace_changes",
+            "Change up to 50 workspace files in one call. op: create (content; must not exist), write (content, expectedHash), edit (edits), patch (unified diff of the file), delete (expectedHash), move (to, expectedHash; never replaces). All are checked first: any problem gives status refused and changes nothing; dryRun only checks. Then they run in order, each only if its file still has the checked hash. Not atomic: after a failure the rest are skipped, nothing is rolled back; each operation says applied, failed, unknown or not_applied. idempotencyKey: a repeat returns the first answer.",
+            ("/workspaces/", Some("workspaceId"), &[], Shape::Json),
+            (
+                &["repo", "workspaceId", "operations"],
+                json!({"repo":segment,"workspaceId":segment,
+                    "operations":{"type":"array","minItems":1,"maxItems":50,"items":{"type":"object",
+                        "required":["op","path"],"additionalProperties":false,"properties":{
+                            "op":{"type":"string","enum":["create","write","edit","patch","delete","move"]},
+                            "path":file_path,
+                            "to":{"type":"string","minLength":1,"description":"move: the new path; it must not exist."},
+                            "content":{"type":"string","minLength":0,"description":"create, write: the whole text (up to 256 KiB)."},
+                            "edits":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"object",
+                                "required":["oldText","newText"],"additionalProperties":false,
+                                "properties":{"oldText":{"type":"string","minLength":1},"newText":string}},
+                                "description":"edit: oldText must occur exactly once; edits apply in order."},
+                            "patch":{"type":"string","minLength":1,"description":"patch: unified diff hunks (@@ -a,b +c,d @@) of this one file."},
+                            "expectedHash":{"type":"string","minLength":1,"description":"The hash from a read. Required for write, delete and move; optional for edit and patch."}}}},
+                    "dryRun":{"type":"boolean","default":false,"description":"Check every operation against the files now and change nothing."},
+                    "idempotencyKey":key}),
+            ),
+            (
+                &["status", "operations"],
+                json!({"workspaceId":string,"dryRun":{"type":"boolean"},
+                    "status":{"type":"string","enum":["validated","refused","applied","partial","failed","unknown"]},
+                    "atomic":{"type":"boolean"},"message":string,"summary":{"type":"object"},"operations":array,
+                    "replayed":{"type":"boolean"}}),
+            ),
+        ),
+        Access::Push,
+        "/files/apply",
+        &["operations", "dryRun", "idempotencyKey"],
+    );
+    apply.destructive = true;
     let mut logs = read(
         "get_execution_logs",
         "Output of an execution from the start, in order, in entries of up to 8 KB. Pass nextAfter as after to continue. The last lines are already in get_execution.",
@@ -199,6 +262,7 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             workspace,
         ),
         file,
+        files,
         tree,
         search,
         write(
@@ -334,6 +398,7 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             (&["id", "status", "steps"], json!({"id":string,"status":string,"steps":array})),
         ),
         delete,
+        apply,
         changes,
         write(
             read(

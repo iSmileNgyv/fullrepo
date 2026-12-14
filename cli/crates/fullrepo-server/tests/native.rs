@@ -45,6 +45,8 @@ fn main() {
         a_browser_on_the_device_finds_a_visual_fault_and_verifies_the_fix,
         browser_forms_origin_boundary_redaction_cleanup_and_engines,
         o1_native_batches_run_on_the_device_and_survive_an_agent_restart,
+        o3_native_bulk_files_on_a_real_directory,
+        o2_o3_benchmark_single_file_tools_against_bulk_tools,
     ];
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(8)
@@ -1541,4 +1543,389 @@ async fn o1_native_batches_run_on_the_device_and_survive_an_agent_restart() {
         "one\ntwo\n",
         "each step ran exactly once"
     );
+}
+
+// ------------------------------------------------------------------ O2/O3 bulk files
+
+fn sha(bytes: &[u8]) -> String {
+    fullrepo_runner::protocol::sha256_hex(bytes)
+}
+
+/// The raw MCP answer of a call, off the runtime's threads.
+async fn raw(client: &Mcp, name: &'static str, arguments: Value) -> Value {
+    let client = client.clone();
+    blocking(move || client.result(name, arguments)).await
+}
+
+async fn o3_native_bulk_files_on_a_real_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_server, http) = start(true).await;
+    let repo = http.new_repo();
+    let client = owner(&http, &repo);
+    let mut device = Device::setup(&http, &repo.owner, &[&repo.key]).await;
+    let path = device.share("app", &repo.key, false, false, true);
+    let readonly = device.share("ro", &repo.key, false, false, false);
+    // Outside the shared directory: must never be read or written through it.
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.txt"), "outside\n").unwrap();
+    std::os::unix::fs::symlink(outside.path(), path.join("outdir")).unwrap();
+    std::os::unix::fs::symlink(outside.path().join("secret.txt"), path.join("link.txt")).unwrap();
+    for n in 0..10 {
+        std::fs::write(path.join(format!("src/m{n}.py")), format!("M{n} = {n}\n")).unwrap();
+    }
+    let big: String = (0..20_000).map(|n| format!("row {n:05}\n")).collect();
+    std::fs::write(path.join("data.log"), &big).unwrap();
+    std::fs::write(path.join("run.sh"), "#!/bin/sh\necho run\n").unwrap();
+    std::fs::set_permissions(path.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    device.start();
+    online(&client, &device.id).await;
+    let session = client.open(&device.id, "app").await;
+    let hash_of = |file: &str| sha(&std::fs::read(path.join(file)).unwrap());
+
+    // Reads: ten real files, a byte range of a large one, links refused per item.
+    let mut items: Vec<Value> = (0..10)
+        .map(|n| json!({"path":format!("src/m{n}.py")}))
+        .collect();
+    items.push(json!({"path":"data.log","offset":100_000,"length":20}));
+    items.push(json!({"path":"link.txt"}));
+    items.push(json!({"path":"outdir/secret.txt"}));
+    let read = client
+        .call(
+            "read_workspace_files",
+            json!({"workspaceId":session,"files":items}),
+        )
+        .await;
+    for n in 0..10 {
+        assert_eq!(
+            read["files"][n]["content"],
+            format!("M{n} = {n}\n"),
+            "{read}"
+        );
+    }
+    let range = &read["files"][10];
+    assert_eq!(range["status"], "ok", "{read}");
+    assert_eq!(
+        (range["offset"].clone(), range["length"].clone()),
+        (json!(100_000), json!(20))
+    );
+    assert_eq!(range["content"], &big[100_000..100_020]);
+    assert_eq!(
+        range["hash"],
+        sha(big.as_bytes()),
+        "the range carries the whole file's hash"
+    );
+    assert_eq!(read["files"][11]["error"], "symlink_refused");
+    assert_eq!(read["files"][12]["error"], "symlink_refused");
+    assert!(!read.to_string().contains("outside\\n"));
+    evidence("native read_workspace_files", &read["files"][10]);
+
+    // Changes on the real directory, a move keeps the file and its executable bit.
+    let script = hash_of("run.sh");
+    let applied = raw(
+        &client,
+        "apply_workspace_changes",
+        json!({"workspaceId":session,"idempotencyKey":"native-1","operations":[
+            {"op":"create","path":"pkg/new.py","content":"NEW = 1\n"},
+            {"op":"write","path":"src/m0.py","content":"M0 = 100\n","expectedHash":hash_of("src/m0.py")},
+            {"op":"edit","path":"src/m1.py","edits":[{"oldText":"= 1","newText":"= 101"}]},
+            {"op":"patch","path":"src/m2.py","patch":"@@ -1 +1 @@\n-M2 = 2\n+M2 = 102\n"},
+            {"op":"delete","path":"src/m3.py","expectedHash":hash_of("src/m3.py")},
+            {"op":"move","path":"run.sh","to":"bin/run.sh","expectedHash":script}]}),
+    )
+    .await;
+    let body = &applied["result"]["structuredContent"];
+    assert_eq!(body["status"], "applied", "{applied}");
+    assert_eq!(
+        std::fs::read_to_string(path.join("pkg/new.py")).unwrap(),
+        "NEW = 1\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.join("src/m0.py")).unwrap(),
+        "M0 = 100\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.join("src/m1.py")).unwrap(),
+        "M1 = 101\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.join("src/m2.py")).unwrap(),
+        "M2 = 102\n"
+    );
+    assert!(!path.join("src/m3.py").exists() && !path.join("run.sh").exists());
+    assert_eq!(hash_of("bin/run.sh"), script);
+    let mode = std::fs::metadata(path.join("bin/run.sh"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o755);
+    assert_eq!(body["operations"][5]["status"], "applied");
+    evidence("native apply_workspace_changes", body);
+
+    // Links, traversal, a taken destination: refused, nothing changes, nothing leaves the share.
+    let refused = raw(
+        &client,
+        "apply_workspace_changes",
+        json!({"workspaceId":session,"operations":[
+            {"op":"create","path":"outdir/planted.txt","content":"x"},
+            {"op":"write","path":"link.txt","content":"x","expectedHash":sha(b"outside\n")},
+            {"op":"move","path":"pkg/new.py","to":"src/m4.py","expectedHash":hash_of("pkg/new.py")},
+            {"op":"create","path":"fine.txt","content":"x"}]}),
+    )
+    .await;
+    let body = &refused["result"]["structuredContent"];
+    assert_eq!(body["status"], "refused", "{refused}");
+    let errors: Vec<&Value> = body["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|op| &op["error"])
+        .collect();
+    assert_eq!(
+        errors,
+        [
+            &json!("symlink_refused"),
+            &json!("symlink_refused"),
+            &json!("already_exists"),
+            &Value::Null
+        ]
+    );
+    assert!(!path.join("fine.txt").exists());
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 1);
+    assert_eq!(
+        std::fs::read_to_string(outside.path().join("secret.txt")).unwrap(),
+        "outside\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.join("src/m4.py")).unwrap(),
+        "M4 = 4\n"
+    );
+    assert_eq!(
+        client
+            .refused(
+                "apply_workspace_changes",
+                json!({"workspaceId":session,"operations":[{"op":"create","path":"../escape.txt","content":"x"}]})
+            )
+            .await,
+        "invalid_path"
+    );
+    assert!(!path.parent().unwrap().join("escape.txt").exists());
+
+    // The user edits a file after a dry run validated a change to it: the apply refuses it.
+    let planned = json!([{"op":"write","path":"src/m5.py","content":"M5 = 105\n","expectedHash":hash_of("src/m5.py")},
+        {"op":"create","path":"after.txt","content":"x"}]);
+    let dry = client
+        .call(
+            "apply_workspace_changes",
+            json!({"workspaceId":session,"dryRun":true,"operations":planned}),
+        )
+        .await;
+    assert_eq!(dry["status"], "validated");
+    std::fs::write(path.join("src/m5.py"), "M5 = 'user'\n").unwrap();
+    let late = raw(
+        &client,
+        "apply_workspace_changes",
+        json!({"workspaceId":session,"operations":planned}),
+    )
+    .await;
+    assert_eq!(
+        late["result"]["structuredContent"]["status"], "refused",
+        "{late}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.join("src/m5.py")).unwrap(),
+        "M5 = 'user'\n"
+    );
+    assert!(!path.join("after.txt").exists());
+
+    // A real failure part-way: a folder the device account cannot write to. What was applied
+    // before stays, the failing file and everything after are untouched and reported so.
+    std::fs::create_dir(path.join("locked")).unwrap();
+    std::fs::write(path.join("locked/l.txt"), "locked\n").unwrap();
+    std::fs::set_permissions(path.join("locked"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let partial = raw(
+        &client,
+        "apply_workspace_changes",
+        json!({"workspaceId":session,"operations":[
+            {"op":"write","path":"src/m6.py","content":"M6 = 106\n","expectedHash":hash_of("src/m6.py")},
+            {"op":"write","path":"locked/l.txt","content":"changed\n","expectedHash":sha(b"locked\n")},
+            {"op":"write","path":"src/m7.py","content":"M7 = 107\n","expectedHash":hash_of("src/m7.py")}]}),
+    )
+    .await;
+    std::fs::set_permissions(path.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let body = &partial["result"]["structuredContent"];
+    assert_eq!(partial["result"]["isError"], true);
+    assert_eq!(body["status"], "partial", "{partial}");
+    let statuses: Vec<&Value> = body["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|op| &op["status"])
+        .collect();
+    assert_eq!(
+        statuses,
+        [&json!("applied"), &json!("failed"), &json!("not_applied")]
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.join("src/m6.py")).unwrap(),
+        "M6 = 106\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.join("locked/l.txt")).unwrap(),
+        "locked\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.join("src/m7.py")).unwrap(),
+        "M7 = 7\n"
+    );
+    evidence("native partial failure", body);
+
+    // A project shared read-only: refused before anything, dry run included.
+    let ro_session = client.open(&device.id, "ro").await;
+    for dry_run in [true, false] {
+        assert_eq!(
+            client
+                .refused(
+                    "apply_workspace_changes",
+                    json!({"workspaceId":ro_session,"dryRun":dry_run,
+                        "operations":[{"op":"create","path":"x.txt","content":"x"}]})
+                )
+                .await,
+            "not_authorized"
+        );
+    }
+    assert!(!readonly.join("x.txt").exists());
+    let ro_read = client
+        .call(
+            "read_workspace_files",
+            json!({"workspaceId":ro_session,"files":[{"path":"README.md"}]}),
+        )
+        .await;
+    assert_eq!(ro_read["files"][0]["status"], "ok");
+    assert_eq!(device.stop().await, Exit::Stopped);
+}
+
+fn median(mut values: Vec<f64>) -> f64 {
+    values.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    values[values.len() / 2]
+}
+
+/// O2/O3 benchmark: N files read and changed with the single-file tools (one call each) and with
+/// the bulk tools (one call), on the same device and directory. Bytes are the JSON-RPC request
+/// and response as serialized; time is the client's wall time over HTTP to the in-process server.
+async fn o2_o3_benchmark_single_file_tools_against_bulk_tools() {
+    let (_server, http) = start(true).await;
+    let repo = http.new_repo();
+    let client = owner(&http, &repo);
+    let mut device = Device::setup(&http, &repo.owner, &[&repo.key]).await;
+    let path = device.share("bench", &repo.key, false, false, true);
+    // About 1.6 KB of source per file.
+    let body = |n: usize, round: usize| -> String {
+        (0..40)
+            .map(|line| format!("def f_{n}_{line}(x):  # round {round}\n"))
+            .collect()
+    };
+    for n in 0..20 {
+        std::fs::write(path.join(format!("src/b{n}.py")), body(n, 0)).unwrap();
+    }
+    device.start();
+    online(&client, &device.id).await;
+    let session = client.open(&device.id, "bench").await;
+    let mut rows = Vec::new();
+    let mut round = 0;
+    for count in [10usize, 20] {
+        for variant in ["single", "bulk"] {
+            let (mut read_ms, mut write_ms) = (Vec::new(), Vec::new());
+            let mut measures = json!({});
+            for _ in 0..5 {
+                let mut calls = (0usize, 0usize);
+                let mut bytes = [(0usize, 0usize); 2];
+                let mut correct = true;
+                // Read every file.
+                let started = std::time::Instant::now();
+                let mut hashes = Vec::new();
+                if variant == "single" {
+                    for n in 0..count {
+                        let arguments = json!({"workspaceId":session,"path":format!("src/b{n}.py"),"repo":repo.key});
+                        bytes[0].0 += json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_workspace_file","arguments":arguments}}).to_string().len();
+                        let answer = raw(&client, "read_workspace_file", arguments).await;
+                        bytes[0].1 += answer.to_string().len();
+                        calls.0 += 1;
+                        let file = &answer["result"]["structuredContent"];
+                        correct &= file["content"] == body(n, round);
+                        hashes.push(file["hash"].as_str().unwrap().to_owned());
+                    }
+                } else {
+                    let files: Vec<Value> = (0..count)
+                        .map(|n| json!({"path":format!("src/b{n}.py")}))
+                        .collect();
+                    let arguments = json!({"workspaceId":session,"files":files,"repo":repo.key});
+                    bytes[0].0 += json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_workspace_files","arguments":arguments}}).to_string().len();
+                    let answer = raw(&client, "read_workspace_files", arguments).await;
+                    bytes[0].1 += answer.to_string().len();
+                    calls.0 += 1;
+                    for (n, file) in answer["result"]["structuredContent"]["files"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .enumerate()
+                    {
+                        correct &= file["content"] == body(n, round);
+                        hashes.push(file["hash"].as_str().unwrap().to_owned());
+                    }
+                }
+                read_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+                // Change one line in every file.
+                let (old, new) = (
+                    format!("# round {round}\n"),
+                    format!("# round {}\n", round + 1),
+                );
+                let started = std::time::Instant::now();
+                if variant == "single" {
+                    for (n, hash) in hashes.iter().enumerate() {
+                        let arguments = json!({"workspaceId":session,"path":format!("src/b{n}.py"),"expectedHash":hash,"repo":repo.key,
+                            "edits":[{"oldText":format!("def f_{n}_0(x):  {}", old.trim_end()),"newText":format!("def f_{n}_0(x):  {}", new.trim_end())}]});
+                        bytes[1].0 += json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"edit_workspace_file","arguments":arguments}}).to_string().len();
+                        let answer = raw(&client, "edit_workspace_file", arguments).await;
+                        bytes[1].1 += answer.to_string().len();
+                        calls.1 += 1;
+                        correct &= answer["result"]["isError"] == false;
+                    }
+                } else {
+                    let operations: Vec<Value> = hashes.iter().enumerate().map(|(n, hash)| json!({"op":"edit","path":format!("src/b{n}.py"),"expectedHash":hash,
+                        "edits":[{"oldText":format!("def f_{n}_0(x):  {}", old.trim_end()),"newText":format!("def f_{n}_0(x):  {}", new.trim_end())}]})).collect();
+                    let arguments =
+                        json!({"workspaceId":session,"operations":operations,"repo":repo.key});
+                    bytes[1].0 += json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"apply_workspace_changes","arguments":arguments}}).to_string().len();
+                    let answer = raw(&client, "apply_workspace_changes", arguments).await;
+                    bytes[1].1 += answer.to_string().len();
+                    calls.1 += 1;
+                    correct &= answer["result"]["structuredContent"]["status"] == "applied";
+                }
+                write_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+                // Only the first line of each file changed; make the rest match the next round.
+                for n in 0..count {
+                    let text = std::fs::read_to_string(path.join(format!("src/b{n}.py"))).unwrap();
+                    correct &= text.lines().next()
+                        == Some(format!("def f_{n}_0(x):  # round {}", round + 1).as_str());
+                    std::fs::write(path.join(format!("src/b{n}.py")), body(n, round + 1)).unwrap();
+                }
+                for n in count..20 {
+                    std::fs::write(path.join(format!("src/b{n}.py")), body(n, round + 1)).unwrap();
+                }
+                round += 1;
+                measures = json!({"files":count,"variant":variant,"readCalls":calls.0,"writeCalls":calls.1,
+                    "readRequestBytes":bytes[0].0,"readResponseBytes":bytes[0].1,
+                    "writeRequestBytes":bytes[1].0,"writeResponseBytes":bytes[1].1,
+                    "confirmationsExpected":calls.1,"correct":correct});
+                assert!(correct, "{measures}");
+            }
+            measures["readMsMedian"] = json!((median(read_ms) * 10.0).round() / 10.0);
+            measures["writeMsMedian"] = json!((median(write_ms) * 10.0).round() / 10.0);
+            measures["runs"] = json!(5);
+            evidence("o2o3 benchmark", &measures);
+            rows.push(measures);
+        }
+    }
+    println!("[o2o3-benchmark] {}", json!(rows));
+    assert_eq!(device.stop().await, Exit::Stopped);
 }

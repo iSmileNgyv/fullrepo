@@ -7,8 +7,10 @@
 
 mod batch;
 mod browser;
+mod bulk;
 mod listing;
 mod native;
+mod patch;
 mod source;
 
 pub(super) use batch::{resume_batches, BatchMemory};
@@ -62,6 +64,8 @@ pub(super) fn routes() -> Router<AppState> {
         )
         .route(&format!("{WORKSPACE}/files/edit"), post(edit_file))
         .route(&format!("{WORKSPACE}/files/delete"), post(delete_file))
+        .route(&format!("{WORKSPACE}/files/read"), post(bulk::read))
+        .route(&format!("{WORKSPACE}/files/apply"), post(bulk::apply))
         .route(&format!("{WORKSPACE}/tree"), get(tree))
         .route(&format!("{WORKSPACE}/search"), get(search))
         .route(&format!("{WORKSPACE}/artifact"), get(artifact))
@@ -185,6 +189,9 @@ fn refusal(error: JobError) -> ApiError {
         "runner_offline" => (409, "runner_offline"),
         "no_space" => (409, "no_space"),
         "symlink_refused" => (400, "symlink_refused"),
+        // O2/O3: a move whose destination appeared meanwhile; a file system without no-replace renames.
+        "already_exists" => (409, "already_exists"),
+        "move_unsupported" => (409, "move_unsupported"),
         "invalid_path" => (400, "invalid_path"),
         "file_too_large" => (400, "file_too_large"),
         "unknown_profile" => (400, "unknown_profile"),
@@ -723,11 +730,44 @@ struct EditFile {
     expected_hash: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Edit {
     old_text: String,
     new_text: String,
+}
+
+/// Replaces `oldText`, which must occur exactly once, by `newText`, edit after edit.
+fn apply_edits(text: &mut String, edits: &[Edit]) -> Result<()> {
+    for (number, edit) in edits.iter().enumerate() {
+        if edit.old_text.is_empty() {
+            return Err(ApiError::validation("edits.oldText", "Must not be empty"));
+        }
+        match crate::authoring::unique(text, &edit.old_text) {
+            Ok(at) => text.replace_range(at..at + edit.old_text.len(), &edit.new_text),
+            Err(0) => {
+                return Err(ApiError::new(
+                    400,
+                    "edit_not_found",
+                    format!(
+                    "Edit {}: oldText is not in the file; read it again and copy the text exactly",
+                    number + 1
+                ),
+                ))
+            }
+            Err(_) => {
+                return Err(ApiError::new(
+                    400,
+                    "edit_ambiguous",
+                    format!(
+                        "Edit {}: oldText occurs more than once; add surrounding lines",
+                        number + 1
+                    ),
+                ))
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Replaces text that occurs exactly once, edit after edit, then writes the file only if nobody
@@ -779,34 +819,7 @@ async fn edit_file(
         .ok()
         .filter(|text| !text.contains('\0'))
         .ok_or_else(|| ApiError::new(400, "binary_file", "Not a text file"))?;
-    for (number, edit) in input.edits.iter().enumerate() {
-        if edit.old_text.is_empty() {
-            return Err(ApiError::validation("edits.oldText", "Must not be empty"));
-        }
-        match crate::authoring::unique(&text, &edit.old_text) {
-            Ok(at) => text.replace_range(at..at + edit.old_text.len(), &edit.new_text),
-            Err(0) => {
-                return Err(ApiError::new(
-                    400,
-                    "edit_not_found",
-                    format!(
-                    "Edit {}: oldText is not in the file; read it again and copy the text exactly",
-                    number + 1
-                ),
-                ))
-            }
-            Err(_) => {
-                return Err(ApiError::new(
-                    400,
-                    "edit_ambiguous",
-                    format!(
-                        "Edit {}: oldText occurs more than once; add surrounding lines",
-                        number + 1
-                    ),
-                ))
-            }
-        }
-    }
+    apply_edits(&mut text, &input.edits)?;
     if text.len() > MAX_FILE_BYTES {
         return Err(ApiError::new(
             400,

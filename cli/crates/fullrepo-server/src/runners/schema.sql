@@ -163,3 +163,21 @@ ALTER TABLE fullrepo_executions ADD COLUMN IF NOT EXISTS batch_step integer;
 -- A step is started at most once, whatever restarts or repeats happen.
 CREATE UNIQUE INDEX IF NOT EXISTS executions_batch_step_idx
     ON fullrepo_executions (batch_id, batch_step) WHERE batch_id IS NOT NULL;
+
+-- O2/O3: the result of an apply_workspace_changes request with an idempotencyKey, so a repeat gets
+-- the first answer instead of changing files again. Paths, hashes and statuses only, never content.
+-- Additive: an older server ignores it.
+CREATE TABLE IF NOT EXISTS fullrepo_workspace_changes (
+    id              varchar(40) PRIMARY KEY,
+    workspace_id    varchar(40) NOT NULL REFERENCES fullrepo_workspaces(id) ON DELETE CASCADE,
+    idempotency_key varchar(100) NOT NULL,
+    request_sha256  varchar(64) NOT NULL,     -- of the operations as sent: another request, another hash
+    status          varchar(16) NOT NULL CHECK (status IN
+                        ('applying','applied','partial','failed','unknown')),
+    result          jsonb,
+    created_at      timestamp NOT NULL,
+    finished_at     timestamp
+);
+CREATE UNIQUE INDEX IF NOT EXISTS workspace_changes_idempotency_idx
+    ON fullrepo_workspace_changes (workspace_id, idempotency_key);
+CREATE INDEX IF NOT EXISTS workspace_changes_created_idx ON fullrepo_workspace_changes (created_at);

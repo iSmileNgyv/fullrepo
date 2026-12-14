@@ -421,6 +421,8 @@ async fn the_feature_is_off_by_default() {
             ("POST", format!("{workspace}/commit")),
             ("POST", format!("{workspace}/files/edit")),
             ("POST", format!("{workspace}/files/delete")),
+            ("POST", format!("{workspace}/files/read")),
+            ("POST", format!("{workspace}/files/apply")),
             ("POST", format!("{workspace}/executions")),
         ] {
             // A 404 leaves the body unread, so the server closes the connection afterwards; a
@@ -453,9 +455,11 @@ async fn tools_are_listed_with_annotations_and_the_image_probe_hides_its_answer(
             .send()
             .ok();
         let tools = list["result"]["tools"].as_array().unwrap();
-        // O1 added run_batch and get_batch.
-        assert_eq!(tools.len(), 45 + 29);
+        // O1 added run_batch and get_batch; O2/O3 read_workspace_files and apply_workspace_changes.
+        assert_eq!(tools.len(), 45 + 31);
         for (name, read_only, destructive) in [
+            ("read_workspace_files", true, Value::Null),
+            ("apply_workspace_changes", false, json!(true)),
             ("run_batch", false, json!(false)),
             ("get_batch", true, Value::Null),
             ("list_runners", true, Value::Null),
@@ -3467,6 +3471,19 @@ const S3_CAPABILITIES: [&str; 15] = [
 struct Memory {
     workspaces: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Files>>>,
     last_exec: std::sync::Arc<std::sync::Mutex<Option<Value>>>,
+    /// O2/O3: what happens right after a write of a path.
+    hook: std::sync::Arc<std::sync::Mutex<Option<(String, Hook)>>>,
+    /// O2/O3: every path written or deleted, in order.
+    changed: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+/// O2/O3: someone else changes another file, or the runner makes the change and never answers.
+#[derive(Clone)]
+enum Hook {
+    Change(String, Vec<u8>),
+    Silent,
+    /// Accepts the write but neither makes it nor answers (yet).
+    Stall,
 }
 
 impl Memory {
@@ -3488,8 +3505,32 @@ impl Memory {
                         continue;
                     }
                 }
-                let (status, output, error) = match this.answer(&assignment.tool, &assignment.input)
+                let stalled = matches!(
+                    this.hook.lock().unwrap().clone(),
+                    Some((after, Hook::Stall)) if assignment.input["path"] == after.as_str()
+                );
+                if stalled && assignment.tool == protocol::tool::WRITE {
+                    continue;
+                }
+                let answer = this.answer(&assignment.tool, &assignment.input);
+                if matches!(
+                    assignment.tool.as_str(),
+                    protocol::tool::WRITE | protocol::tool::DELETE
+                ) && answer.is_ok()
                 {
+                    let path = assignment.input["path"].as_str().unwrap().to_owned();
+                    this.changed.lock().unwrap().push(path.clone());
+                    let hook = this.hook.lock().unwrap().clone();
+                    match hook {
+                        Some((after, Hook::Change(other, content))) if after == path => {
+                            let workspace = assignment.input["worktree_id"].as_str().unwrap();
+                            this.set(workspace, &other, &content);
+                        }
+                        Some((after, Hook::Silent)) if after == path => continue,
+                        _ => {}
+                    }
+                }
+                let (status, output, error) = match answer {
                     Ok(output) => (protocol::Status::Succeeded, Some(output), None),
                     Err((code, message)) => (
                         protocol::Status::Failed,
@@ -3595,10 +3636,19 @@ impl Memory {
                 files.insert(path, content);
                 Ok(answer)
             }
-            protocol::tool::DELETE => files
-                .remove(&path)
-                .map(|_| json!({"path":path,"deleted":true,"type":"file"}))
-                .ok_or_else(missing),
+            protocol::tool::DELETE => {
+                let actual = files.get(&path).map(|bytes| sha(bytes));
+                if let (Some(expected), Some(actual)) = (input["expected_sha256"].as_str(), &actual)
+                {
+                    if expected != actual {
+                        return Err(("conflict", "The file changed".into()));
+                    }
+                }
+                files
+                    .remove(&path)
+                    .map(|_| json!({"path":path,"deleted":true,"type":"file"}))
+                    .ok_or_else(missing)
+            }
             protocol::tool::READ_MANY => {
                 let items: Vec<Value> = paths()
                     .iter()
@@ -6391,4 +6441,504 @@ async fn o1_cancel_between_step_record_and_dispatch_is_not_lost() {
     assert_eq!(rows[0].0, 0);
     assert_eq!(rows[0].1, "cancelled");
     server.close().await;
+}
+
+// ------------------------------------------------------------------ O2/O3 bulk files
+
+fn sha(bytes: &[u8]) -> String {
+    protocol::sha256_hex(bytes)
+}
+
+fn f(n: usize) -> String {
+    format!("src/f{n}.py")
+}
+
+fn f_content(n: usize) -> String {
+    format!("VALUE_{n} = {n}\nprint(VALUE_{n})\n")
+}
+
+/// A repository with `src/f0.py` … `src/f19.py` and a 50-line `docs/long.md`, its owner's client,
+/// and a sandbox workspace on an in-memory runner with those files.
+async fn bulk_workspace() -> (Server, Http, Repo, Mcp, Memory, String) {
+    let (server, http) = start().await;
+    let (repo, client) = blocking({
+        let http = http.clone();
+        move || {
+            let repo = http.new_repo();
+            let mut owned: Vec<(String, Vec<u8>)> =
+                (0..20).map(|n| (f(n), f_content(n).into_bytes())).collect();
+            let long: String = (1..=50)
+                .map(|n| format!("line {n:02} of the long file\n"))
+                .collect();
+            owned.push(("docs/long.md".into(), long.into_bytes()));
+            let files: Vec<(&str, &[u8])> = owned
+                .iter()
+                .map(|(path, content)| (path.as_str(), content.as_slice()))
+                .collect();
+            common::push1(&repo, "main", None, "bulk", &files);
+            let client = owner(&http, &repo);
+            (repo, client)
+        }
+    })
+    .await;
+    let (fake, memory) = memory_runner(&http, &repo.owner, &repo.key, 1, &S3_CAPABILITIES).await;
+    status(&client, &fake.id, "online").await;
+    let id = from_main(&client, &fake.id, "python", "none").await;
+    (server, http, repo, client, memory, id)
+}
+
+/// The raw MCP answer of a call.
+async fn raw(client: &Mcp, name: &'static str, arguments: Value) -> Value {
+    let client = client.clone();
+    blocking(move || client.result(name, arguments)).await
+}
+
+#[tokio::test]
+async fn o2_ten_files_and_partial_reads_come_in_one_call() {
+    let (_server, _http, _repo, client, _memory, id) = bulk_workspace().await;
+
+    // Ten files, one call: content, hash and size per file, in the order asked.
+    let ten: Vec<Value> = (0..10).map(|n| json!({"path":f(n)})).collect();
+    let answer = raw(
+        &client,
+        "read_workspace_files",
+        json!({"workspaceId":id,"files":ten}),
+    )
+    .await;
+    let result = &answer["result"];
+    assert_eq!(result["isError"], false, "{answer}");
+    let read = &result["structuredContent"];
+    let files = read["files"].as_array().unwrap();
+    assert_eq!(files.len(), 10);
+    for (n, item) in files.iter().enumerate() {
+        let content = f_content(n);
+        assert_eq!(item["path"], f(n));
+        assert_eq!(item["status"], "ok");
+        assert_eq!(item["content"], content);
+        assert_eq!(item["hash"], sha(content.as_bytes()));
+        assert_eq!(item["size"], content.len());
+    }
+    assert_eq!(read["truncated"], false);
+    // The text the model reads: one header line per file, content unescaped.
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with(&format!("workspace {id}\n--- src/f0.py")),
+        "{text}"
+    );
+    assert!(text.contains("VALUE_9 = 9\nprint(VALUE_9)\n"));
+    evidence("read_workspace_files: ten files", text.len());
+
+    // Mixed: missing, already known, a line range, a byte range in a sandbox.
+    let known = sha(f_content(1).as_bytes());
+    let mixed = client
+        .call(
+            "read_workspace_files",
+            json!({"workspaceId":id,"files":[{"path":f(0)},{"path":"src/missing.py"},
+                {"path":f(1),"knownHash":known},{"path":"docs/long.md","startLine":10,"endLine":12},
+                {"path":f(2),"offset":0,"length":4}]}),
+        )
+        .await;
+    let items = mixed["files"].as_array().unwrap();
+    assert_eq!(items[0]["status"], "ok");
+    assert_eq!(
+        (items[1]["status"].clone(), items[1]["error"].clone()),
+        (json!("error"), json!("file_not_found"))
+    );
+    assert_eq!(items[2]["status"], "unchanged");
+    assert!(items[2].get("content").is_none());
+    assert_eq!(
+        items[3]["content"],
+        "line 10 of the long file\nline 11 of the long file\nline 12 of the long file\n"
+    );
+    assert_eq!(
+        (
+            items[3]["startLine"].clone(),
+            items[3]["endLine"].clone(),
+            items[3]["totalLines"].clone()
+        ),
+        (json!(10), json!(12), json!(50))
+    );
+    assert_eq!(items[4]["error"], "not_native");
+    evidence("read_workspace_files: mixed", &mixed);
+
+    // A budget: the long file is cut at a whole line, what follows is omitted, not dropped silently.
+    let cut = client
+        .call(
+            "read_workspace_files",
+            json!({"workspaceId":id,"maxBytes":1000,"files":[{"path":"docs/long.md"},{"path":f(0)}]}),
+        )
+        .await;
+    let long = &cut["files"][0];
+    assert_eq!(long["truncated"], true);
+    assert_eq!(long["startLine"], 1);
+    let end = long["endLine"].as_u64().unwrap();
+    assert!((30..50).contains(&end), "{cut}");
+    assert!(long["content"].as_str().unwrap().len() <= 1000);
+    assert!(long["content"].as_str().unwrap().ends_with('\n'));
+    assert_eq!(cut["files"][1]["status"], "omitted");
+    assert_eq!(cut["omitted"], json!([f(0)]));
+    assert_eq!(cut["truncated"], true);
+
+    // Bounds: 21 files and a tiny budget are refused before the runner is asked.
+    let many: Vec<Value> = (0..21).map(|n| json!({"path":f(n % 20)})).collect();
+    let refused = raw(
+        &client,
+        "read_workspace_files",
+        json!({"workspaceId":id,"files":many}),
+    )
+    .await;
+    assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    let tiny = raw(
+        &client,
+        "read_workspace_files",
+        json!({"workspaceId":id,"maxBytes":10,"files":[{"path":f(0)}]}),
+    )
+    .await;
+    assert_eq!(tiny["error"]["code"], -32602, "{tiny}");
+    assert_eq!(
+        client
+            .refused(
+                "read_workspace_files",
+                json!({"workspaceId":id,"files":[{"path":"../etc/passwd"}]})
+            )
+            .await,
+        "invalid_path"
+    );
+}
+
+#[tokio::test]
+async fn o3_changes_are_checked_together_applied_in_order_and_reported() {
+    let (server, http, repo, client, memory, id) = bulk_workspace().await;
+    let hash = |n: usize| sha(f_content(n).as_bytes());
+    let before = memory.files(&id);
+    let apply = |arguments: Value| {
+        let (client, id) = (client.clone(), id.clone());
+        async move {
+            let mut request = json!({"workspaceId":id});
+            for (key, value) in arguments.as_object().unwrap() {
+                request[key] = value.clone();
+            }
+            raw(&client, "apply_workspace_changes", request).await["result"].clone()
+        }
+    };
+
+    // 1. One stale hash refuses everything: nothing changes, the reason and current hash come back.
+    let stale = "0".repeat(64);
+    let refused = apply(json!({"operations":[
+        {"op":"create","path":"new/a.py","content":"A = 1\n"},
+        {"op":"write","path":f(0),"content":"x\n","expectedHash":stale},
+        {"op":"delete","path":f(1),"expectedHash":hash(1)}]}))
+    .await;
+    assert_eq!(refused["isError"], true);
+    let body = &refused["structuredContent"];
+    assert_eq!(body["status"], "refused", "{body}");
+    assert_eq!(body["operations"][0]["status"], "valid");
+    assert_eq!(body["operations"][1]["status"], "refused");
+    assert_eq!(body["operations"][1]["error"], "conflict");
+    assert_eq!(body["operations"][1]["currentHash"], hash(0));
+    assert_eq!(memory.files(&id), before, "a refused request changed files");
+    evidence("apply_workspace_changes: refused", body);
+
+    // Content-anchored checks fail before anything is written, too.
+    for (operation, code) in [
+        (
+            json!({"op":"edit","path":f(2),"edits":[{"oldText":"nowhere","newText":"x"}]}),
+            "edit_not_found",
+        ),
+        (
+            json!({"op":"patch","path":f(2),"patch":"@@ -1 +1 @@\n-VALUE_9 = 9\n+X\n"}),
+            "patch_does_not_apply",
+        ),
+        (
+            json!({"op":"create","path":f(3),"content":"x"}),
+            "already_exists",
+        ),
+        (
+            json!({"op":"write","path":"src/none.py","content":"x","expectedHash":stale}),
+            "file_not_found",
+        ),
+    ] {
+        let result = apply(
+            json!({"operations":[{"op":"create","path":"new/b.py","content":"b"}, operation]}),
+        )
+        .await;
+        assert_eq!(
+            result["structuredContent"]["operations"][1]["error"], code,
+            "{result}"
+        );
+        assert_eq!(memory.files(&id), before);
+    }
+
+    // 2. A dry run checks against the files now and changes nothing.
+    let operations = json!([
+        {"op":"create","path":"new/a.py","content":"A = 1\n"},
+        {"op":"create","path":"new/empty.txt","content":""},
+        {"op":"write","path":f(0),"content":"VALUE_0 = 100\n","expectedHash":hash(0)},
+        {"op":"edit","path":f(1),"edits":[{"oldText":"= 1\n","newText":"= 11\n"}],"expectedHash":hash(1)},
+        {"op":"patch","path":f(2),"patch":"--- a/src/f2.py\n+++ b/src/f2.py\n@@ -1,2 +1,2 @@\n-VALUE_2 = 2\n+VALUE_2 = 22\n print(VALUE_2)\n"},
+        {"op":"delete","path":f(3),"expectedHash":hash(3)}]);
+    let dry = apply(json!({"operations":operations,"dryRun":true})).await;
+    assert_eq!(dry["isError"], false, "{dry}");
+    assert_eq!(dry["structuredContent"]["status"], "validated");
+    assert_eq!(dry["structuredContent"]["summary"]["created"], 2);
+    assert_eq!(memory.files(&id), before, "a dry run changed files");
+    let planned = dry["structuredContent"]["operations"].clone();
+
+    // 3. Applied in order with one call; each result hash is the file's.
+    let applied = apply(json!({"operations":operations,"idempotencyKey":"o3-apply-1"})).await;
+    assert_eq!(applied["isError"], false, "{applied}");
+    let body = applied["structuredContent"].clone();
+    assert_eq!(body["status"], "applied");
+    assert_eq!(body["atomic"], false);
+    assert_eq!(
+        body["summary"],
+        json!({"created":2,"modified":3,"deleted":1,"moved":0,"applied":6,"failed":0,"unknown":0,"notApplied":0})
+    );
+    let after = memory.files(&id);
+    assert_eq!(after["new/a.py"], b"A = 1\n");
+    assert_eq!(after["new/empty.txt"], b"");
+    assert_eq!(after[&f(0)], b"VALUE_0 = 100\n");
+    assert_eq!(after[&f(1)], b"VALUE_1 = 11\nprint(VALUE_1)\n");
+    assert_eq!(after[&f(2)], b"VALUE_2 = 22\nprint(VALUE_2)\n");
+    assert!(!after.contains_key(&f(3)));
+    for (index, path) in [(0, "new/a.py"), (1, "new/empty.txt")].into_iter().chain([
+        (2, "src/f0.py"),
+        (3, "src/f1.py"),
+        (4, "src/f2.py"),
+    ]) {
+        assert_eq!(
+            body["operations"][index]["hash"],
+            sha(&after[path]),
+            "{path}"
+        );
+        assert_eq!(
+            body["operations"][index]["hash"], planned[index]["plannedHash"],
+            "dry run predicted {path}"
+        );
+    }
+    assert_eq!(body["operations"][2]["previousHash"], hash(0));
+    assert_eq!(body["operations"][5]["hash"], Value::Null);
+    evidence("apply_workspace_changes: applied", &body);
+
+    // The audit keeps what a history view needs (request, paths, statuses, hashes, duration) for
+    // the refused and the applied request, and never content, edits or patches. Dry runs: nothing.
+    let events: Vec<(Value, i64)> = sqlx::query_as(
+        "SELECT details,repository_id FROM fullrepo_audit_events
+         WHERE action='workspace.files.apply' AND target=$1 ORDER BY id",
+    )
+    .bind(&id)
+    .fetch_all(&server.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(events.len(), 6, "1 refused + 4 content refusals + 1 applied: {events:?}");
+    let (first, _) = &events[0];
+    assert_eq!(first["status"], "refused");
+    assert_eq!(first["operations"][1]["error"], "conflict");
+    let (event, repository) = &events[5];
+    assert_eq!(event["requestId"], body["requestId"]);
+    assert!(event["requestId"].as_str().unwrap().starts_with("wch_"));
+    assert!(*repository > 0);
+    assert_eq!(event["workspaceId"], id);
+    assert_eq!(event["status"], "applied");
+    assert_eq!(event["idempotent"], true);
+    assert!(event["durationMs"].is_u64());
+    assert_eq!(event["summary"], body["summary"]);
+    assert_eq!(
+        event["operations"][4],
+        json!({"index":4,"op":"patch","path":"src/f2.py","status":"applied",
+            "previousHash":body["operations"][4]["previousHash"],"hash":body["operations"][4]["hash"]})
+    );
+    let text = json!(events).to_string();
+    for secret in ["A = 1", "VALUE_0 = 100", "= 11", "@@", "o3-apply-1"] {
+        assert!(!text.contains(secret), "{secret} in the audit");
+    }
+
+    // 4. The same request again: the first answer, nothing changed again.
+    let written = memory.changed.lock().unwrap().len();
+    let again = apply(json!({"operations":operations,"idempotencyKey":"o3-apply-1"})).await;
+    assert_eq!(again["structuredContent"]["replayed"], true);
+    assert_eq!(again["structuredContent"]["operations"], body["operations"]);
+    assert_eq!(memory.changed.lock().unwrap().len(), written);
+    assert_eq!(memory.files(&id), after);
+    // The key with other changes is refused; without a key the hashes still refuse a repeat.
+    let reused = apply(json!({"operations":[{"op":"create","path":"x.txt","content":"x"}],"idempotencyKey":"o3-apply-1"})).await;
+    assert_eq!(
+        reused["structuredContent"]["error"],
+        "idempotency_key_reused"
+    );
+    let blind = apply(json!({"operations":operations})).await;
+    assert_eq!(blind["structuredContent"]["status"], "refused");
+    assert_eq!(memory.files(&id), after);
+
+    // 5. Contradictions and moves where the runner cannot move are refused as a whole.
+    let conflicting = apply(json!({"operations":[
+        {"op":"create","path":"c.txt","content":"1"},{"op":"create","path":"C.txt","content":"2"}]})).await;
+    assert_eq!(
+        conflicting["structuredContent"]["error"],
+        "conflicting_operations"
+    );
+    let moved = apply(json!({"operations":[
+        {"op":"move","path":"new/a.py","to":"new/b.py","expectedHash":sha(b"A = 1\n")}]}))
+    .await;
+    assert_eq!(
+        moved["structuredContent"]["error"], "runner_unsupported",
+        "{moved}"
+    );
+    assert!(
+        moved["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Nothing was changed"),
+        "{moved}"
+    );
+    assert_eq!(memory.files(&id), after);
+
+    // 6. Someone else's workspace stays invisible, even with full repository rights.
+    let (_, stranger) = blocking({
+        let (http, repo) = (http.clone(), repo.clone());
+        move || member(&http, &repo)
+    })
+    .await;
+    assert_eq!(
+        stranger
+            .refused(
+                "read_workspace_files",
+                json!({"workspaceId":id,"files":[{"path":f(0)}]})
+            )
+            .await,
+        "workspace_not_found"
+    );
+    assert_eq!(
+        stranger
+            .refused(
+                "apply_workspace_changes",
+                json!({"workspaceId":id,"operations":[{"op":"create","path":"evil.txt","content":"x"}]})
+            )
+            .await,
+        "workspace_not_found"
+    );
+    assert_eq!(memory.files(&id), after);
+
+    // 7. The single-file tools agree with the bulk ones.
+    let single = client
+        .call(
+            "read_workspace_file",
+            json!({"workspaceId":id,"path":"new/a.py"}),
+        )
+        .await;
+    assert_eq!(single["hash"], body["operations"][0]["hash"]);
+    let edited = client
+        .call(
+            "edit_workspace_file",
+            json!({"workspaceId":id,"path":"new/a.py","expectedHash":body["operations"][0]["hash"],
+                "edits":[{"oldText":"A = 1","newText":"A = 2"}]}),
+        )
+        .await;
+    let known = client
+        .call(
+            "read_workspace_files",
+            json!({"workspaceId":id,"files":[{"path":"new/a.py","knownHash":edited["hash"]}]}),
+        )
+        .await;
+    assert_eq!(known["files"][0]["status"], "unchanged");
+}
+
+#[tokio::test]
+async fn o3_a_concurrent_change_stops_the_request_and_is_never_overwritten() {
+    let (_server, _http, _repo, client, memory, id) = bulk_workspace().await;
+    let hash = |n: usize| sha(f_content(n).as_bytes());
+
+    // Right after f1 is written, someone else edits f3: f3's write is refused, f5's never sent.
+    *memory.hook.lock().unwrap() = Some((f(1), Hook::Change(f(3), b"user edit\n".to_vec())));
+    let partial = raw(
+        &client,
+        "apply_workspace_changes",
+        json!({"workspaceId":id,"operations":[
+            {"op":"write","path":f(1),"content":"one\n","expectedHash":hash(1)},
+            {"op":"write","path":f(3),"content":"three\n","expectedHash":hash(3)},
+            {"op":"write","path":f(5),"content":"five\n","expectedHash":hash(5)}]}),
+    )
+    .await;
+    let result = &partial["result"];
+    assert_eq!(result["isError"], true);
+    let body = &result["structuredContent"];
+    assert_eq!(body["status"], "partial", "{body}");
+    let statuses: Vec<&str> = body["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|operation| operation["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(statuses, ["applied", "failed", "not_applied"]);
+    assert_eq!(body["operations"][1]["error"], "conflict");
+    let files = memory.files(&id);
+    assert_eq!(files[&f(1)], b"one\n");
+    assert_eq!(
+        files[&f(3)],
+        b"user edit\n",
+        "the user's change was overwritten"
+    );
+    assert_eq!(files[&f(5)], f_content(5).as_bytes());
+    evidence("apply_workspace_changes: concurrent change", body);
+
+    // The runner makes a change but its answer never comes: checked by reading, never sent again.
+    *memory.hook.lock().unwrap() = Some((f(6), Hook::Silent));
+    let started = std::time::Instant::now();
+    let request = json!({"workspaceId":id,"idempotencyKey":"o3-silent","operations":[
+        {"op":"write","path":f(5),"content":"five\n","expectedHash":hash(5)},
+        {"op":"write","path":f(6),"content":"six\n","expectedHash":hash(6)},
+        {"op":"write","path":f(7),"content":"seven\n","expectedHash":hash(7)}]});
+    let silent = raw(&client, "apply_workspace_changes", request.clone()).await;
+    let elapsed = started.elapsed();
+    let body = silent["result"]["structuredContent"].clone();
+    assert_eq!(body["status"], "partial", "{silent}");
+    let second = &body["operations"][1];
+    assert_eq!(
+        (
+            second["status"].clone(),
+            second["error"].clone(),
+            second["verified"].clone()
+        ),
+        (json!("applied"), json!("runner_timeout"), json!(true))
+    );
+    assert_eq!(body["operations"][2]["status"], "not_applied");
+    assert!(
+        elapsed < Duration::from_secs(30),
+        "the answer must come within the MCP call time: {elapsed:?}"
+    );
+    *memory.hook.lock().unwrap() = None;
+    let replayed = raw(&client, "apply_workspace_changes", request).await;
+    assert_eq!(replayed["result"]["structuredContent"]["replayed"], true);
+    let writes = memory.changed.lock().unwrap().clone();
+    assert_eq!(
+        writes.iter().filter(|path| **path == f(6)).count(),
+        1,
+        "{writes:?}"
+    );
+    assert_eq!(memory.files(&id)[&f(7)], f_content(7).as_bytes());
+    evidence("apply_workspace_changes: unanswered write", &body);
+
+    // Unanswered and not (yet) made: the runner may still finish it, so it is unknown, not
+    // "not applied", and nothing is sent again.
+    *memory.hook.lock().unwrap() = Some((f(8), Hook::Stall));
+    let stalled = raw(
+        &client,
+        "apply_workspace_changes",
+        json!({"workspaceId":id,"operations":[
+            {"op":"write","path":f(8),"content":"eight
+","expectedHash":hash(8)},
+            {"op":"write","path":f(9),"content":"nine
+","expectedHash":hash(9)}]}),
+    )
+    .await;
+    let body = &stalled["result"]["structuredContent"];
+    assert_eq!(stalled["result"]["isError"], true);
+    assert_eq!(body["status"], "unknown", "{stalled}");
+    assert_eq!(body["operations"][0]["status"], "unknown");
+    assert_eq!(body["operations"][0]["verified"], false);
+    assert!(body["operations"][0]["message"].as_str().unwrap().contains("may still finish"));
+    assert_eq!(body["operations"][1]["status"], "not_applied");
+    assert_eq!(memory.files(&id)[&f(8)], f_content(8).as_bytes());
+    assert!(!memory.changed.lock().unwrap().contains(&f(8)));
+    evidence("apply_workspace_changes: unanswered, not made", body);
 }

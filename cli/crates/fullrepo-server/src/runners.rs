@@ -1643,6 +1643,13 @@ pub async fn retain(state: &AppState, force: bool) -> sqlx::Result<()> {
     .bind(days)
     .execute(&state.pool)
     .await?;
+    sqlx::query(&format!(
+        "DELETE FROM fullrepo_workspace_changes WHERE created_at < {before}"
+    ))
+    .bind(now())
+    .bind(days)
+    .execute(&state.pool)
+    .await?;
     sqlx::query("DELETE FROM fullrepo_runner_enrollments WHERE expires_at < $1 - interval '1 day'")
         .bind(now())
         .execute(&state.pool)

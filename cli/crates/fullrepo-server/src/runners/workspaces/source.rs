@@ -196,13 +196,19 @@ pub(super) async fn materialize(
     Ok(json!({"files":files.len(),"bytes":total}))
 }
 
-/// Whole files of the workspace, each with the hash of the content returned.
-async fn read_contents(
+/// A file's content and the hash of that content, or why the runner could not read it.
+pub(super) type FileRead = std::result::Result<(Vec<u8>, String), JobError>;
+
+/// Whole files of the workspace (up to [`BATCH_BYTES`] each) in the order asked, through
+/// `fs.read_many` in as few runner calls as fit; a file that cannot be read does not stop the
+/// others (O2/O3). `seconds`: each runner call's limit.
+pub(super) async fn read_each(
     state: &AppState,
     workspace: &Workspace,
     paths: &[String],
-) -> Result<BTreeMap<String, (Vec<u8>, String)>> {
-    let mut contents = BTreeMap::new();
+    seconds: i64,
+) -> Result<Vec<FileRead>> {
+    let mut contents = Vec::with_capacity(paths.len());
     let mut rest = paths;
     while !rest.is_empty() {
         let answer = state
@@ -212,7 +218,7 @@ async fn read_contents(
                 &workspace.id,
                 tool::READ_MANY,
                 json!({"worktree_id":workspace.id,"paths":rest}),
-                JOB_SECONDS,
+                seconds,
             )
             .await
             .map_err(refusal)?;
@@ -226,7 +232,8 @@ async fn read_contents(
         for (item, path) in items.iter().zip(rest) {
             if let Some(code) = item["error"].as_str() {
                 let message = format!("{path}: {}", item["message"].as_str().unwrap_or_default());
-                return Err(refusal(JobError::new(code, message)));
+                contents.push(Err(JobError::new(code, message)));
+                continue;
             }
             let bytes = STANDARD
                 .decode(item["content"].as_str().unwrap_or_default())
@@ -238,10 +245,28 @@ async fn read_contents(
                         "The runner sent an invalid file",
                     ))
                 })?;
+            // Computed here: the hash always belongs to the content returned.
             let hash = sha256_hex(&bytes);
-            contents.insert(path.clone(), (bytes, hash));
+            contents.push(Ok((bytes, hash)));
         }
         rest = &rest[items.len()..];
+    }
+    Ok(contents)
+}
+
+/// Whole files of the workspace, each with the hash of the content returned; any file that
+/// cannot be read fails the whole read.
+async fn read_contents(
+    state: &AppState,
+    workspace: &Workspace,
+    paths: &[String],
+) -> Result<BTreeMap<String, (Vec<u8>, String)>> {
+    let mut contents = BTreeMap::new();
+    for (path, read) in paths
+        .iter()
+        .zip(read_each(state, workspace, paths, JOB_SECONDS).await?)
+    {
+        contents.insert(path.clone(), read.map_err(refusal)?);
     }
     Ok(contents)
 }

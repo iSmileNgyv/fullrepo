@@ -294,7 +294,7 @@ pub(super) async fn check_exec(
 }
 
 /// Text when the bytes are UTF-8 (known credential shapes replaced, as in logs), Base64 otherwise.
-fn content(mut value: Value) -> Value {
+pub(super) fn content(mut value: Value) -> Value {
     let bytes = value["content"]
         .as_str()
         .and_then(|text| STANDARD.decode(text).ok())
