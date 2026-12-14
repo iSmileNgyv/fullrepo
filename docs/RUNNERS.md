@@ -267,3 +267,19 @@ cancellation and recovery. Nothing changes for runners or agents: steps arrive a
 | Storage | Commands are stored with known credential shapes replaced; env values never; batches follow `retention-days` |
 | Not supported | Parallel steps, `pty`, per-step `network: registries`, conditions or variables |
 
+### Bulk file operations (O2/O3)
+
+`read_workspace_files` reads up to 20 files in one call through the runner's existing `fs.read_many` (plus `fs.hash`
+for `knownHash` and, on native devices, `fs.read_range` for byte ranges). `apply_workspace_changes` changes up to 50
+files in one call (details and guarantees: [optimization/O2-O3-REPORT.md](optimization/O2-O3-REPORT.md)).
+
+| Rule | Behaviour |
+| --- | --- |
+| Checks first | Request shape, paths, one operation per file (case-insensitive, no file inside another's path), repository push permission, task-token workspace ownership, native project `write` flag, runner capabilities, then one `fs.hash` of every path and one `fs.read_many` of every edited or patched file. Any problem: nothing is changed, `status: refused` |
+| Apply | In order, one runner job per operation (`fs.write`/`fs.delete`/`fs.move`), each with the hash just checked (`""` for create): a file changed meanwhile is never overwritten |
+| Not atomic | The first failure stops the request; earlier operations stay applied, later ones are `not_applied`; nothing is rolled back |
+| No retry | An operation whose answer never came is checked read-only (`fs.hash`): `applied`, `not_applied` or `unknown`. It is never sent again |
+| Idempotency | With `idempotencyKey`, the result (paths, hashes, statuses; no content) is kept in `fullrepo_workspace_changes`; a repeat returns it. Follows `retention-days` |
+| Time | The whole call ends within 26 s, inside the MCP call timeout; operations not started by then are `not_applied` |
+| Move | Needs the optional runner capability `fs.move` (native agents from this release). Sandbox runners and older agents: `409 runner_unsupported`, nothing changed, no copy-and-delete fallback |
+

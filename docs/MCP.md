@@ -74,6 +74,8 @@ olunur, əmrlər işlədilir, dəyişikliklər `commit_files` ilə eyni yoxlamal
 | `edit_workspace_file` | `repo`, `workspaceId`, `path`, `edits` (`oldText` → `newText`, dəqiq bir dəfə), `expectedHash?` | Kiçik dəyişiklik bütöv fayl göndərmədən; fayl arada dəyişibsə `conflict`. |
 | `write_workspace_file` | `repo`, `workspaceId`, `path`, `content`, `expectedHash?` | Faylı yaradır və ya bütöv əvəz edir. |
 | `delete_workspace_file` | `repo`, `workspaceId`, `path`, `expectedHash?` | Bir faylı və ya link-i silir (link-in hədəfini yox); qovluq yox. |
+| `read_workspace_files` (O2/O3) | `repo`, `workspaceId`, `files` (1-20: `path`, `startLine?`/`endLine?` və ya native-də `offset?`/`length?` ≤ 128 KiB, `knownHash?`), `maxBytes?` | Bir çağırışla bir neçə fayl. Hər element: `status` `ok` (`content`, `hash`, `size`), `unchanged` (`knownHash` hələ keçərlidir, məzmun yox), `error` (`file_not_found`, `symlink_refused`, `not_a_file`, `not_native`...; digərləri yenə gəlir) və ya `omitted`. Məzmun cəmi `maxBytes`-da bütöv sətirdə kəsilir (`truncated`, `endLine`), qalanları `omitted`. Yalnız oxuyur (`readOnlyHint`). |
+| `apply_workspace_changes` (O2/O3) | `repo`, `workspaceId`, `operations` (1-50: `op` `create`/`write`/`edit`/`patch`/`delete`/`move`, `path`, `content?`, `edits?`, `patch?`, `to?`, `expectedHash?`), `dryRun?`, `idempotencyKey?` | Bir çağırışla, bir təsdiqlə bir neçə fayl dəyişikliyi. Əvvəl hamısı yoxlanır (path-lar, bir fayla bir əməliyyat, link-lər, icazələr, hər hash, hər edit və patch): bir problem varsa heç nə dəyişmir, `status: refused`, səbəb hər əməliyyatda. `dryRun` yalnız yoxlayır. Sonra ardıcıl tətbiq olunur, hər biri yalnız faylın hash-i hələ yoxlanılan kimidirsə. **Atomik deyil**: bir əməliyyat uğursuz olarsa qalanları tətbiq olunmur, heç nə geri qaytarılmır, hər əməliyyatın `status`-u (`applied`, `failed`, `unknown`, `not_applied`) dəqiq deyir. `write`, `delete`, `move` üçün `expectedHash` məcburidir. `move` yalnız `fs.move` bildirən native agentlə (köhnə agent və sandbox: `runner_unsupported`). Eyni `idempotencyKey` ilə təkrar ilk cavabı qaytarır, heç nəyi təkrar dəyişmir. |
 | `start_execution` | `repo`, `workspaceId`, `command`, `workingDirectory?`, `env?`, `timeoutSeconds?` (1-600), `network?`, `maxOutputBytes?`, `waitSeconds?` (0-20), `idempotencyKey?` | Əmri başladır. `waitSeconds` olmadan dərhal `id` ilə qayıdır; `waitSeconds` ilə əmr bu müddətdə bitərsə nəticəni (`exitCode`, `logTail`) eyni çağırışda qaytarır, bitməzsə `id` və `running` (əmr dayandırılmır). `env` dəyərləri saxlanmır (yalnız adları). `network: registries` yalnız belə yaradılmış workspace-də, icazəli registry-lərə HTTPS. |
 | `get_execution` | `repo`, `executionId`, `waitSeconds?` (0-20) | Status, `exitCode`, son çıxış, `networkUsage`. |
 | `get_execution_logs` | `repo`, `executionId`, `stream?` (`stdout`/`stderr`), `after?`, `limit?` | Çıxış hissələrlə; `nextAfter` ilə davam. |
@@ -86,7 +88,8 @@ olunur, əmrlər işlədilir, dəyişikliklər `commit_files` ilə eyni yoxlamal
 | `get_image_probe` | `seed` | Klientin alətdən qayıdan şəkli görüb-görmədiyini yoxlayır. |
 
 Bir neçə əmr (yoxlama, build, test, təmizlik) üçün `run_batch`: bir çağırış, bir təsdiq. Qısa tək əmr üçün
-`start_execution {waitSeconds}`: bir çağırış.
+`start_execution {waitSeconds}`: bir çağırış. Bir neçə fayl üçün `read_workspace_files` və
+`apply_workspace_changes`: hər biri bir çağırış (təfərrüat: [optimization/O2-O3-REPORT.md](optimization/O2-O3-REPORT.md)).
 
 Tipik axın: `list_runners` → `create_branch` → `create_workspace {ref}` → `search_workspace`/`read_workspace_file` →
 `start_execution` (testlər) → `get_execution {waitSeconds}` / `get_execution_logs {stream: "stderr"}` →
