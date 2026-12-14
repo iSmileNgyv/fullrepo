@@ -1,0 +1,62 @@
+[
+ {
+  "files": 10,
+  "variant": "single",
+  "readCalls": 10,
+  "writeCalls": 10,
+  "readRequestBytes": 2090,
+  "readResponseBytes": 25740,
+  "writeRequestBytes": 3770,
+  "writeResponseBytes": 5220,
+  "confirmationsExpected": 10,
+  "correct": true,
+  "readMsMedian": 144.8,
+  "writeMsMedian": 214.7,
+  "runs": 5
+ },
+ {
+  "files": 10,
+  "variant": "bulk",
+  "readCalls": 1,
+  "writeCalls": 1,
+  "readRequestBytes": 411,
+  "readResponseBytes": 24445,
+  "writeRequestBytes": 2229,
+  "writeResponseBytes": 5858,
+  "confirmationsExpected": 1,
+  "correct": true,
+  "readMsMedian": 24.1,
+  "writeMsMedian": 129.6,
+  "runs": 5
+ },
+ {
+  "files": 20,
+  "variant": "single",
+  "readCalls": 20,
+  "writeCalls": 20,
+  "readRequestBytes": 4190,
+  "readResponseBytes": 53900,
+  "writeRequestBytes": 7610,
+  "writeResponseBytes": 10460,
+  "confirmationsExpected": 20,
+  "correct": true,
+  "readMsMedian": 400.7,
+  "writeMsMedian": 569.4,
+  "runs": 5
+ },
+ {
+  "files": 20,
+  "variant": "bulk",
+  "readCalls": 1,
+  "writeCalls": 1,
+  "readRequestBytes": 631,
+  "readResponseBytes": 51055,
+  "writeRequestBytes": 4299,
+  "writeResponseBytes": 11078,
+  "confirmationsExpected": 1,
+  "correct": true,
+  "readMsMedian": 29.2,
+  "writeMsMedian": 219.7,
+  "runs": 5
+ }
+]
