@@ -79,7 +79,11 @@ pub mod tool {
     /// S4, native runners only: one browser operation in the session's browser (`action` and its
     /// arguments, see `native::browser`).
     pub const BROWSER: &str = "browser.op";
-    pub const NATIVE: [&str; 4] = [INPUT, READ_RANGE, OUTPUT, BROWSER];
+    /// O2/O3, native runners only: renames one file to a path that must not exist (`path`, `to`,
+    /// `expected_sha256`). Optional: the server refuses moves on a runner that did not report it,
+    /// and never falls back to copying.
+    pub const MOVE: &str = "fs.move";
+    pub const NATIVE: [&str; 5] = [INPUT, READ_RANGE, OUTPUT, BROWSER, MOVE];
 }
 
 /// Capabilities of a native runner (S3.1): `backend:native` and one `project:` entry per shared

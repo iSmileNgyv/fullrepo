@@ -475,7 +475,10 @@ impl Native {
     pub fn files(&self, tool_name: &str, input: &Value) -> Result<Value, JobError> {
         let id = input["worktree_id"].as_str().unwrap_or_default();
         let (_, project) = self.session(id)?;
-        let writes = matches!(tool_name, tool::WRITE | tool::DELETE | tool::UNPACK);
+        let writes = matches!(
+            tool_name,
+            tool::WRITE | tool::DELETE | tool::UNPACK | tool::MOVE
+        );
         if writes && !project.write {
             return Err(JobError::new(
                 "not_authorized",
@@ -1241,6 +1244,7 @@ pub fn helper_request(tool_name: &str, input: &Value) -> Result<Value, JobError>
             pick("write", &["path", "content", "expected_sha256"])
         }
         tool::DELETE => pick("delete", &["path", "expected_sha256"]),
+        tool::MOVE => pick("move", &["path", "to", "expected_sha256"]),
         tool::LIST => pick("list", &["path", "depth", "max_entries"]),
         tool::SEARCH => pick(
             "search",
