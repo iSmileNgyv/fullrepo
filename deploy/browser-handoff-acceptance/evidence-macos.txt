@@ -1,0 +1,36 @@
+# Browser handoff acceptance: ProcuraX sign-in by the owner (macOS 27 arm64, this Mac)
+# cargo test -p fullrepo-server --test native -- browser_handoff_acceptance
+#   FULLREPO_HANDOFF_ACCEPTANCE_URL=https://procurax.iso.com.az/
+#   FULLREPO_HANDOFF_ACCEPTANCE_ORIGINS='https://procurax.iso.com.az https://auth.iso.com.az'  FULLREPO_HANDOFF_ACCEPTANCE_SIGN_IN='Daxil ol'
+# Local FullRepo server (branch feat/browser-handoff), real agent code and Playwright Chromium, a fresh read-only
+# browser-only project; real ProcuraX and Keycloak, read only (sign-in and reading pages). Not production FullRepo.
+# Evidence holds no page content: origin + path, title, counts and check results.
+
+## Run 2, 2026-12-15T17:21Z, strict credential checks: PASSED
+
+[evidence] project: {"name":"browser-handoff","repository":"re81f6b82106844e49e93f97dbe030bfb","write":false,"exec":false,"pty":false,"browser":true}
+[evidence] 1. AI opened: https://procurax.iso.com.az/signin (title String("ProcuraX"))
+[evidence] 1. AI followed the sign-in button to: https://auth.iso.com.az/realms/iso/protocol/openid-connect/auth (title String("ISO · Giriş"))
+[evidence] 2. handoff requested: {"handoff":"waiting","handoffId":"hof_04ae58cba70944729277cd1a6aac3a4c","origin":"https://auth.iso.com.az","reason":"Acceptance test of the browser handoff: sign in, then press Resume AI in the other tab.","startedAt":"2026-12-15T17:21:28.444Z","expiresAt":"2026-12-15T17:36:28.444Z"}
+>>> Sign in in the window that opened, then press Resume AI (15 minutes).
+[evidence] 3. status: {"handoff":"resumed","detail":"Handed back on the device","blockedOrigins":["https://content-autofill.googleapis.com","https://passwordsleakcheck-pa.googleapis.com"],"waitedSeconds":35}
+[evidence] 3. AI is back at: https://procurax.iso.com.az/ (title String("ProcuraX"))
+[evidence] 4. AI inspected: {"page":"https://procurax.iso.com.az/ (title String(\"ProcuraX\"))","ariaCharacters":23363,"links":78,"buttons":28,"signInFormShown":false,"screenshot":{"type":"image/jpeg","bytes":117802,"width":1280,"height":800}}
+[evidence] 5. after the handoff: {"statusAnswers":3,"consoleEntries":1,"networkEntries":0,"requestsToOtherOrigins":0,"callbackRequests":0,"leaks":[]}
+test browser_handoff_acceptance_with_a_real_sign_in ... ok (52.8 s)
+
+test result: ok
+
+Checks of step 5, over every answer since the handoff (3 status answers, console, network with headers) and the
+signed-in page's accessibility tree, case-insensitive: password=, "password":, passwd, access_token, refresh_token,
+id_token, 'bearer ', keycloak_session, keycloak_identity, auth_session_id, authjs.session-token, authjs.csrf-token,
+authjs.pkce, authjs.state, login-actions; in the answers also code=, session_state, /protocol/openid-connect,
+/api/auth/callback. Answers during the handoff carry only the handoff's own fields (no URL or title of the window);
+console only the note of blocked origins, as bare origins; no request to another origin; no callback; the page the AI
+is back on has no code/state/session_state/iss.
+
+## Run 1, 2026-12-15T17:08Z: flow passed, check failed on a false positive
+
+Same steps (owner took 561 s). The last check searched for the bare word "password", which matched the blocked host
+passwordsleakcheck-pa.googleapis.com in the note of blocked origins. Nothing had leaked (0 network entries, 0 requests
+to auth.iso.com.az, 0 callbacks). Replaced by the credential-shaped checks of run 2.

@@ -53,6 +53,7 @@ function describe(error: unknown) {
     origin_not_allowed: 'This address is not allowed. The device opens loopback addresses and the origins its owner listed with fr agent share --browser-origin.',
     browser_unavailable: 'The browser is not available on the device. Its owner can install it with fr agent browser install.',
     runner_offline: 'The device went offline. Reconnect when it is back.',
+    handoff_active: 'A person has the browser on the device (browser handoff). It comes back when they press Resume AI or Cancel there.',
     workspace_not_ready: 'The session is not ready any more.',
   }
   return hints[error.code] ?? null

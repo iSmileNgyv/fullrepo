@@ -84,6 +84,11 @@ pub mod tool {
     /// and never falls back to copying.
     pub const MOVE: &str = "fs.move";
     pub const NATIVE: [&str; 5] = [INPUT, READ_RANGE, OUTPUT, BROWSER, MOVE];
+    /// Browser handoff, native runners only: the device's browser understands the `handoff` and
+    /// `handoff_status` operations of [`BROWSER`]. A capability, never a job of its own: the server
+    /// refuses a handoff on a runner that did not report it (an agent before 0.8.0), and sends it
+    /// nothing.
+    pub const BROWSER_HANDOFF: &str = "browser.handoff";
 }
 
 /// Capabilities of a native runner (S3.1): `backend:native` and one `project:` entry per shared

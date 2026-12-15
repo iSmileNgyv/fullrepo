@@ -215,6 +215,9 @@ fn refusal(error: JobError) -> ApiError {
         "action_timeout" => (422, "action_timeout"),
         "browser_error" => (422, "browser_error"),
         "origin_not_allowed" => (403, "origin_not_allowed"),
+        // Browser handoff.
+        "handoff_active" => (409, "handoff_active"),
+        "handoff_unavailable" => (409, "handoff_unavailable"),
         "not_found" => (404, "not_found"),
         _ => (502, "runner_error"),
     };

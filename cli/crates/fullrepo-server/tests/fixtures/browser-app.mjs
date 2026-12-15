@@ -10,6 +10,17 @@ const port = Number(process.argv[2]);
 const hits = {};
 const BLOCKED = `http://blocked.test:${port}`;
 const TOKEN = `ghp_${'a'.repeat(36)}`;
+// Browser handoff: a sign-in that only a person does, shaped like OpenID Connect. Every secret is
+// distinct, so a test can prove that none of them reaches the AI.
+export const SIGN_IN = {
+  user: 'ada',
+  password: 'person-password-8',
+  session: 'session-cookie-10',
+  code: 'oauth-code-11',
+  storage: 'storage-token-12',
+};
+const usedCodes = new Set();
+const signedIn = (request) => (request.headers.cookie || '').split(/;\s*/).includes(`sid=${SIGN_IN.session}`);
 
 const page = (title, body) =>
   `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head><body>${body}</body></html>`;
@@ -79,6 +90,86 @@ const server = createServer((request, response) => {
   }
   if (url.pathname === '/redirect-in') {
     response.writeHead(302, { Location: '/landing' });
+    return response.end();
+  }
+  // Browser handoff: /account needs the session cookie; /signin -> /callback?code -> cookie.
+  if (url.pathname === '/account') {
+    if (!signedIn(request)) {
+      response.writeHead(302, { Location: '/signin' });
+      return response.end();
+    }
+    response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    return response.end(
+      page(
+        'Account',
+        `<h1>Signed in as ${SIGN_IN.user}</h1><p id="storage"></p>
+         <script>
+           // Without the token itself in the page, which the AI may read.
+           document.getElementById('storage').textContent =
+             'session storage ' + ((sessionStorage.getItem('app-token') || '').endsWith('-12') ? 'kept' : 'lost') +
+             ', local storage ' + (localStorage.getItem('app-pref') === 'compact' ? 'kept' : 'lost');
+         </script>`,
+      ),
+    );
+  }
+  if (url.pathname === '/signin' && request.method === 'GET') {
+    response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    return response.end(
+      page(
+        'Sign in',
+        `<h1>Sign in</h1><form method="post" action="/signin">
+           <label>Username <input name="username" autocomplete="username"></label>
+           <label>Password <input name="password" type="password" autocomplete="current-password"></label>
+           <button type="submit">Sign in</button></form>
+         <script>
+           document.querySelector('form').addEventListener('submit', () => {
+             const data = new FormData(document.querySelector('form'));
+             console.log('signing in ' + data.get('username') + ' with ' + data.get('password'));
+           });
+         </script>`,
+      ),
+    );
+  }
+  if (url.pathname === '/signin' && request.method === 'POST') {
+    let body = '';
+    request.on('data', (chunk) => (body += chunk));
+    request.on('end', () => {
+      const form = new URLSearchParams(body);
+      const ok = form.get('username') === SIGN_IN.user && form.get('password') === SIGN_IN.password;
+      response.writeHead(302, { Location: ok ? `/callback?code=${SIGN_IN.code}&state=s1&session_state=x` : '/signin?failed=1' });
+      response.end();
+    });
+    return;
+  }
+  if (url.pathname === '/callback') {
+    const code = url.searchParams.get('code');
+    if (!code) {
+      response.writeHead(302, { Location: signedIn(request) ? '/account' : '/signin' });
+      return response.end();
+    }
+    if (code !== SIGN_IN.code || usedCodes.has(code)) {
+      hits['code reused'] = (hits['code reused'] || 0) + 1;
+      response.writeHead(400, { 'Content-Type': 'text/plain' });
+      return response.end('code already used');
+    }
+    usedCodes.add(code);
+    // A cookie of the session only (no Expires): a browser profile does not keep it.
+    response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Set-Cookie': `sid=${SIGN_IN.session}; Path=/; HttpOnly; SameSite=Lax` });
+    return response.end(
+      page(
+        'Welcome',
+        `<h1>Welcome back</h1><a href="/account">Your account</a>
+         <script>
+           sessionStorage.setItem('app-token', '${SIGN_IN.storage}');
+           localStorage.setItem('app-pref', 'compact');
+           console.log('token ${SIGN_IN.storage} from code ${SIGN_IN.code}');
+           fetch('/api/track?access_token=${SIGN_IN.storage}', { method: 'POST', body: 'password=${SIGN_IN.password}' });
+         </script>`,
+      ),
+    );
+  }
+  if (url.pathname === '/api/track') {
+    response.writeHead(204);
     return response.end();
   }
   if (url.pathname === '/api/echo') {
