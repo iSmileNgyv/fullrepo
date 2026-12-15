@@ -7,6 +7,10 @@
 //! device's owner listed for the project. Screenshots are written to the device first; only a
 //! bounded copy goes back to the server. Ending a session closes its browser; a browser idle for
 //! [`IDLE`] is closed too and opens again on the next request.
+//!
+//! Browser handoff: on request of the AI the driver gives the browser to the person at the device in
+//! a visible window (sign-in, MFA, CAPTCHA) and refuses the AI everything but `handoff_status` and
+//! `close` until the person hands it back or cancels (see the driver). It needs a desktop session.
 
 use crate::{identity::Project, protocol::JobError};
 use serde_json::{json, Value};
@@ -121,6 +125,8 @@ struct Driver {
     io: tokio::sync::Mutex<Io>,
     next: AtomicU64,
     used: Mutex<Instant>,
+    /// Until when a person may have the browser (a handoff): not closed as idle before then.
+    handoff_until: Mutex<Option<Instant>>,
 }
 
 impl Driver {
@@ -225,10 +231,14 @@ impl Browsers {
         request: Value,
     ) -> Result<Value, JobError> {
         let op = request["op"].as_str().unwrap_or_default().to_owned();
+        if op == "handoff" {
+            ensure_display()?;
+        }
         let existing = lock(&self.drivers).get(session).cloned();
         let driver = match existing {
             Some(driver) => driver,
             None if op == "close" => return Ok(json!({"closed":false})),
+            None if op == "handoff_status" => return Ok(json!({"handoff":"none"})),
             None => {
                 let _starting = self.starting.lock().await;
                 let started = lock(&self.drivers).get(session).cloned();
@@ -243,6 +253,15 @@ impl Browsers {
             }
         };
         let result = driver.request(request, OPERATION).await;
+        if let Ok(answer) = &result {
+            if op == "handoff" || op == "handoff_status" {
+                *lock(&driver.handoff_until) = match answer["handoff"].as_str() {
+                    // The driver ends the handoff at expiresAt; a minute of margin to finish.
+                    Some("waiting" | "resuming" | "ending") => Some(Instant::now() + HANDOFF_HOLD),
+                    _ => None,
+                };
+            }
+        }
         if matches!(&result, Err(error) if matches!(error.code.as_str(), "browser_timeout" | "browser_closed"))
             || op == "close"
         {
@@ -271,7 +290,21 @@ impl Browsers {
             crate::identity::write_private(&driver_path, DRIVER.as_bytes(), true)
                 .map_err(internal)?;
         }
-        let log = std::fs::File::create(self.state.join("driver.log")).map_err(internal)?;
+        // Appended: the log of a driver that ended is what explains it. Started anew past 1 MiB.
+        let log_path = self.state.join("driver.log");
+        if std::fs::metadata(&log_path).is_ok_and(|meta| meta.len() > 1024 * 1024) {
+            let _ = std::fs::remove_file(&log_path);
+        }
+        let mut log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .map_err(internal)?;
+        let _ = writeln!(
+            log,
+            "--- driver started {} for {session}",
+            chrono::Utc::now()
+        );
         let mut command = Command::new(&node);
         command
             .arg(&driver_path)
@@ -284,6 +317,9 @@ impl Browsers {
             if let Some(value) = std::env::var_os(name) {
                 command.env(name, value);
             }
+        }
+        for (name, value) in display_fallback() {
+            command.env(name, value);
         }
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let mut child = command
@@ -308,13 +344,17 @@ impl Browsers {
             io: tokio::sync::Mutex::new(Io { replies }),
             next: AtomicU64::new(1),
             used: Mutex::new(Instant::now()),
+            handoff_until: Mutex::new(None),
         });
         let headless = std::env::var("FULLREPO_AGENT_BROWSER_HEADED").as_deref() != Ok("1");
         let init = json!({"op":"init","moduleDir":modules,
             "profileDir":self.state.join("profiles").join(project_name),
             "shotsDir":self.state.join("shots").join(session),
             "origins":project.browser_origins,"headless":headless,
-            "hostRules":std::env::var("FULLREPO_AGENT_BROWSER_TEST_HOST_RULES").ok()});
+            "hostRules":std::env::var("FULLREPO_AGENT_BROWSER_TEST_HOST_RULES").ok(),
+            // Tests only: act as the person in the visible window; end a handoff sooner.
+            "testDebugPort":std::env::var("FULLREPO_AGENT_BROWSER_TEST_DEBUG_PORT").ok(),
+            "testHandoffMs":std::env::var("FULLREPO_AGENT_BROWSER_TEST_HANDOFF_MS").ok()});
         if let Err(error) = driver.request(init, START).await {
             driver.end();
             return Err(error);
@@ -342,6 +382,9 @@ impl Browsers {
         let idle: Vec<String> = lock(&self.drivers)
             .iter()
             .filter(|(_, driver)| lock(&driver.used).elapsed() > idle)
+            .filter(|(_, driver)| {
+                !lock(&driver.handoff_until).is_some_and(|until| until > Instant::now())
+            })
             .map(|(id, _)| id.clone())
             .collect();
         for id in idle {
@@ -354,6 +397,48 @@ impl Browsers {
         );
         prune_shots(&self.state.join("shots"), retention, SHOTS_BYTES);
     }
+}
+
+/// The longest handoff (30 minutes, as in the driver) and a minute to hand back.
+const HANDOFF_HOLD: Duration = Duration::from_secs(31 * 60);
+
+/// A desktop session the browser can show a window in. macOS: the agent runs in the person's login
+/// session (fr agent autostart). Linux, and Windows through WSL: an X11 or Wayland display, also
+/// one the agent's service was started without ([`display_fallback`]).
+fn ensure_display() -> Result<(), JobError> {
+    if !cfg!(target_os = "linux") {
+        return Ok(());
+    }
+    let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    if set("DISPLAY") || set("WAYLAND_DISPLAY") || !display_fallback().is_empty() {
+        return Ok(());
+    }
+    Err(JobError::new(
+        "handoff_unavailable",
+        "The device has no desktop session to show a browser window in (no DISPLAY or WAYLAND_DISPLAY): \
+         the person at the device has to sign in to a desktop, or on Windows use WSLg",
+    ))
+}
+
+/// Display variables the agent's environment lacks while the desktop has them: a user service
+/// (systemd --user) usually starts without them, also under WSLg on Windows.
+fn display_fallback() -> Vec<(&'static str, String)> {
+    let mut found = Vec::new();
+    if !cfg!(target_os = "linux") {
+        return found;
+    }
+    let unset = |name: &str| std::env::var_os(name).is_none_or(|value| value.is_empty());
+    if unset("DISPLAY") && Path::new("/tmp/.X11-unix/X0").exists() {
+        found.push(("DISPLAY", ":0".to_owned()));
+    }
+    if unset("WAYLAND_DISPLAY") {
+        if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+            if Path::new(&runtime).join("wayland-0").exists() {
+                found.push(("WAYLAND_DISPLAY", "wayland-0".to_owned()));
+            }
+        }
+    }
+    found
 }
 
 fn internal(error: impl std::fmt::Display) -> JobError {
@@ -446,5 +531,35 @@ mod tests {
     fn the_driver_is_embedded() {
         assert!(DRIVER.contains("launchPersistentContext"));
         assert!(DRIVER.contains("allowedUrl"));
+        assert!(DRIVER.contains("async handoff(input)"));
+        assert!(DRIVER.contains("async handoff_status(input)"));
+    }
+
+    /// The driver's helpers (redaction, sign-in callbacks) have Node tests; skipped without Node.
+    #[test]
+    fn the_drivers_own_tests_pass() {
+        let Some(node) = node_binary() else {
+            println!("skipped: no Node.js");
+            return;
+        };
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/browser");
+        let output = Command::new(node)
+            .args(["--test", "driver.test.mjs"])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+
+    #[test]
+    fn a_handoff_needs_a_display_only_on_linux() {
+        if !cfg!(target_os = "linux") {
+            assert!(ensure_display().is_ok());
+            assert!(display_fallback().is_empty());
+        }
     }
 }

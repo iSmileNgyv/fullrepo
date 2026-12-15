@@ -41,6 +41,10 @@ const network = [];
 const bodies = new Map(); // seq -> Response, the most recent MAX_BODIES
 let seq = 0;
 const watched = new WeakSet();
+// Browser handoff: while a person has control of the browser, nothing they do is recorded (console,
+// network, blocked addresses) and every AI operation but handoff_status and close is refused.
+let quiet = false;
+let human = null; // the current or last handoff, see `handoff`
 
 const PRESETS = {
   desktop: { width: 1280, height: 800, deviceScaleFactor: 1, isMobile: false, hasTouch: false },
@@ -104,6 +108,18 @@ export function redactUrl(text) {
     for (const key of [...url.searchParams.keys()]) {
       if (SECRET_PARAM.test(key)) url.searchParams.set(key, 'redacted');
     }
+    // Sign-in callbacks of single-page apps put codes and tokens in the fragment.
+    if (url.hash.includes('=')) {
+      const params = new URLSearchParams(url.hash.slice(1));
+      let secret = false;
+      for (const key of [...params.keys()]) {
+        if (SECRET_PARAM.test(key)) {
+          params.set(key, 'redacted');
+          secret = true;
+        }
+      }
+      if (secret) url.hash = params.toString();
+    }
     return clip(url.href, MAX_TEXT);
   } catch {
     return clip(text, MAX_TEXT);
@@ -132,6 +148,7 @@ function remember(list, entry) {
 
 function watch(target) {
   target.on('console', (message) => {
+    if (quiet) return;
     const location = message.location();
     remember(consoleLog, {
       seq: ++seq,
@@ -142,6 +159,7 @@ function watch(target) {
     });
   });
   target.on('pageerror', (error) => {
+    if (quiet) return;
     remember(consoleLog, {
       seq: ++seq,
       at: new Date().toISOString(),
@@ -154,6 +172,7 @@ function watch(target) {
 function track(target) {
   const entries = new WeakMap();
   target.on('request', (request) => {
+    if (quiet) return;
     const entry = {
       seq: ++seq,
       at: new Date().toISOString(),
@@ -248,6 +267,9 @@ function allowedHost(host, port, scheme) {
 function startProxy() {
   if (proxy) return proxy;
   const server = createServer((request, response) => {
+    // A browser may reset any connection (a closing page, a refused one): never an uncaught error.
+    request.on('error', () => {});
+    response.on('error', () => {});
     // Plain HTTP through the proxy: an absolute URL.
     let url;
     try {
@@ -274,6 +296,7 @@ function startProxy() {
   });
   // HTTPS, WSS and WS: a tunnel to host:port.
   server.on('connect', (request, client, head) => {
+    client.on('error', () => {});
     const [host, portText] = request.url.split(/:(?=\d+$)/);
     const port = Number(portText) || 443;
     const name = host.replace(/^\[|\]$/g, '');
@@ -293,6 +316,7 @@ function startProxy() {
   });
   // WebSocket as a plain HTTP upgrade (WebKit sends ws:// this way): passed on as it came.
   server.on('upgrade', (request, client, head) => {
+    client.on('error', () => {});
     let url;
     try {
       url = new URL(request.url);
@@ -320,6 +344,7 @@ function startProxy() {
     upstream.on('error', () => client.destroy());
     client.on('error', () => upstream.destroy());
   });
+  server.on('clientError', (error, socket) => socket.destroy());
   proxy = new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`));
@@ -327,7 +352,12 @@ function startProxy() {
   return proxy;
 }
 
-async function launch() {
+/**
+ * Opens the project's profile in `engine`: for the AI, headless unless the owner asked otherwise and
+ * sized like `mode`; for a person (`forPerson`, browser handoff), always in a visible window of its own
+ * size, without emulation. The same network boundary applies to both.
+ */
+async function launch(forPerson = false) {
   const profileDir = join(settings.profileDir, engine);
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   const type = playwright[engine];
@@ -339,23 +369,41 @@ async function launch() {
   }
   // Any origin allowed: nothing to guard at the network level.
   const network = settings.origins.includes('*') ? {} : { proxy: { server: await startProxy() } };
+  const args = [];
+  if (engine === 'chromium') {
+    // Tests only: resolve names such as blocked.test to loopback inside this browser.
+    if (settings.hostRules) args.push(`--host-resolver-rules=${settings.hostRules}`);
+    // Tests only: lets the test act as the person in the visible window.
+    if (forPerson && settings.testDebugPort) args.push(`--remote-debugging-port=${settings.testDebugPort}`);
+  }
+  const view = forPerson
+    ? { viewport: null }
+    : {
+        viewport: { width: mode.width, height: mode.height },
+        deviceScaleFactor: mode.deviceScaleFactor,
+        // Firefox has no mobile emulation: phone size, touch and user agent only.
+        isMobile: engine === 'firefox' ? undefined : mode.isMobile,
+        hasTouch: mode.hasTouch,
+        userAgent: mode.isMobile ? MOBILE_AGENT : undefined,
+      };
   try {
     context = await type.launchPersistentContext(profileDir, {
-      headless: settings.headless,
-      viewport: { width: mode.width, height: mode.height },
-      deviceScaleFactor: mode.deviceScaleFactor,
-      // Firefox has no mobile emulation: phone size, touch and user agent only.
-      isMobile: engine === 'firefox' ? undefined : mode.isMobile,
-      hasTouch: mode.hasTouch,
-      userAgent: mode.isMobile ? MOBILE_AGENT : undefined,
+      headless: forPerson ? false : settings.headless,
+      ...view,
       acceptDownloads: false,
       serviceWorkers: 'block',
       ...network,
-      // Tests only: resolve names such as blocked.test to loopback inside this browser.
-      args: settings.hostRules && engine === 'chromium' ? [`--host-resolver-rules=${settings.hostRules}`] : [],
+      args,
     });
   } catch (error) {
     const text = String(error?.message || error);
+    if (forPerson && !/ProcessSingleton|SingletonLock|profile.*in use|already running/i.test(text)) {
+      const reason = (text.match(/\[err\] (?!\*\*\*)(.*)/) || [])[1] || text.split('\n')[0];
+      throw new Refusal(
+        'handoff_unavailable',
+        `A visible ${engine} window could not open on the device (${clip(reason, 300)}). It needs a desktop session: on Linux DISPLAY or WAYLAND_DISPLAY, on Windows WSLg`,
+      );
+    }
     if (/Executable doesn't exist|missing dependencies|Host system is missing/i.test(text)) {
       throw new Refusal(
         'browser_not_installed',
@@ -411,6 +459,13 @@ function adopt(opened) {
 }
 
 function block(what, url) {
+  if (quiet) {
+    // Only which origins were refused is kept, for a single note after the handoff.
+    try {
+      human?.blocked.add(new URL(url).origin);
+    } catch {}
+    return;
+  }
   remember(consoleLog, {
     seq: ++seq,
     at: new Date().toISOString(),
@@ -540,6 +595,257 @@ function targetOf(p, input) {
   return locator;
 }
 
+// ------------------------------------------------------------------ browser handoff
+
+// A person takes over the session's browser, for what the AI must not do or see: signing in, MFA, a
+// CAPTCHA. The headless browser closes and the same profile opens in a visible window, with the same
+// network boundary. Nothing that happens there is recorded or returned. A separate tab on a private
+// address with a random token holds Resume AI and Cancel: pages cannot reach it, so only the person
+// can hand control back. On Resume the window closes and the profile opens again for the AI with the
+// cookies and the storage of the page the person ended on, all carried in this process only.
+
+const HANDOFF_ORIGIN = 'http://fullrepo-handoff.localhost';
+const HANDOFF_DEFAULT_SECONDS = 600;
+const HANDOFF_MIN_SECONDS = 30;
+const HANDOFF_MAX_SECONDS = 1800;
+const HANDOFF_WAIT_MAX = 20000;
+const ACTIVE = ['starting', 'waiting', 'resuming', 'ending'];
+// Sign-in callback parameters: used once, they must not be opened again after the handoff.
+const CALLBACK_SIGNS = ['code', 'id_token', 'access_token'];
+const CALLBACK_PARAMS = [...CALLBACK_SIGNS, 'state', 'session_state', 'iss', 'token_type', 'expires_in', 'scope', 'authuser', 'prompt'];
+
+const handoffActive = () => Boolean(human && ACTIVE.includes(human.state));
+
+/** The URL without the parameters of a sign-in callback (in the query or the fragment). */
+export function withoutCallback(text) {
+  let url;
+  try {
+    url = new URL(text);
+  } catch {
+    return text;
+  }
+  const strip = (params) => {
+    if (!CALLBACK_SIGNS.some((name) => params.has(name))) return false;
+    for (const name of CALLBACK_PARAMS) params.delete(name);
+    return true;
+  };
+  strip(url.searchParams);
+  if (url.hash.includes('=')) {
+    const params = new URLSearchParams(url.hash.slice(1));
+    if (strip(params)) url.hash = params.toString();
+  }
+  return url.href;
+}
+
+/** What a browser hands to the next one: cookies, and the storage of the page `from`'s origin. */
+async function capture(from) {
+  const carried = { cookies: [], storage: null, url: null };
+  if (!context) return carried;
+  carried.cookies = await context.cookies().catch(() => []);
+  if (from && !from.isClosed()) {
+    carried.url = from.url();
+    let origin = null;
+    try {
+      origin = new URL(carried.url).origin;
+    } catch {}
+    if (origin && origin !== 'null' && allowedUrl(carried.url, settings.origins)) {
+      const storage = await from
+        .evaluate(() => ({ local: Object.entries(localStorage), session: Object.entries(sessionStorage) }))
+        .catch(() => null);
+      if (storage) carried.storage = { origin, ...storage };
+    }
+  }
+  return carried;
+}
+
+/**
+ * Puts `carried` into the open context: the cookies (also those of the session only, which a profile
+ * does not keep), then the storage, set on a blank page of its origin that never reaches the network.
+ */
+async function restore(target, carried) {
+  for (const cookie of carried.cookies) await context.addCookies([cookie]).catch(() => {});
+  const storage = carried.storage;
+  if (!storage || (!storage.local.length && !storage.session.length)) return;
+  const blank = `${storage.origin}/__fullrepo_restore__`;
+  await target.route(blank, (route) =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title></title>' }),
+  );
+  try {
+    await target.goto(blank, { waitUntil: 'commit', timeout: NAV_TIMEOUT });
+    await target.evaluate((storage) => {
+      for (const [key, value] of storage.local) localStorage.setItem(key, value);
+      for (const [key, value] of storage.session) sessionStorage.setItem(key, value);
+    }, storage);
+  } catch {
+  } finally {
+    await target.unroute(blank).catch(() => {});
+  }
+}
+
+const escapeHtml = (text) =>
+  String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+function controlPage(h) {
+  const reason = h.reason ? `<p class="reason"><b>The AI asks:</b> ${escapeHtml(h.reason)}</p>` : '';
+  return `<!doctype html><html><head><meta charset="utf-8"><title>AI paused: you have the browser</title>
+<style>
+  body{font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;max-width:560px;margin:48px auto;padding:0 20px;color:#1a1a1a}
+  h1{font-size:22px;margin:0 0 8px} .muted{color:#555} .reason{background:#f3f3f3;padding:10px 12px;border-radius:6px}
+  .actions{display:flex;gap:12px;margin:24px 0} button{font:inherit;padding:10px 18px;border-radius:6px;border:1px solid #888;cursor:pointer;background:#fff}
+  button.primary{background:#1f6feb;border-color:#1f6feb;color:#fff} button:disabled{opacity:.5;cursor:default}
+  #done{font-weight:600}
+</style></head><body>
+<h1>The AI is paused. You have the browser.</h1>
+<p class="muted">FullRepo opened this window on your device with the project's own browser profile, for
+<b>${escapeHtml(h.origin)}</b>. Do what is needed in the other tab: sign in, confirm a code, solve a check.
+The AI cannot see this window, take screenshots or read what you type while it is open.</p>
+${reason}
+<p class="muted">Never type a password in this tab. When you are done, come back here.</p>
+<div class="actions">
+  <button class="primary" id="resume">Resume AI</button>
+  <button id="cancel">Cancel</button>
+</div>
+<p id="done" role="status"></p>
+<p class="muted">Resume AI closes this window and gives the AI the browser as you left it, signed in. Cancel
+closes it and gives the AI nothing. Without either, it closes by itself at <span id="until"></span>.</p>
+<script>
+  document.getElementById('until').textContent = new Date(${JSON.stringify(h.expiresAt)}).toLocaleTimeString();
+  for (const action of ['resume', 'cancel']) {
+    document.getElementById(action).addEventListener('click', async () => {
+      for (const b of document.querySelectorAll('button')) b.disabled = true;
+      const answer = await fetch(location.pathname + '/' + action, { method: 'POST' }).then((r) => r.json()).catch(() => ({}));
+      document.getElementById('done').textContent = answer.accepted
+        ? (action === 'resume' ? 'Handing the browser back to the AI. This window closes.' : 'Cancelled. This window closes.')
+        : 'This handoff has already ended.';
+    });
+  }
+</script></body></html>`;
+}
+
+/** The tab with Resume AI and Cancel; opened again if the person closes it while the handoff lasts. */
+async function openControl(h) {
+  const control = await h.context.newPage();
+  h.control = control;
+  // Routed on this tab only: requests of other pages to this address never reach it.
+  await control.route(`${HANDOFF_ORIGIN}/**`, (route) => answerControl(h, route).catch(() => {}));
+  control.on('close', () =>
+    setTimeout(() => {
+      if (human === h && h.state === 'waiting' && h.control === control && h.context.pages().length > 0) {
+        openControl(h).catch(() => {});
+      }
+    }, 500),
+  );
+  await control.goto(`${HANDOFF_ORIGIN}/${h.token}`);
+}
+
+async function answerControl(h, route) {
+  const base = `/${h.token}`;
+  const request = route.request();
+  const path = new URL(request.url()).pathname;
+  if (request.method() === 'GET' && path === base) {
+    return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: controlPage(h) });
+  }
+  const action = request.method() === 'POST' && { [`${base}/resume`]: 'resume', [`${base}/cancel`]: 'cancel' }[path];
+  if (!action) return route.fulfill({ status: 404, body: '' });
+  const accepted = human === h && h.state === 'waiting';
+  await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ accepted }) });
+  if (accepted) {
+    setTimeout(() => (action === 'resume' ? resumeAi(h) : endHandoff(h, 'cancelled', 'Cancelled on the device')), 300);
+  }
+}
+
+function handoffView(h) {
+  if (!h) return { handoff: 'none' };
+  const ended = !ACTIVE.includes(h.state);
+  return {
+    handoff: h.state === 'starting' ? 'waiting' : h.state,
+    handoffId: h.id,
+    origin: h.origin,
+    reason: h.reason || undefined,
+    startedAt: h.startedAt,
+    expiresAt: h.expiresAt,
+    endedAt: h.endedAt,
+    detail: h.detail,
+    blockedOrigins: ended && h.blocked.size ? [...h.blocked].slice(0, 20) : undefined,
+  };
+}
+
+function settleHandoff(h, outcome, detail) {
+  h.state = outcome;
+  h.detail = detail;
+  h.endedAt = new Date().toISOString();
+  clearTimeout(h.timer);
+  quiet = false;
+  if (h.blocked.size) {
+    // Origins only: the addresses themselves may carry what the person typed or received.
+    remember(consoleLog, {
+      seq: ++seq,
+      at: h.endedAt,
+      level: 'blocked',
+      text: `During the browser handoff, requests to ${[...h.blocked].slice(0, 20).join(', ')} were blocked: not allowed origins`,
+    });
+  }
+  for (const wake of h.waiters.splice(0)) wake();
+}
+
+/** The profile opens for the AI again with `carried` (cookies, storage) at its page, then `outcome`. */
+async function giveBack(h, carried, outcome, detail) {
+  try {
+    await launch();
+    await restore(page, carried);
+    const url = carried.url && allowedUrl(carried.url, settings.origins) ? withoutCallback(carried.url) : null;
+    if (url && url !== 'about:blank') await page.goto(url, { timeout: NAV_TIMEOUT }).catch(() => {});
+    await settle(page);
+    settleHandoff(h, outcome, detail);
+  } catch (error) {
+    if (context) await context.close().catch(() => {});
+    context = null;
+    page = null;
+    // The AI's next call opens a new browser.
+    const reason = clip(String(error?.message || error).split('\n')[0], 300);
+    if (outcome === 'resumed') settleHandoff(h, 'failed', reason);
+    else settleHandoff(h, outcome, `${detail}; the browser opens again on the next call`);
+  }
+}
+
+/**
+ * Cancel, timeout or a closed window: the window closes and nothing of it is passed on. The AI gets its
+ * browser back as it was before the request (`reopen`), or, when it closed it itself, none.
+ */
+async function endHandoff(h, outcome, detail, reopen = true) {
+  if (human !== h || !['starting', 'waiting'].includes(h.state)) return;
+  h.state = 'ending';
+  h.closing = true;
+  clearTimeout(h.timer);
+  if (context === h.context) {
+    context = null;
+    page = null;
+  }
+  await h.context?.close().catch(() => {});
+  if (reopen && h.before?.url && h.before.url !== 'about:blank') await giveBack(h, h.before, outcome, detail);
+  else settleHandoff(h, outcome, detail);
+}
+
+/** Resume AI: the profile opens for the AI again, with what the person's browser holds, at their page. */
+async function resumeAi(h) {
+  if (human !== h || h.state !== 'waiting') return;
+  h.state = 'resuming';
+  clearTimeout(h.timer);
+  let carried;
+  try {
+    const open = h.context.pages().filter((p) => p !== h.control && !p.isClosed());
+    const last = h.page && !h.page.isClosed() ? h.page : open[open.length - 1];
+    carried = await capture(last);
+  } catch {
+    carried = { cookies: [], storage: null, url: null };
+  }
+  h.closing = true;
+  context = null;
+  page = null;
+  await h.context.close().catch(() => {});
+  await giveBack(h, carried, 'resumed', 'Handed back on the device');
+}
+
 // ------------------------------------------------------------------ actions
 
 const actions = {
@@ -550,6 +856,8 @@ const actions = {
       origins: input.origins || [],
       headless: input.headless !== false,
       hostRules: typeof input.hostRules === 'string' ? input.hostRules : null,
+      testDebugPort: Number(input.testDebugPort) || null,
+      testHandoffMs: Number(input.testHandoffMs) || null,
     };
     try {
       const resolved = createRequire(join(input.moduleDir, 'package.json')).resolve('playwright');
@@ -803,7 +1111,96 @@ const actions = {
     };
   },
 
+  /** Browser handoff: the person gets the browser in a visible window; see the section above. */
+  async handoff(input) {
+    if (handoffActive()) {
+      throw new Refusal('handoff_active', 'A handoff is already waiting for the person on the device: see browser_handoff_status');
+    }
+    const target = input.url || (context && page && !page.isClosed() ? page.url() : null);
+    if (!target || target === 'about:blank') {
+      throw new Refusal('invalid_input', 'Open the page first (browser_navigate) or give url: the page where the person takes over');
+    }
+    if (!allowedUrl(target, settings.origins)) {
+      throw new Refusal('origin_not_allowed', 'The handoff page must be on loopback or an origin the device owner allowed (fr agent share --browser-origin)');
+    }
+    const seconds = Math.min(HANDOFF_MAX_SECONDS, Math.max(HANDOFF_MIN_SECONDS, Number(input.timeoutSeconds) || HANDOFF_DEFAULT_SECONDS));
+    const ms = settings.testHandoffMs || seconds * 1000;
+    const { randomBytes, randomUUID } = await import('node:crypto');
+    const h = {
+      id: `hof_${randomUUID().replaceAll('-', '')}`,
+      token: randomBytes(24).toString('base64url'),
+      state: 'starting',
+      origin: new URL(target).origin,
+      reason: input.reason ? clip(String(input.reason), 300) : null,
+      startedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + ms).toISOString(),
+      blocked: new Set(),
+      waiters: [],
+    };
+    mode = mode || { name: 'desktop', ...PRESETS.desktop };
+    const carried = await capture(context ? page : null);
+    h.before = carried;
+    human = h;
+    quiet = true;
+    if (context) await context.close().catch(() => {});
+    context = null;
+    page = null;
+    try {
+      await launch(true);
+      h.context = context;
+      h.page = page;
+      await restore(page, carried);
+      await openControl(h);
+    } catch (error) {
+      await context?.close().catch(() => {});
+      context = null;
+      page = null;
+      settleHandoff(h, 'failed', clip(String(error?.message || error).split('\n')[0], 300));
+      throw error;
+    }
+    h.context.on('close', () => {
+      if (!h.closing) {
+        if (context === h.context) {
+          context = null;
+          page = null;
+        }
+        endHandoff(h, 'cancelled', 'The window was closed on the device');
+      }
+    });
+    h.page.goto(withoutCallback(target), { timeout: NAV_TIMEOUT }).catch(() => {});
+    await h.page.bringToFront().catch(() => {});
+    h.state = 'waiting';
+    h.timer = setTimeout(() => endHandoff(h, 'timed_out', 'Nobody handed the browser back in time'), ms);
+    return handoffView(h);
+  },
+
+  /** Where the handoff is; with `wait`, waits up to that many seconds for it to end. */
+  async handoff_status(input) {
+    const h = human;
+    const wait = Math.min(HANDOFF_WAIT_MAX, Math.max(0, Number(input.wait) || 0) * 1000);
+    if (h && ACTIVE.includes(h.state) && wait) {
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, wait);
+        h.waiters.push(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+    const view = handoffView(h);
+    // Ended: the page the AI now has, as any other answer describes it.
+    if (h && !ACTIVE.includes(h.state) && context && human === h) view.page = await state();
+    return view;
+  },
+
   async close() {
+    if (handoffActive()) {
+      // The AI withdraws its request: the person's window closes.
+      const h = human;
+      if (h.state !== 'waiting') throw new Refusal('handoff_active', 'The handoff is ending: ask browser_handoff_status');
+      await endHandoff(h, 'cancelled', 'Cancelled by the AI (browser_close)', false);
+      return { closed: true, handoff: 'cancelled' };
+    }
     const was = Boolean(context);
     if (context) await context.close().catch(() => {});
     context = null;
@@ -830,6 +1227,12 @@ async function handle(line) {
     if (op !== 'init' && !settings) throw new Refusal('invalid_input', 'init first');
     const run = Object.hasOwn(actions, op) ? actions[op] : null;
     if (!run || (op === 'init' && settings)) throw new Refusal('invalid_input', `Unknown operation ${op}`);
+    if (handoffActive() && !['handoff_status', 'close'].includes(op)) {
+      throw new Refusal(
+        'handoff_active',
+        'A person has control of the browser on the device (browser handoff): nothing can be seen or done in it until they hand it back. Wait with browser_handoff_status',
+      );
+    }
     output({ id, ok: true, result: await run(request) });
   } catch (error) {
     const code = error instanceof Refusal ? error.code : error?.name === 'TimeoutError' ? 'action_timeout' : 'browser_error';
@@ -851,4 +1254,12 @@ if (process.argv[2] !== '--test') {
   // The agent went away (or ended the session): close the browser with it.
   lines.on('close', () => queue.then(shutdown));
   process.on('SIGTERM', shutdown);
+  // Pages, windows and timers act on their own (browser handoff): a failure there is logged on the
+  // device and must not end the driver, which holds the session's browser.
+  process.on('unhandledRejection', (error) => console.error('unhandled', error?.stack || error));
+  process.on('uncaughtException', (error) => {
+    console.error('uncaught', error?.stack || error);
+    process.exit(1);
+  });
+  process.on('exit', (code) => console.error(`driver exits (${code})`));
 }
