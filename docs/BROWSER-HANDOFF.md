@@ -128,4 +128,10 @@ fr agent share ~/FullRepoNativeTest/procurax-browser-handoff --name procurax-bro
 5. `browser_inspect` / `browser_screenshot` of the signed-in application; console and network contain nothing of the
    sign-in.
 
-Result of the run: [deploy/browser-handoff-acceptance/](../deploy/browser-handoff-acceptance/).
+Result of the run on 2026-12-15 ([evidence](../deploy/browser-handoff-acceptance/evidence-macos.txt)), local FullRepo
+server, this Mac: the AI reached Keycloak through the sign-in button, the owner signed in in the window (561 s) and
+pressed Resume AI; the AI was back on `https://procurax.iso.com.az/`, signed in (full application, no sign-in form),
+inspected it and took a screenshot. After the handoff its console held only the note of blocked origins (Chrome's
+autofill and password-leak-check services), its network log nothing, no request to `auth.iso.com.az`, no callback.
+The run itself ended red on a false positive of its last check (the word `password` matched the blocked host
+`passwordsleakcheck-pa.googleapis.com`); the check now looks for credential-shaped text.

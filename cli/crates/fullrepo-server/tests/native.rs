@@ -1672,8 +1672,11 @@ async fn browser_handoff_acceptance_with_a_real_sign_in() {
         .filter(|entry| entry["url"].as_str().unwrap().contains("callback"))
         .count();
     let text = format!("{console}{network}{status}");
+    // Credential-shaped text, not the word: the note of blocked origins names Chrome's own
+    // passwordsleakcheck-pa.googleapis.com, which the boundary refused.
     let leaks: Vec<&str> = [
-        "password",
+        "password=",
+        "\"password\":",
         "login-actions/authenticate",
         "code=",
         "KEYCLOAK_",

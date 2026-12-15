@@ -1,0 +1,22 @@
+# Browser handoff acceptance: ProcuraX sign-in by the owner (macOS arm64, this Mac), 2026-12-15T17:08Z
+# cargo test -p fullrepo-server --test native -- browser_handoff_acceptance
+#   FULLREPO_HANDOFF_ACCEPTANCE_URL=https://procurax.iso.com.az/ ORIGINS='https://procurax.iso.com.az https://auth.iso.com.az' SIGN_IN='Daxil ol'
+# Local FullRepo server (branch feat/browser-handoff), real agent code and Playwright Chromium, fresh read-only browser-only project; real ProcuraX and Keycloak, read only. Not production FullRepo.
+
+[evidence] project: {"name":"browser-handoff","repository":"rcc8c08b7417743ecb5a338a88070eb2f","write":false,"exec":false,"pty":false,"browser":true}
+[evidence] 1. AI opened: https://procurax.iso.com.az/signin (title String("ProcuraX"))
+[evidence] 1. AI followed the sign-in button to: https://auth.iso.com.az/realms/iso/protocol/openid-connect/auth (title String("ISO · Giriş"))
+[evidence] 2. handoff requested: {"handoff":"waiting","handoffId":"hof_7c462592ea81439d93350768eaf44450","origin":"https://auth.iso.com.az","reason":"Acceptance test of the browser handoff: sign in, then press Resume AI in the other tab.","startedAt":"2026-12-15T17:08:30.702Z","expiresAt":"2026-12-15T17:23:30.702Z"}
+>>> Sign in in the window that opened, then press Resume AI (15 minutes).
+[evidence] 3. status: {"handoff":"resumed","detail":"Handed back on the device","blockedOrigins":["https://content-autofill.googleapis.com","https://passwordsleakcheck-pa.googleapis.com"],"waitedSeconds":561}
+[evidence] 3. AI is back at: https://procurax.iso.com.az/ (title String("ProcuraX"))
+[evidence] 4. AI inspected: {"page":"https://procurax.iso.com.az/ (title String(\"ProcuraX\"))","ariaCharacters":23363,"links":78,"buttons":28,"signInFormShown":false,"screenshot":{"type":"image/jpeg","bytes":117623,"width":1280,"height":800}}
+[evidence] 5. after the handoff: {"consoleEntries":1,"networkEntries":0,"requestsToOtherOrigins":0,"callbackRequests":0,"leaks":["password"]}
+
+thread 'main' (31137955) panicked at crates/fullrepo-server/tests/native.rs:1693:5:
+["password"]
+
+# Result: the flow passed (steps 1-5). The run failed on its last check only: the needle "password" matched the host
+# passwordsleakcheck-pa.googleapis.com in the console note and blockedOrigins (Chrome's own service, blocked by the
+# origin boundary). No credential reached the AI: 0 network entries after the handoff, 0 requests to auth.iso.com.az,
+# 0 callback requests. The check now looks for credential-shaped text (password=, "password":), same commit.
