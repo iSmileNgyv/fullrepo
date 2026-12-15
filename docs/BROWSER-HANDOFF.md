@@ -1,7 +1,8 @@
 # Browser handoff (human in the loop)
 
-Status: implemented on branch `feat/browser-handoff`, not released or deployed yet. Builds on the S4 browser of native
-sessions ([NATIVE-AGENT.md](NATIVE-AGENT.md#browser)); no new transport, endpoint family or permission.
+Status: 0.8.0, merged into `main`, acceptance passed on macOS; **production deployment pending approval** (see
+[Release 0.8.0](#release-080)). Builds on the S4 browser of native sessions ([NATIVE-AGENT.md](NATIVE-AGENT.md#browser));
+no new transport, endpoint family or permission.
 
 An AI client driving the browser of a native session reaches a page only a person may get past: a sign-in, MFA, a
 CAPTCHA. It must not ask for the password, and it must not watch the person typing it. With a handoff the person
@@ -128,10 +129,102 @@ fr agent share ~/FullRepoNativeTest/procurax-browser-handoff --name procurax-bro
 5. `browser_inspect` / `browser_screenshot` of the signed-in application; console and network contain nothing of the
    sign-in.
 
-Result of the run on 2026-12-15 ([evidence](../deploy/browser-handoff-acceptance/evidence-macos.txt)), local FullRepo
-server, this Mac: the AI reached Keycloak through the sign-in button, the owner signed in in the window (561 s) and
-pressed Resume AI; the AI was back on `https://procurax.iso.com.az/`, signed in (full application, no sign-in form),
-inspected it and took a screenshot. After the handoff its console held only the note of blocked origins (Chrome's
-autofill and password-leak-check services), its network log nothing, no request to `auth.iso.com.az`, no callback.
-The run itself ended red on a false positive of its last check (the word `password` matched the blocked host
-`passwordsleakcheck-pa.googleapis.com`); the check now looks for credential-shaped text.
+Result on 2026-12-15 ([evidence](../deploy/browser-handoff-acceptance/evidence-macos.txt)), local FullRepo server
+with the branch's code, this Mac, real ProcuraX and Keycloak: **passed** (run 2). The AI reached Keycloak through the
+sign-in button; the owner signed in in the window and pressed Resume AI (35 s); the AI was back on
+`https://procurax.iso.com.az/`, signed in (the application, no sign-in form: 23,363 characters of accessibility tree,
+78 links), and took a screenshot. Strict checks over everything the AI received since the handoff found no
+credential, token, cookie name, callback code, login action or request to another origin; the console held only the
+note of blocked origins (Chrome's autofill and password-leak-check services). Run 1 had passed the same flow but ended
+red on a false positive (the bare word `password` matched `passwordsleakcheck-pa.googleapis.com`); the checks were
+made credential-shaped and broader before run 2.
+
+## Compatibility
+
+| Combination | Result |
+| --- | --- |
+| Server 0.8.0 + agent 0.8.0 | Everything, handoff included |
+| Server 0.8.0 + agent 0.3.x–0.7.0 | Everything as before. `browser_request_handoff` and `browser_handoff_status` answer `runner_unsupported` ("update the agent"), checked on the server from the agent's capability list (`browser.handoff`): nothing is sent to the device. Tested by removing the capability from a device's record |
+| Server 0.7.0 or older + agent 0.8.0 | Everything the server offers. The server ignores the unknown capability string; the agent's other changes (proxy fix, appended log, fragment redaction) apply |
+| MCP clients | Two new tools; no existing tool changed its name, arguments or result shape (`browser_close` only gained a sentence and, during a handoff, a `handoff` field in its answer). Clients that do not refresh their tool list keep working without the new tools |
+| Runner protocol | Unchanged (1). The handoff travels as two operations of the existing `browser.op` job |
+| Database | No schema change |
+
+## Release 0.8.0
+
+Prepared on `main` (version `0.8.0` in `cli/Cargo.toml`, notes `release/notes/0.8.0.md`). Not built, published or
+deployed: production steps wait for approval.
+
+### Server deployment (after approval)
+
+As for 0.7.0 ([O2-O3-REPORT.md §12](optimization/O2-O3-REPORT.md#release)), on `ssh lifehub`, `/srv/fullrepo`:
+
+1. **Drain, without interrupting anything.** Wait until there are 0 running executions, 0 running batches and no
+   browser operation in flight (queries as for 0.7.0). Open sessions may stay open: a native session lives on its
+   device and survives a server restart; an agent reconnects by itself within seconds and its running commands go on.
+   Only an MCP call that is in flight during the ~8 s switch fails, which is why the drain waits for none.
+2. **Backup**: `database.dump`, `blobs.tar.gz`, `compose.yaml`, `.env` into
+   `/srv/fullrepo/backups/fullrepo-<UTC>-pre-<commit>/` with `SHA256SUMS`. No new environment variables.
+3. **Build** the server image on the host from `git archive <merge commit>` as `fullrepo:<commit>`; tag the running
+   one `fullrepo:prev`. The web image is rebuilt only for the one-line Browser Studio hint (optional; the API works
+   without it).
+4. **Switch**: `docker compose up -d --no-deps --no-build --force-recreate server`; probe `/healthz` every 0.1 s to
+   measure the downtime.
+5. **Check**: `/api/version` = 0.8.0 and the commit; `/healthz`, `/install.sh`, `/api/downloads` 200; runner WebSocket
+   101; anonymous `POST /mcp` 401; agents reconnected (the MacBook's 0.7.0 agent without `browser.handoff`); row counts
+   unchanged; every other container unchanged.
+
+Rollback: `docker tag fullrepo:prev fullrepo:latest && docker compose up -d --no-deps --no-build --force-recreate
+server` (no schema change, so no restore).
+
+### Agent release (after the server)
+
+On the build Mac, at the merge commit: `release/build.sh 0.8.0 --cli --clean --notes release/notes/0.8.0.md`, then
+`cli/target/release/fullrepo-release verify dist/0.8.0` and `fullrepo-release publish dist/0.8.0 --server
+https://fullrepo.iso.com.az --repository downloads` (stable, `minimumServer` 0.8.0). Withdraw with `DELETE
+/api/repositories/downloads/releases/0.8.0/publish`.
+
+### macOS agent upgrade (each Mac, when you choose)
+
+`fr self-update` restarts a running agent. Running commands continue under their supervisors and sessions survive,
+but **open terminals end and open browsers close**. So, to interrupt nothing:
+
+```sh
+fr agent status                  # sessions and running commands (commands survive the restart)
+pgrep -fl .fullrepo-agent/browser/profiles   # an open session browser (closes with the restart)
+fr self-update --check           # "Available fr 0.8.0, Fits yes" once the server runs 0.8.0
+fr self-update --no-agent-restart   # install now; the running agent keeps going on 0.7.0
+# later, when no terminal or browser is in use (running commands continue across the restart):
+fr agent restart
+fr --version                     # fr 0.8.0
+fr agent status                  # running, connected
+```
+
+A handoff needs the agent in your login session, which is how `fr agent autostart` starts it (a LaunchAgent).
+`fr agent browser status` should show Chromium ready (Playwright 1.66.0, unchanged). Back: `fr self-update
+--rollback`, then `fr agent restart` at a quiet moment.
+
+**ChatGPT connector**: Settings → Apps & Connectors → FullRepo → **Refresh**, check `browser_request_handoff` and
+`browser_handoff_status`, start a new conversation.
+
+## Remaining limitations
+
+- **Linux desktop and Windows (WSLg) not run.** The display rules are implemented and unit-tested; a window on a Linux
+  desktop or through WSLg on the Home PC was not opened. The agent in WSL on the Home PC runs as a `systemd --user`
+  service; whether WSLg's display reaches it there is unverified. Without a display the answer is
+  `handoff_unavailable`, never a hidden window.
+- **No native Windows agent**, so no handoff on Windows outside WSL.
+- **Chromium only tested.** Firefox does not start on macOS 27 at all; WebKit was not run with a handoff.
+- **A person is needed at the device.** A headless server or an agent started over SSH without a desktop session
+  cannot hand over (`handoff_unavailable` on Linux; on macOS the window opens only in a logged-in session).
+- **What the profile keeps stays.** Cookies the site stores persistently during a cancelled handoff remain in the
+  project's profile, as with any use of it; delete `~/.fullrepo-agent/browser/profiles/<project>` to forget them.
+- **`sessionStorage` and `localStorage` of one origin are carried**: that of the page the person ends on. IndexedDB and
+  in-memory state of the page are not; an app that keeps its session only there signs in again (silently, through
+  the identity provider's cookie, in the common case).
+- **Blocked services in the window.** The window follows the project's allowed origins: Chrome's own services
+  (autofill, password leak check) and any CAPTCHA provider on another origin are blocked unless listed with
+  `--browser-origin`.
+- **One handoff per session at a time**, at most 30 minutes.
+- **What the AI may read afterwards is the signed-in application**, including anything the site itself displays
+  (names, e-mail addresses). That is the purpose; a site that displays a secret after sign-in shows it to the AI too.

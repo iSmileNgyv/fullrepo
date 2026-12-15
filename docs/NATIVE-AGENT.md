@@ -171,6 +171,7 @@ on are carried over inside the driver, and the page opens again without one-time
 | Session ends, agent stops | The window closes with the browser, as before |
 | Needs | A desktop session on the device. macOS: the agent runs in your login session (`fr agent autostart`). Linux: `DISPLAY` or `WAYLAND_DISPLAY`; a user service started without them uses `:0` / `wayland-0` when they exist. Windows: the agent in WSL with WSLg. No display: `handoff_unavailable` |
 | Audit | `browser.operate` with `op: handoff` (requested URL, reason, origin, expiry) |
+| Versions | Server and agent 0.8.0. An older agent answers `runner_unsupported` (update with `fr self-update`); nothing is sent to it |
 
 ### Browser engine limitations
 

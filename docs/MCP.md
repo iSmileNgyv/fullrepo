@@ -135,7 +135,7 @@ Tam ekran görüntüləri cihazda qalır. Ətraflı: [NATIVE-AGENT.md](NATIVE-AG
 | `browser_network` | `repo`, `workspaceId`, `after?`, `failedOnly?`, `urlContains?`, `types?`, `headers?`, `bodyOf?`, `maxBytes?` | Sorğular (status, vaxt, xəta); gizli görünən header və query dəyərləri gizlədilir; `bodyOf` bir cavabın mətnini qaytarır. |
 | `browser_close` | `repo`, `workspaceId` | Brauzeri bağlayır (sessiya bitəndə və 30 dəqiqə boş qalanda da bağlanır). Handoff zamanı onu ləğv edir və insanın pəncərəsini bağlayır. |
 | `browser_request_handoff` | `repo`, `workspaceId`, `url?`, `reason?` (≤ 300 simvol, insana göstərilir), `timeoutSeconds?` (30–1800, default 600) | Brauzeri cihazdakı insana verir (giriş, MFA, CAPTCHA): eyni profil və icazəli origin-lərlə görünən pəncərə açılır. İnsan **Resume AI** və ya **Cancel** basana qədər digər brauzer alətləri `handoff_active` qaytarır. AI heç vaxt parol və ya kod istəmir. |
-| `browser_handoff_status` | `repo`, `workspaceId`, `wait?` (0–20 san.) | `waiting`, `resuming`, `resumed` (AI-ın indi olduğu səhifə ilə), `cancelled`, `timed_out`, `failed` və ya `none`. İnsanın yazdıqları, URL-ləri və sorğuları heç vaxt qaytarılmır. |
+| `browser_handoff_status` | `repo`, `workspaceId`, `wait?` (0–20 san.) | `waiting`, `resuming`, `resumed` (AI-ın indi olduğu səhifə ilə), `cancelled`, `timed_out`, `failed` və ya `none`. İnsanın yazdıqları, URL-ləri və sorğuları heç vaxt qaytarılmır. Cihazda 0.8.0-dan köhnə agent: `runner_unsupported`. |
 
 Tipik axın: `start_execution` (dev server) → `browser_navigate {url, screenshot: true}` → `browser_screenshot
 {viewport: "mobile"}` → `browser_inspect {mode: "layout"}` / `browser_console` / `browser_network {failedOnly: true}` →
