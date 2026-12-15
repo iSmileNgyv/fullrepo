@@ -139,7 +139,7 @@ pub(super) async fn operate(
             "The browser runs on a connected device: open a native session (create_workspace with a device and project)",
         ));
     }
-    check_device(&state, &workspace).await?;
+    check_device(&state, &workspace, &op).await?;
     let mut job = Value::Object(fields.clone());
     job["op"] = json!(op);
     job["worktree_id"] = json!(workspace.id);
@@ -278,8 +278,9 @@ fn check(op: &str, allowed: &[&str], body: Value) -> Result<Map<String, Value>> 
     Ok(fields)
 }
 
-/// The device must still share the project with a browser allowed, and run an agent that has one.
-async fn check_device(state: &AppState, workspace: &super::Workspace) -> Result<()> {
+/// The device must still share the project with a browser allowed, and run an agent that has one
+/// (and, for a handoff, an agent that knows it).
+async fn check_device(state: &AppState, workspace: &super::Workspace, op: &str) -> Result<()> {
     let capabilities: Value =
         sqlx::query_scalar("SELECT capabilities FROM fullrepo_runners WHERE id=$1")
             .bind(&workspace.runner_id)
@@ -293,6 +294,13 @@ async fn check_device(state: &AppState, workspace: &super::Workspace) -> Result<
             409,
             "runner_unsupported",
             "The device's fr agent has no browser yet: update it (fr self-update) and restart it",
+        ));
+    }
+    if op.starts_with("handoff") && !reports(&capabilities, tool::BROWSER_HANDOFF) {
+        return Err(ApiError::new(
+            409,
+            "runner_unsupported",
+            "The device's fr agent cannot hand the browser to a person yet (0.8.0 or later): its owner runs fr self-update. Nothing was sent to the device",
         ));
     }
     let project = super::super::projects(&capabilities)
@@ -311,6 +319,12 @@ async fn check_device(state: &AppState, workspace: &super::Workspace) -> Result<
         )),
         Some(_) => Ok(()),
     }
+}
+
+fn reports(capabilities: &Value, capability: &str) -> bool {
+    capabilities
+        .as_array()
+        .is_some_and(|list| list.iter().any(|item| item == capability))
 }
 
 /// Known credential shapes in the text the page produced (console, bodies, HTML) are replaced, as in

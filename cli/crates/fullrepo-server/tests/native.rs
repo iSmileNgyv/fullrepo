@@ -1141,7 +1141,7 @@ async fn browser_handoff_a_person_signs_in_and_hands_back() {
     // Left by earlier tests in this process.
     std::env::remove_var("FULLREPO_AGENT_BROWSER_IDLE_SECONDS");
     std::env::remove_var("FULLREPO_AGENT_BROWSER_TEST_HANDOFF_MS");
-    let (_server, http) = start(true).await;
+    let (test_server, http) = start(true).await;
     let repo = http.new_repo();
     let client = owner(&http, &repo);
     let mut device = Device::setup(&http, &repo.owner, &[&repo.key]).await;
@@ -1456,6 +1456,42 @@ async fn browser_handoff_a_person_signs_in_and_hands_back() {
         "workspace_not_found"
     );
 
+    // An agent before the handoff (0.7.0) does not report it: refused on the server, nothing sent.
+    // Its record is changed here; it reports its capabilities again when it reconnects.
+    sqlx::query(
+        "UPDATE fullrepo_runners SET capabilities = capabilities - 'browser.handoff' WHERE id=$1",
+    )
+    .bind(&device.id)
+    .execute(&test_server.state.pool)
+    .await
+    .unwrap();
+    let old = client.open(&device.id, "signin").await;
+    for (tool, arguments) in [
+        (
+            "browser_request_handoff",
+            json!({"workspaceId":old,"url":format!("{base}/signin")}),
+        ),
+        ("browser_handoff_status", json!({"workspaceId":old})),
+    ] {
+        assert_eq!(
+            client.refused(tool, arguments).await,
+            "runner_unsupported",
+            "{tool}"
+        );
+    }
+    assert!(
+        !chromium_with(&profile).await,
+        "nothing started on the device"
+    );
+    client
+        .call("destroy_workspace", json!({"workspaceId":old}))
+        .await;
+    sqlx::query("UPDATE fullrepo_runners SET capabilities = capabilities || '[\"browser.handoff\"]'::jsonb WHERE id=$1")
+        .bind(&device.id)
+        .execute(&test_server.state.pool)
+        .await
+        .unwrap();
+
     // 12. The session ends during a handoff: the window closes.
     client
         .browser(
@@ -1612,10 +1648,12 @@ async fn browser_handoff_acceptance_with_a_real_sign_in() {
 
     // 3. It waits for the owner.
     let started = std::time::Instant::now();
+    let mut polls = vec![asked.clone()];
     let status = loop {
         let (status, _) = client
             .browser("browser_handoff_status", with(json!({"wait":20})))
             .await;
+        polls.push(status.clone());
         if !matches!(status["handoff"].as_str(), Some("waiting" | "resuming")) {
             break status;
         }
@@ -1671,23 +1709,87 @@ async fn browser_handoff_acceptance_with_a_real_sign_in() {
         .iter()
         .filter(|entry| entry["url"].as_str().unwrap().contains("callback"))
         .count();
-    let text = format!("{console}{network}{status}");
-    // Credential-shaped text, not the word: the note of blocked origins names Chrome's own
-    // passwordsleakcheck-pa.googleapis.com, which the boundary refused.
-    let leaks: Vec<&str> = [
-        "password=",
-        "\"password\":",
-        "login-actions/authenticate",
-        "code=",
-        "KEYCLOAK_",
-        "AUTH_SESSION_ID",
-    ]
-    .into_iter()
-    .filter(|needle| text.contains(needle))
-    .collect();
+    // While the person had control, the AI got the handoff's own fields only: no URL, title or
+    // text of their window.
+    let allowed = [
+        "handoff",
+        "handoffId",
+        "origin",
+        "reason",
+        "startedAt",
+        "expiresAt",
+        "endedAt",
+        "detail",
+        "blockedOrigins",
+        "page",
+    ];
+    for poll in &polls {
+        for key in poll.as_object().unwrap().keys() {
+            assert!(allowed.contains(&key.as_str()), "{key} in {poll}");
+        }
+        if poll["handoff"] != "resumed" {
+            assert!(poll.get("page").is_none(), "{poll}");
+        }
+    }
+    // Blocked requests are reported as bare origins, nothing of their paths or queries.
+    let origin_only = |text: &str| {
+        url::Url::parse(text).is_ok_and(|url| url.origin().ascii_serialization() == text)
+    };
+    for origin in status["blockedOrigins"].as_array().into_iter().flatten() {
+        assert!(origin_only(origin.as_str().unwrap()), "{origin}");
+    }
+    // The console holds only the note of blocked origins: no message of the sign-in pages.
+    for entry in console["entries"].as_array().unwrap() {
+        assert_eq!(entry["level"], "blocked", "{entry}");
+        let text = entry["text"].as_str().unwrap();
+        let listed = text
+            .strip_prefix("During the browser handoff, requests to ")
+            .and_then(|rest| rest.strip_suffix(" were blocked: not allowed origins"))
+            .unwrap_or_else(|| panic!("{entry}"));
+        assert!(listed.split(", ").all(origin_only), "{entry}");
+    }
+    // The page the AI is back on carries no sign-in callback.
+    let back = url::Url::parse(status["page"]["url"].as_str().unwrap()).unwrap();
+    for name in ["code", "state", "session_state", "iss"] {
+        assert!(!back.query_pairs().any(|(key, _)| key == name), "{back}");
+    }
+    // Credentials, tokens, cookies, callback codes and the identity provider's login actions, in
+    // every answer since the handoff and in the signed-in page as the AI reads it. Case-insensitive,
+    // credential-shaped: the note of blocked origins may name passwordsleakcheck-pa.googleapis.com.
+    let answers = format!("{}{console}{network}", json!(polls)).to_lowercase();
+    let page_text = tree.to_lowercase();
+    let mut leaks: Vec<String> = Vec::new();
+    for (needle, in_page) in [
+        ("password=", true),
+        ("\"password\":", true),
+        ("passwd", true),
+        ("access_token", true),
+        ("refresh_token", true),
+        ("id_token", true),
+        ("bearer ", true),
+        ("keycloak_session", true),
+        ("keycloak_identity", true),
+        ("auth_session_id", true),
+        ("authjs.session-token", true),
+        ("authjs.csrf-token", true),
+        ("authjs.pkce", true),
+        ("authjs.state", true),
+        ("login-actions", true),
+        ("code=", false),
+        ("session_state", false),
+        ("/protocol/openid-connect", false),
+        ("/api/auth/callback", false),
+    ] {
+        if answers.contains(needle) {
+            leaks.push(format!("answers: {needle}"));
+        }
+        if in_page && page_text.contains(needle) {
+            leaks.push(format!("page: {needle}"));
+        }
+    }
     evidence(
         "5. after the handoff",
-        json!({"consoleEntries":console["entries"].as_array().unwrap().len(),
+        json!({"statusAnswers":polls.len(),"consoleEntries":console["entries"].as_array().unwrap().len(),
             "networkEntries":entries.len(),"requestsToOtherOrigins":identity_provider.len(),
             "callbackRequests":callbacks,"leaks":leaks}),
     );

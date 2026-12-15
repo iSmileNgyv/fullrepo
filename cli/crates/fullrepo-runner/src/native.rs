@@ -228,6 +228,7 @@ impl Native {
             "restriction:none".to_owned(),
         ];
         list.extend(tool::NATIVE.map(String::from));
+        list.push(tool::BROWSER_HANDOFF.to_owned());
         for (name, project) in lock(&self.projects).iter() {
             list.push(
                 ProjectCapability {
