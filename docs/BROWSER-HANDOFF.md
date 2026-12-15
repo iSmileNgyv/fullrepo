@@ -1,7 +1,7 @@
 # Browser handoff (human in the loop)
 
-Status: 0.8.0, merged into `main`, acceptance passed on macOS; **production deployment pending approval** (see
-[Release 0.8.0](#release-080)). Builds on the S4 browser of native sessions ([NATIVE-AGENT.md](NATIVE-AGENT.md#browser));
+Status: 0.8.0, **in production since 2026-12-15** (server `18b499d`, `fr` 0.8.0 published); acceptance passed on
+macOS. See [Deployment](#deployment-2026-12-15). Builds on the S4 browser of native sessions ([NATIVE-AGENT.md](NATIVE-AGENT.md#browser));
 no new transport, endpoint family or permission.
 
 An AI client driving the browser of a native session reaches a page only a person may get past: a sign-in, MFA, a
@@ -152,8 +152,7 @@ made credential-shaped and broader before run 2.
 
 ## Release 0.8.0
 
-Prepared on `main` (version `0.8.0` in `cli/Cargo.toml`, notes `release/notes/0.8.0.md`). Not built, published or
-deployed: production steps wait for approval.
+Version `0.8.0` in `cli/Cargo.toml`, notes `release/notes/0.8.0.md`; deployed as below after approval.
 
 ### Server deployment (after approval)
 
@@ -206,6 +205,25 @@ A handoff needs the agent in your login session, which is how `fr agent autostar
 
 **ChatGPT connector**: Settings → Apps & Connectors → FullRepo → **Refresh**, check `browser_request_handoff` and
 `browser_handoff_status`, start a new conversation.
+
+## Deployment 2026-12-15
+
+| Item | Result |
+| --- | --- |
+| Merge | `feat/browser-handoff` into `main` without fast-forward: **`18b499d`**, pushed |
+| Drain | 0 running executions and 0 running batches, checked before the backup and again right before the switch. 3 open native sessions left open (they live on the devices) |
+| Backup | `/srv/fullrepo/backups/fullrepo-20261215T175305Z-pre-18b499d/`: `database.dump` (128.0 MB, 55 table-data sections), `blobs.tar.gz` (617.3 MB), `compose.yaml`, `.env` (0600), `containers-pre-18b499d.txt`; `SHA256SUMS` verified. No new environment variables |
+| Image | `fullrepo:18b499d` = `0dca0c9f1efa`, built on the host from `git archive 18b499d` with `FULLREPO_BUILD_VERSION=0.8.0`, `FULLREPO_BUILD_COMMIT=18b499d` (`build-18b499d.log`, exit 0). Source in `/srv/fullrepo/src` (previous in `src.pre-18b499d`). Web, Postgres and sandbox images not rebuilt: the web UI keeps 0.5.1 without the one-line `handoff_active` hint |
+| Switch | `fullrepo:prev` = `b763eeef1cc3` (`222edb5`, 0.7.0); `docker compose up -d --no-deps --no-build --force-recreate server` |
+| Downtime | `/healthz` every 0.1 s on the host: 33 failed probes over **6.8 s** (`probe-18b499d.log`) |
+| After | `/api/version` 0.8.0 `18b499d`, runner protocol 1; container healthy, 0 restarts, no error lines; `/healthz`, `/`, `/install.sh`, `/api/downloads`, `/.well-known/oauth-protected-resource/mcp` 200; anonymous `POST /mcp` and `/api/auth/self` 401; runner WebSocket `/runner/v1` 101 |
+| Data | Row counts of all tables before/after identical except `fullrepo_audit_events` +2 (`runner.connect`, `mcp.call`) and `fullrepo_audit_logs` +1 (the health probe's `SUSPICIOUS_ACTIVITY` warning, as in 0.7.0). No schema change |
+| Other services | Name, image and ID of every container on the host unchanged except `fullrepo-server`: ISO Observe (`observe-api`, `-gateway`, `-db`, `-vector`, `-dashboards`), ProcuraX, Keycloak, AI Hub and the rest untouched |
+| Agents | Both devices (ISO Home PC, MacBook), `fr` 0.7.0, reconnected by themselves within seconds, not restarted. They report `browser.op` and not `browser.handoff`: everything works as before, a handoff on them is refused with `runner_unsupported` |
+| `fr` 0.8.0 | `release/build.sh 0.8.0 --cli --clean` at `18b499d`: 5 archives (macOS arm64/x86_64, Linux arm64/x86_64, Windows x86_64), `fullrepo-release verify` OK, published to `downloads` as **0.8.0 stable** (`minimumServer` 0.8.0, runner protocol 1). The macOS arm64 archive downloaded from production matches its SHA-256 and reports `fr 0.8.0`; `fr self-update --check` on the MacBook: "Available fr 0.8.0, Fits yes". VS Code extension not rebuilt |
+
+Rollback: server as in [Server deployment](#server-deployment-after-approval) (`fullrepo:prev`, no restore needed);
+agent release withdrawn with `DELETE /api/repositories/downloads/releases/0.8.0/publish`.
 
 ## Remaining limitations
 
