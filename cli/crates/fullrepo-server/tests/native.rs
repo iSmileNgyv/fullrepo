@@ -44,6 +44,8 @@ fn main() {
         the_device_owner_ends_sessions_and_unshares_projects,
         a_browser_on_the_device_finds_a_visual_fault_and_verifies_the_fix,
         browser_forms_origin_boundary_redaction_cleanup_and_engines,
+        browser_handoff_a_person_signs_in_and_hands_back,
+        browser_handoff_acceptance_with_a_real_sign_in,
         o1_native_batches_run_on_the_device_and_survive_an_agent_restart,
         o3_native_bulk_files_on_a_real_directory,
         o2_o3_benchmark_single_file_tools_against_bulk_tools,
@@ -1109,6 +1111,615 @@ async fn a_browser_on_the_device_finds_a_visual_fault_and_verifies_the_fix() {
         .call("destroy_workspace", json!({"workspaceId":plain}))
         .await;
     assert_eq!(device.stop().await, Exit::Stopped);
+}
+
+/// Browser handoff: the AI asks the person at the device to sign in. The visible window opens with
+/// the project's profile; while it is open the AI can see and do nothing in the browser; the person
+/// signs in (a session-only cookie, a one-time code, tokens in storage) and presses Resume AI; the
+/// AI goes on signed in without any of the secrets reaching it. Then: Cancel on the device, the AI
+/// withdrawing (browser_close), a closed window, a timeout, the session ending and the agent stopping
+/// during a handoff; refusals for other projects, users and arguments. The person is
+/// `fixtures/handoff-person.mjs`, connected to the window through a debugging port opened for tests.
+async fn browser_handoff_a_person_signs_in_and_hands_back() {
+    if std::env::var_os("FULLREPO_AGENT_BROWSER_DIR").is_none() {
+        println!("skipped: FULLREPO_AGENT_BROWSER_DIR is not set");
+        return;
+    }
+    let free = || {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    };
+    let debug = free();
+    std::env::set_var("FULLREPO_AGENT_BROWSER_TEST_DEBUG_PORT", debug.to_string());
+    std::env::set_var(
+        "FULLREPO_AGENT_BROWSER_TEST_HOST_RULES",
+        "MAP blocked.test 127.0.0.1",
+    );
+    // Left by earlier tests in this process.
+    std::env::remove_var("FULLREPO_AGENT_BROWSER_IDLE_SECONDS");
+    std::env::remove_var("FULLREPO_AGENT_BROWSER_TEST_HANDOFF_MS");
+    let (_server, http) = start(true).await;
+    let repo = http.new_repo();
+    let client = owner(&http, &repo);
+    let mut device = Device::setup(&http, &repo.owner, &[&repo.key]).await;
+    share_browser_project(&device, "app", &repo.key);
+    // Like the ProcuraX acceptance: read-only, no commands, a browser only.
+    let path = device.projects.path().join("signin");
+    std::fs::create_dir_all(&path).unwrap();
+    let (mut config, _) = identity::load(&device.state).unwrap();
+    config.projects.insert(
+        "signin".into(),
+        Project {
+            path: std::fs::canonicalize(path).unwrap(),
+            repository: repo.key.clone(),
+            write: false,
+            exec: false,
+            pty: false,
+            browser: true,
+            browser_origins: Vec::new(),
+        },
+    );
+    identity::save(&config).unwrap();
+    device.share_web_app("no-browser", &repo.key, false);
+    device.start();
+    online(&client, &device.id).await;
+    let app_session = client.open(&device.id, "app").await;
+    let port = free();
+    let app =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browser-app.mjs");
+    let server = client
+        .start(
+            &app_session,
+            json!({"command":format!("exec node {} {port}", app.display()),"timeoutSeconds":900}),
+        )
+        .await;
+    eventually("test app", 20, || async move {
+        blocking(move || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()).await
+    })
+    .await;
+    let base = format!("http://127.0.0.1:{port}");
+    let session = client.open(&device.id, "signin").await;
+    let profile = device.state.join("browser/profiles/signin");
+    let with = |extra: Value| {
+        let mut request = json!({"workspaceId":session});
+        for (key, value) in extra.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        request
+    };
+    let secrets = [
+        "person-password-8",
+        "session-cookie-10",
+        "oauth-code-11",
+        "storage-token-12",
+    ];
+    let reason = "Sign in to the test app so I can check the account page";
+
+    // 1. The AI lands on the sign-in page and cannot go on alone.
+    let (landing, _) = client
+        .browser(
+            "browser_navigate",
+            with(json!({"url":format!("{base}/account")})),
+        )
+        .await;
+    assert!(
+        landing["url"].as_str().unwrap().ends_with("/signin"),
+        "{landing}"
+    );
+    let (none, _) = client
+        .browser("browser_handoff_status", with(json!({})))
+        .await;
+    assert_eq!(none["handoff"], "none", "{none}");
+
+    // 2. It hands the browser to the person.
+    let (asked, _) = client
+        .browser(
+            "browser_request_handoff",
+            with(json!({"reason":reason,"timeoutSeconds":300})),
+        )
+        .await;
+    evidence("handoff requested", &asked);
+    assert_eq!(asked["handoff"], "waiting", "{asked}");
+    assert_eq!(asked["origin"], json!(base));
+    assert!(asked["handoffId"].as_str().unwrap().starts_with("hof_"));
+
+    // 3. Meanwhile nothing can be seen or done in the browser.
+    for (tool, arguments) in [
+        ("browser_screenshot", json!({})),
+        ("browser_inspect", json!({"mode":"text"})),
+        ("browser_console", json!({})),
+        ("browser_network", json!({"headers":true})),
+        (
+            "browser_interact",
+            json!({"action":"click","role":"button","name":"Sign in"}),
+        ),
+        ("browser_navigate", json!({"reload":true})),
+        ("browser_request_handoff", json!({})),
+    ] {
+        assert_eq!(
+            client.refused(tool, with(arguments)).await,
+            "handoff_active",
+            "{tool}"
+        );
+    }
+    let (waiting, _) = client
+        .browser("browser_handoff_status", with(json!({"wait":1})))
+        .await;
+    assert_eq!(waiting["handoff"], "waiting", "{waiting}");
+
+    // 4. The person signs in in the visible window and hands back.
+    let seen = person(
+        debug,
+        "signin-resume",
+        Some(format!("http://blocked.test:{port}/landing")),
+    )
+    .await;
+    evidence("the person saw", &seen);
+    let control = seen["control"].as_str().unwrap();
+    assert!(
+        control.contains("The AI is paused") && control.contains(reason),
+        "{seen}"
+    );
+    assert_eq!(seen["controlReopened"], true, "{seen}");
+    assert_eq!(
+        seen["stillOpen"], true,
+        "a page cannot press Resume AI: {seen}"
+    );
+    assert!(!seen["forged"].as_str().unwrap().contains("200"), "{seen}");
+    assert!(
+        seen["lastUrl"]
+            .as_str()
+            .unwrap()
+            .contains("/callback?code="),
+        "{seen}"
+    );
+    assert_ne!(seen["blocked"], "opened", "{seen}");
+
+    // 5. Control is back: signed in, cookies and storage kept, the one-time code not sent again.
+    let (back, _) = client
+        .browser("browser_handoff_status", with(json!({"wait":20})))
+        .await;
+    evidence("handed back", &back);
+    assert_eq!(back["handoff"], "resumed", "{back}");
+    assert_eq!(
+        back["page"]["url"],
+        json!(format!("{base}/account")),
+        "{back}"
+    );
+    let (account, _) = client
+        .browser("browser_inspect", with(json!({"mode":"text"})))
+        .await;
+    let text = account["text"].as_str().unwrap();
+    evidence("account page", text);
+    assert!(text.contains("Signed in as ada"), "{text}");
+    assert!(
+        text.contains("session storage kept, local storage kept"),
+        "{text}"
+    );
+    let counted = hits(port);
+    assert!(counted.get("code reused").is_none(), "{counted}");
+    assert!(
+        counted.get("blocked.test /landing").is_none(),
+        "the boundary held for the person: {counted}"
+    );
+
+    // 6. Nothing of the sign-in reached the AI: not in the console, the network log, the page or
+    // the answers; only which origin was refused.
+    let (console, _) = client
+        .browser("browser_console", with(json!({"limit":200})))
+        .await;
+    let (network, _) = client
+        .browser("browser_network", with(json!({"limit":200,"headers":true})))
+        .await;
+    let (html, _) = client
+        .browser("browser_inspect", with(json!({"mode":"html"})))
+        .await;
+    let everything = format!("{asked}{waiting}{back}{console}{network}{html}{account}");
+    for secret in secrets {
+        assert!(!everything.contains(secret), "{secret} reached the AI");
+    }
+    for entry in network["entries"].as_array().unwrap() {
+        let url = entry["url"].as_str().unwrap();
+        assert!(
+            !url.contains("/callback") && !(url.contains("/signin") && entry["method"] == "POST"),
+            "a request of the person was recorded: {entry}"
+        );
+    }
+    let note = console["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["level"] == "blocked")
+        .unwrap_or_else(|| panic!("{console}"));
+    evidence("blocked during the handoff", &note["text"]);
+    assert!(note["text"]
+        .as_str()
+        .unwrap()
+        .contains(&format!("http://blocked.test:{port} were blocked")));
+
+    // 7. Cancel on the device: the AI gets its browser back as it was, still signed in.
+    client
+        .browser(
+            "browser_request_handoff",
+            with(json!({"reason":"Check the page"})),
+        )
+        .await;
+    person(debug, "cancel", None).await;
+    let (cancelled, _) = client
+        .browser("browser_handoff_status", with(json!({"wait":20})))
+        .await;
+    evidence("cancelled on the device", &cancelled);
+    assert_eq!(cancelled["handoff"], "cancelled", "{cancelled}");
+    assert_eq!(cancelled["detail"], "Cancelled on the device");
+    let (again, _) = client
+        .browser(
+            "browser_navigate",
+            with(json!({"url":format!("{base}/account")})),
+        )
+        .await;
+    assert_eq!(again["title"], "Account", "{again}");
+
+    // 8. The person closes the whole window: cancelled, the AI's browser comes back.
+    client
+        .browser("browser_request_handoff", with(json!({})))
+        .await;
+    person(debug, "close-window", None).await;
+    let (closed, _) = client
+        .browser("browser_handoff_status", with(json!({"wait":20})))
+        .await;
+    assert_eq!(closed["handoff"], "cancelled", "{closed}");
+    assert_eq!(closed["detail"], "The window was closed on the device");
+    assert_eq!(closed["page"]["title"], "Account", "{closed}");
+
+    // 9. The AI withdraws its request: the window closes and no browser is left.
+    client
+        .browser("browser_request_handoff", with(json!({})))
+        .await;
+    let (withdrawn, _) = client.browser("browser_close", with(json!({}))).await;
+    assert_eq!(withdrawn["handoff"], "cancelled", "{withdrawn}");
+    let (ended, _) = client
+        .browser("browser_handoff_status", with(json!({})))
+        .await;
+    assert_eq!(
+        ended["handoff"], "none",
+        "the driver ended with the browser: {ended}"
+    );
+    eventually("no browser left", 15, || async {
+        !chromium_with(&profile).await
+    })
+    .await;
+    assert!(!chromium_with(&profile).await);
+
+    // 10. Nobody answers: the handoff times out (shortened for the test).
+    std::env::set_var("FULLREPO_AGENT_BROWSER_TEST_HANDOFF_MS", "3000");
+    client
+        .browser(
+            "browser_navigate",
+            with(json!({"url":format!("{base}/signin")})),
+        )
+        .await;
+    let (asked, _) = client
+        .browser("browser_request_handoff", with(json!({})))
+        .await;
+    assert_eq!(asked["handoff"], "waiting");
+    let (timed_out, _) = client
+        .browser("browser_handoff_status", with(json!({"wait":20})))
+        .await;
+    evidence("timed out", &timed_out);
+    assert_eq!(timed_out["handoff"], "timed_out", "{timed_out}");
+    std::env::remove_var("FULLREPO_AGENT_BROWSER_TEST_HANDOFF_MS");
+    client.browser("browser_close", with(json!({}))).await;
+
+    // 11. Arguments, other projects and other people.
+    // Outside the tool's schema or the server's checks: refused before anything reaches the device.
+    for arguments in [
+        json!({"timeoutSeconds":5}),
+        json!({"reason":"x".repeat(301)}),
+        json!({"password":"hunter2"}),
+    ] {
+        let client = client.clone();
+        let request = with(arguments.clone());
+        let answer = blocking(move || client.result("browser_request_handoff", request)).await;
+        assert!(
+            answer["error"]["code"] == -32602
+                || answer["result"]["structuredContent"]["error"] == "invalid_request",
+            "{arguments}: {answer}"
+        );
+    }
+    assert_eq!(
+        client
+            .refused(
+                "browser_request_handoff",
+                with(json!({"url":"https://example.com/"})),
+            )
+            .await,
+        "origin_not_allowed"
+    );
+    let plain = client.open(&device.id, "no-browser").await;
+    assert_eq!(
+        client
+            .refused(
+                "browser_request_handoff",
+                json!({"workspaceId":plain,"url":format!("{base}/signin")}),
+            )
+            .await,
+        "not_authorized"
+    );
+    let (_, stranger) = member(&http, &repo);
+    assert_eq!(
+        stranger
+            .refused("browser_handoff_status", with(json!({})))
+            .await,
+        "workspace_not_found"
+    );
+
+    // 12. The session ends during a handoff: the window closes.
+    client
+        .browser(
+            "browser_request_handoff",
+            with(json!({"url":format!("{base}/signin")})),
+        )
+        .await;
+    assert!(chromium_with(&profile).await);
+    client
+        .call("destroy_workspace", json!({"workspaceId":session}))
+        .await;
+    eventually("window closed with the session", 15, || async {
+        !chromium_with(&profile).await
+    })
+    .await;
+
+    // 13. The agent stops during a handoff: the window closes too.
+    let session = client.open(&device.id, "signin").await;
+    client
+        .browser(
+            "browser_request_handoff",
+            json!({"workspaceId":session,"url":format!("{base}/signin")}),
+        )
+        .await;
+    assert!(chromium_with(&profile).await);
+    client
+        .call("cancel_execution", json!({"executionId":server}))
+        .await;
+    assert_eq!(device.stop().await, Exit::Stopped);
+    eventually("window closed with the agent", 15, || async {
+        !chromium_with(&profile).await
+    })
+    .await;
+    std::env::remove_var("FULLREPO_AGENT_BROWSER_TEST_DEBUG_PORT");
+}
+
+/// Browser handoff acceptance with a real application and a real person (docs/BROWSER-HANDOFF.md):
+/// skipped unless `FULLREPO_HANDOFF_ACCEPTANCE_URL` is set. A dedicated read-only project with only a
+/// browser, limited to `FULLREPO_HANDOFF_ACCEPTANCE_ORIGINS`; the AI opens the URL, follows the sign-in
+/// button (`FULLREPO_HANDOFF_ACCEPTANCE_SIGN_IN`, its accessible name) to the identity provider and asks
+/// for a handoff; the owner signs in in the window and presses Resume AI (up to 15 minutes); the AI then
+/// looks at the signed-in application. Evidence holds no page content: URL path, title, sizes, checks.
+async fn browser_handoff_acceptance_with_a_real_sign_in() {
+    let Ok(url) = std::env::var("FULLREPO_HANDOFF_ACCEPTANCE_URL") else {
+        println!("skipped: FULLREPO_HANDOFF_ACCEPTANCE_URL is not set");
+        return;
+    };
+    if std::env::var_os("FULLREPO_AGENT_BROWSER_DIR").is_none() {
+        println!("skipped: FULLREPO_AGENT_BROWSER_DIR is not set");
+        return;
+    }
+    for name in [
+        "FULLREPO_AGENT_BROWSER_TEST_DEBUG_PORT",
+        "FULLREPO_AGENT_BROWSER_TEST_HANDOFF_MS",
+        "FULLREPO_AGENT_BROWSER_TEST_HOST_RULES",
+        "FULLREPO_AGENT_BROWSER_IDLE_SECONDS",
+    ] {
+        std::env::remove_var(name);
+    }
+    let origins: Vec<String> = std::env::var("FULLREPO_HANDOFF_ACCEPTANCE_ORIGINS")
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    let app = url::Url::parse(&url).unwrap();
+    let (_server, http) = start(true).await;
+    let repo = http.new_repo();
+    let client = owner(&http, &repo);
+    let mut device = Device::setup(&http, &repo.owner, &[&repo.key]).await;
+    let path = device.projects.path().join("browser-handoff");
+    std::fs::create_dir_all(&path).unwrap();
+    let (mut config, _) = identity::load(&device.state).unwrap();
+    config.projects.insert(
+        "browser-handoff".into(),
+        Project {
+            path: std::fs::canonicalize(path).unwrap(),
+            repository: repo.key.clone(),
+            write: false,
+            exec: false,
+            pty: false,
+            browser: true,
+            browser_origins: origins.clone(),
+        },
+    );
+    identity::save(&config).unwrap();
+    device.start();
+    let shared = online(&client, &device.id).await;
+    evidence("project", &shared["projects"][0]);
+    let session = client.open(&device.id, "browser-handoff").await;
+    let with = |extra: Value| {
+        let mut request = json!({"workspaceId":session});
+        for (key, value) in extra.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        request
+    };
+    let place = |page: &Value| {
+        let url = url::Url::parse(page["url"].as_str().unwrap_or("about:blank")).unwrap();
+        format!(
+            "{}{} (title {:?})",
+            url.origin().ascii_serialization(),
+            url.path(),
+            page["title"]
+        )
+    };
+
+    // 1. The AI opens the application and is sent to sign in.
+    let (landing, _) = client
+        .browser("browser_navigate", with(json!({"url":url})))
+        .await;
+    evidence("1. AI opened", place(&landing));
+    if let Ok(button) = std::env::var("FULLREPO_HANDOFF_ACCEPTANCE_SIGN_IN") {
+        let (mut current, _) = client
+            .browser(
+                "browser_interact",
+                with(json!({"action":"click","role":"button","name":button})),
+            )
+            .await;
+        for _ in 0..20 {
+            let host = url::Url::parse(current["url"].as_str().unwrap())
+                .unwrap()
+                .host_str()
+                .map(str::to_owned);
+            if host.as_deref() != app.host_str() {
+                break;
+            }
+            let (waited, _) = client
+                .browser("browser_interact", with(json!({"action":"wait","ms":500})))
+                .await;
+            current = waited;
+        }
+        evidence("1. AI followed the sign-in button to", place(&current));
+    }
+    let (before, _) = client
+        .browser("browser_console", with(json!({"limit":1})))
+        .await;
+    let cursor = before["cursor"].as_u64().unwrap();
+
+    // 2. It hands the browser to the owner.
+    let (asked, _) = client
+        .browser(
+            "browser_request_handoff",
+            with(json!({"timeoutSeconds":900,
+                "reason":"Acceptance test of the browser handoff: sign in, then press Resume AI in the other tab."})),
+        )
+        .await;
+    evidence("2. handoff requested", &asked);
+    assert_eq!(asked["handoff"], "waiting", "{asked}");
+    assert_eq!(
+        client.refused("browser_screenshot", with(json!({}))).await,
+        "handoff_active"
+    );
+    println!(">>> Sign in in the window that opened, then press Resume AI (15 minutes).");
+
+    // 3. It waits for the owner.
+    let started = std::time::Instant::now();
+    let status = loop {
+        let (status, _) = client
+            .browser("browser_handoff_status", with(json!({"wait":20})))
+            .await;
+        if !matches!(status["handoff"].as_str(), Some("waiting" | "resuming")) {
+            break status;
+        }
+        assert!(started.elapsed() < Duration::from_secs(16 * 60), "{status}");
+    };
+    evidence(
+        "3. status",
+        json!({"handoff":status["handoff"],"detail":status["detail"],"blockedOrigins":status["blockedOrigins"],
+            "waitedSeconds":started.elapsed().as_secs()}),
+    );
+    assert_eq!(status["handoff"], "resumed", "{status}");
+    evidence("3. AI is back at", place(&status["page"]));
+    let page = url::Url::parse(status["page"]["url"].as_str().unwrap()).unwrap();
+    assert_eq!(page.host_str(), app.host_str(), "back on the application");
+
+    // 4. The AI inspects the signed-in application.
+    let (aria, _) = client
+        .browser(
+            "browser_inspect",
+            with(json!({"mode":"aria","maxBytes":131072})),
+        )
+        .await;
+    let tree = aria["text"].as_str().unwrap();
+    let (shot, image) = client.browser("browser_screenshot", with(json!({}))).await;
+    let (image_type, image_bytes) = image.expect("a picture");
+    evidence(
+        "4. AI inspected",
+        json!({"page":place(&aria),"ariaCharacters":tree.len(),
+            "links":tree.matches("- link").count(),"buttons":tree.matches("- button").count(),
+            "signInFormShown":tree.contains("textbox \"Password\"") || tree.contains("Daxil ol"),
+            "screenshot":{"type":image_type,"bytes":image_bytes.len(),"width":shot["screenshot"]["width"],"height":shot["screenshot"]["height"]}}),
+    );
+
+    // 5. Nothing of the sign-in reached the AI.
+    let (console, _) = client
+        .browser("browser_console", with(json!({"after":cursor,"limit":200})))
+        .await;
+    let (network, _) = client
+        .browser(
+            "browser_network",
+            with(json!({"after":cursor,"limit":200,"headers":true})),
+        )
+        .await;
+    let entries = network["entries"].as_array().unwrap();
+    let identity_provider: Vec<&Value> = entries
+        .iter()
+        .filter(|entry| {
+            let url = url::Url::parse(entry["url"].as_str().unwrap()).unwrap();
+            url.host_str() != app.host_str()
+        })
+        .collect();
+    let callbacks = entries
+        .iter()
+        .filter(|entry| entry["url"].as_str().unwrap().contains("callback"))
+        .count();
+    let text = format!("{console}{network}{status}");
+    let leaks: Vec<&str> = [
+        "password",
+        "login-actions/authenticate",
+        "code=",
+        "KEYCLOAK_",
+        "AUTH_SESSION_ID",
+    ]
+    .into_iter()
+    .filter(|needle| text.contains(needle))
+    .collect();
+    evidence(
+        "5. after the handoff",
+        json!({"consoleEntries":console["entries"].as_array().unwrap().len(),
+            "networkEntries":entries.len(),"requestsToOtherOrigins":identity_provider.len(),
+            "callbackRequests":callbacks,"leaks":leaks}),
+    );
+    assert!(identity_provider.is_empty(), "{identity_provider:?}");
+    assert_eq!(callbacks, 0);
+    assert!(leaks.is_empty(), "{leaks:?}");
+
+    client.browser("browser_close", with(json!({}))).await;
+    client
+        .call("destroy_workspace", json!({"workspaceId":session}))
+        .await;
+    assert_eq!(device.stop().await, Exit::Stopped);
+}
+
+/// `fixtures/handoff-person.mjs`: the person at the device, acting in the visible window.
+async fn person(debug: u16, action: &str, blocked: Option<String>) -> Value {
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/handoff-person.mjs");
+    let action = action.to_owned();
+    blocking(move || {
+        let output = std::process::Command::new("node")
+            .arg(script)
+            .arg(debug.to_string())
+            .arg(&action)
+            .args(blocked)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "person {action}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(output.stdout.trim_ascii()).unwrap()
+    })
+    .await
 }
 
 /// A project with a browser for the test application `fixtures/browser-app.mjs`.

@@ -455,8 +455,9 @@ async fn tools_are_listed_with_annotations_and_the_image_probe_hides_its_answer(
             .send()
             .ok();
         let tools = list["result"]["tools"].as_array().unwrap();
+        // Browser handoff added browser_request_handoff and browser_handoff_status.
         // O1 added run_batch and get_batch; O2/O3 read_workspace_files and apply_workspace_changes.
-        assert_eq!(tools.len(), 45 + 31);
+        assert_eq!(tools.len(), 45 + 33);
         for (name, read_only, destructive) in [
             ("read_workspace_files", true, Value::Null),
             ("apply_workspace_changes", false, json!(true)),
@@ -489,6 +490,8 @@ async fn tools_are_listed_with_annotations_and_the_image_probe_hides_its_answer(
             ("browser_console", true, Value::Null),
             ("browser_network", true, Value::Null),
             ("browser_close", false, json!(false)),
+            ("browser_request_handoff", false, json!(false)),
+            ("browser_handoff_status", true, Value::Null),
         ] {
             let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
             assert_eq!(tool["annotations"]["readOnlyHint"], read_only, "{name}");
