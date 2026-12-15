@@ -145,8 +145,32 @@ as your OS account like commands do; it is no sandbox either.
 
 What AI clients use ([MCP.md](MCP.md)): `browser_navigate` (URL, `reload`, `back`, `forward`, `viewport`, `engine`,
 optional screenshot), `browser_screenshot`, `browser_inspect` (`aria`, `text`, `html`, `layout`), `browser_interact` (click,
-fill, type, press, select, check, scroll, wait...), `browser_console`, `browser_network`, `browser_close`. Screenshot
-results are a text block and an image block only, the shape ChatGPT showed to the model in the S4.0 test.
+fill, type, press, select, check, scroll, wait...), `browser_console`, `browser_network`, `browser_close`,
+`browser_request_handoff`, `browser_handoff_status`. Screenshot results are a text block and an image block only, the
+shape ChatGPT showed to the model in the S4.0 test.
+
+### Browser handoff
+
+When a page needs a person (signing in, MFA, a CAPTCHA), the AI does not ask for credentials: it calls
+`browser_request_handoff`. On the device, the session's browser opens **in a visible window** with the project's own
+profile, at the page the AI was on (or `url`), and a second tab shows what the AI asked and two buttons: **Resume AI**
+and **Cancel**. The person signs in there. Resume AI closes the window and the AI goes on in its headless browser,
+signed in: cookies (also those of the session only), `localStorage` and `sessionStorage` of the page the person ended
+on are carried over inside the driver, and the page opens again without one-time sign-in parameters (`code`,
+`state`, tokens). Details, security properties and the acceptance run: [BROWSER-HANDOFF.md](BROWSER-HANDOFF.md).
+
+| What | How |
+| --- | --- |
+| Who may ask | Whoever may use the session's browser: the session's owner, `push` access, a project shared `--allow-browser`. A read-only project with only a browser is enough |
+| The AI meanwhile | Every browser tool but `browser_handoff_status` and `browser_close` answers `handoff_active`: no screenshots, page text, console or network. Nothing the person does is recorded; afterwards one console note lists the origins that were blocked, origins only |
+| The AI asks | `browser_handoff_status` (`wait` up to 20 s): `waiting`, `resuming`, `resumed` (with the page it now has), `cancelled`, `timed_out`, `failed`. Never URLs, titles or text of the person's window |
+| Allowed origins | The same boundary as for the AI: a sign-in on another origin (`auth.example.com`) has to be listed with `--browser-origin` |
+| Resume and Cancel | Only in the window: the control tab is served on `http://fullrepo-handoff.localhost/<random token>` and only to that tab, so no page and no request of the AI can press them. A closed control tab comes back |
+| Cancel, timeout, closed window | The window closes; the AI gets its browser back as it was before the request, nothing of the person's window. Default timeout 10 minutes (`timeoutSeconds`, 30 to 1800) |
+| The AI withdraws | `browser_close` during a handoff closes the person's window (`cancelled`) |
+| Session ends, agent stops | The window closes with the browser, as before |
+| Needs | A desktop session on the device. macOS: the agent runs in your login session (`fr agent autostart`). Linux: `DISPLAY` or `WAYLAND_DISPLAY`; a user service started without them uses `:0` / `wayland-0` when they exist. Windows: the agent in WSL with WSLg. No display: `handoff_unavailable` |
+| Audit | `browser.operate` with `op: handoff` (requested URL, reason, origin, expiry) |
 
 ### Browser engine limitations
 
@@ -155,7 +179,7 @@ results are a text block and an image block only, the shape ChatGPT showed to th
 | macOS 27 (Apple silicon), tested | works | works | **does not start**: Playwright 1.66's Firefox build exits with "Could not find profile folder" on this macOS version (also outside FullRepo); answered as `browser_unavailable` |
 | Linux x86_64 (Ubuntu 24.04, Playwright's image), tested | works | works | works |
 | Linux, other distributions | needs system libraries: `playwright install-deps chromium` as administrator (the install command prints it) | the same, `install-deps webkit` (several more libraries) | the same, `install-deps firefox` |
-| Windows | no native agent | | |
+| Windows | no native agent: the agent runs in WSL (Linux row); a browser handoff window needs WSLg | | |
 
 WebKit is Playwright's WebKit build, close to Safari but not Safari itself; Chromium is "Chrome for Testing", not
 your Google Chrome.
