@@ -7,6 +7,11 @@
 //! the repository, and a project for which the device's owner allowed a browser
 //! (`fr agent share --allow-browser`). Pages are limited to loopback addresses and the origins the
 //! owner listed; the device enforces it.
+//!
+//! Browser handoff (`handoff`, `handoff_status`): the AI asks the person at the device to take over
+//! the browser in a visible window (sign-in, MFA, CAPTCHA). Until they hand it back, the device
+//! refuses every other operation (`handoff_active`) and records nothing; the AI learns only whether
+//! and when control came back. `close` withdraws the request.
 
 use super::{native::PROFILE, refusal, usable, JOB_SECONDS};
 use crate::{
@@ -24,7 +29,7 @@ use fullrepo_runner::protocol::tool;
 use serde_json::{json, Map, Value};
 
 /// The operations and the arguments each takes.
-const OPERATIONS: [(&str, &[&str]); 7] = [
+const OPERATIONS: [(&str, &[&str]); 9] = [
     (
         "navigate",
         &[
@@ -98,9 +103,13 @@ const OPERATIONS: [(&str, &[&str]); 7] = [
         ],
     ),
     ("close", &[]),
+    ("handoff", &["url", "reason", "timeoutSeconds"]),
+    ("handoff_status", &["wait"]),
 ];
 /// What changes the browser's state is audited; reading it is not.
-const AUDITED: [&str; 3] = ["navigate", "interact", "close"];
+const AUDITED: [&str; 4] = ["navigate", "interact", "close", "handoff"];
+/// The longest wait of one `handoff_status`: the answer must come within the job's 25 seconds.
+const HANDOFF_WAIT_MAX: u64 = 20;
 const MAX_TEXT: usize = 64 * 1024;
 /// Room for the answer's text next to the picture in one MCP response.
 const TEXT_ROOM: usize = 24 * 1024;
@@ -118,7 +127,7 @@ pub(super) async fn operate(
             ApiError::new(
                 404,
                 "not_found",
-                "Browser operations: navigate, screenshot, inspect, interact, console, network, close",
+                "Browser operations: navigate, screenshot, inspect, interact, console, network, close, handoff, handoff_status",
             )
         })?;
     let fields = check(&op, allowed, body)?;
@@ -137,6 +146,8 @@ pub(super) async fn operate(
     // A picture must fit in one MCP answer as Base64, next to its text.
     let limit = state.config.fullrepo.mcp.max_response_bytes;
     job["maxImageBytes"] = json!(limit.saturating_sub(TEXT_ROOM) / 4 * 3);
+    // A wait for the handoff to end needs its seconds on top of the usual answer time.
+    let wait = fields.get("wait").and_then(Value::as_i64).unwrap_or(0);
     let mut answer = state
         .runners
         .call(
@@ -144,7 +155,7 @@ pub(super) async fn operate(
             &workspace.id,
             tool::BROWSER,
             job,
-            JOB_SECONDS,
+            JOB_SECONDS + wait,
         )
         .await
         .map_err(refusal)?;
@@ -153,6 +164,13 @@ pub(super) async fn operate(
         let mut details = json!({"workspaceId":workspace.id,"op":op,"url":answer["url"]});
         if op == "navigate" {
             details["requested"] = fields.get("url").cloned().unwrap_or(Value::Null);
+        }
+        if op == "handoff" {
+            details["requested"] = fields.get("url").cloned().unwrap_or(Value::Null);
+            details["reason"] = fields.get("reason").cloned().unwrap_or(Value::Null);
+            details["handoffId"] = answer["handoffId"].clone();
+            details["origin"] = answer["origin"].clone();
+            details["expiresAt"] = answer["expiresAt"].clone();
         }
         if op == "interact" {
             details["action"] = fields.get("action").cloned().unwrap_or(Value::Null);
@@ -222,6 +240,33 @@ fn check(op: &str, allowed: &[&str], body: Value) -> Result<Map<String, Value>> 
                 "engine",
                 "chromium, firefox or webkit",
             ));
+        }
+    }
+    if let Some(reason) = fields.get("reason") {
+        if !reason
+            .as_str()
+            .is_some_and(|text| text.chars().count() <= 300)
+        {
+            return Err(ApiError::validation(
+                "reason",
+                "Text up to 300 characters, shown to the person",
+            ));
+        }
+    }
+    if let Some(seconds) = fields.get("timeoutSeconds") {
+        if !seconds
+            .as_u64()
+            .is_some_and(|value| (30..=1800).contains(&value))
+        {
+            return Err(ApiError::validation(
+                "timeoutSeconds",
+                "Whole seconds from 30 to 1800",
+            ));
+        }
+    }
+    if let Some(wait) = fields.get("wait") {
+        if !wait.as_u64().is_some_and(|value| value <= HANDOFF_WAIT_MAX) {
+            return Err(ApiError::validation("wait", "Whole seconds from 0 to 20"));
         }
     }
     if op == "interact" && !fields.contains_key("action") {
@@ -315,6 +360,23 @@ mod tests {
         )
         .is_ok());
         assert!(check("close", OPERATIONS[6].1, Value::Null).is_ok());
+        let handoff = OPERATIONS[7].1;
+        assert!(check(
+            "handoff",
+            handoff,
+            json!({"url":"https://app.example/","reason":"Sign in, please","timeoutSeconds":600})
+        )
+        .is_ok());
+        assert!(check("handoff", handoff, Value::Null).is_ok());
+        assert!(check("handoff", handoff, json!({"url":"javascript:alert(1)"})).is_err());
+        assert!(check("handoff", handoff, json!({"timeoutSeconds":5})).is_err());
+        assert!(check("handoff", handoff, json!({"timeoutSeconds":7200})).is_err());
+        assert!(check("handoff", handoff, json!({"reason":"x".repeat(301)})).is_err());
+        assert!(check("handoff", handoff, json!({"password":"hunter2"})).is_err());
+        let status = OPERATIONS[8].1;
+        assert!(check("handoff_status", status, json!({"wait":20})).is_ok());
+        assert!(check("handoff_status", status, json!({"wait":21})).is_err());
+        assert!(check("handoff_status", status, json!({"wait":-1})).is_err());
     }
 
     #[test]

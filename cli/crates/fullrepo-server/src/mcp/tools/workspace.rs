@@ -34,6 +34,9 @@ pub(in crate::mcp) const INSTRUCTIONS: &str = concat!(
     "you, forward it to your visual context. browser_inspect gives the accessibility tree, text, HTML or layout ",
     "(boxes, styles, covered, overflowing), browser_interact clicks and types, browser_console and browser_network ",
     "show errors and requests. After editing files, browser_navigate reload=true and take a new screenshot to verify. ",
+    "When a page needs a person (sign-in, MFA, CAPTCHA), never ask for passwords or codes: browser_request_handoff gives ",
+    "the browser to the person at the device in a visible window; poll browser_handoff_status (wait=20) until it says ",
+    "resumed, then go on signed in. Until then every other browser tool is refused. ",
     "Full screenshots stay on the device\n",
     "- get_image_probe tests whether you can see images returned by tools",
 );
@@ -552,8 +555,24 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
                 "bodyOf":{"type":"integer","minimum":1},"maxBytes":{"type":"integer","minimum":1024,"maximum":131072,"default":32768}}),
         ),
         browser(
+            "browser_request_handoff",
+            "Native sessions: hand the browser to the person at the device for what you must not do or see: signing in, MFA, a CAPTCHA. Opens the page (url, or the current one) in a visible window there with the same profile and allowed origins; you see nothing of it. Until they press Resume AI or Cancel, other browser tools answer handoff_active. Never ask for credentials instead. Then call browser_handoff_status with wait=20.",
+            "/browser/handoff",
+            &["url", "reason", "timeoutSeconds"],
+            json!({"url":{"type":"string","maxLength":4096,"description":"Where the person starts, e.g. the app's sign-in page. Default: the current page."},
+                "reason":{"type":"string","maxLength":300,"description":"Shown to the person, e.g. 'Sign in to ProcuraX so I can check the orders page'."},
+                "timeoutSeconds":{"type":"integer","minimum":30,"maximum":1800,"default":600,"description":"After this the window closes and the handoff counts as timed_out."}}),
+        ),
+        browser(
+            "browser_handoff_status",
+            "Native sessions: whether the person handed the browser back. handoff: waiting, resuming, resumed (the browser is yours again, signed in; page tells where), cancelled, timed_out, failed or none. wait (seconds, up to 20) returns as soon as it ends. Never contains what the person typed or which pages they saw.",
+            "/browser/handoff_status",
+            &["wait"],
+            json!({"wait":{"type":"integer","minimum":0,"maximum":20,"default":0}}),
+        ),
+        browser(
             "browser_close",
-            "Native sessions: close the session's browser (it also closes when the session ends, or after 30 idle minutes). Its profile, with cookies, stays on the device for the next time.",
+            "Native sessions: close the session's browser (it also closes when the session ends, or after 30 idle minutes); during a handoff it cancels it and closes the person's window. Its profile, with cookies, stays on the device for the next time.",
             "/browser/close",
             &[],
             json!({}),
@@ -599,7 +618,11 @@ fn browser(
     // REST handler still requires push access, like every browser operation.
     tool.read_only = matches!(
         suffix,
-        "/browser/screenshot" | "/browser/inspect" | "/browser/console" | "/browser/network"
+        "/browser/screenshot"
+            | "/browser/inspect"
+            | "/browser/console"
+            | "/browser/network"
+            | "/browser/handoff_status"
     );
     tool
 }
