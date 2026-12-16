@@ -9,7 +9,8 @@
 import { createInterface } from 'node:readline';
 import { createServer, request as httpRequest } from 'node:http';
 import { connect } from 'node:net';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, openSync, closeSync, fstatSync, readSync, lstatSync, constants as fsConstants } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -35,7 +36,6 @@ let page = null;
 let mode = null; // the viewport the context was created with
 let engine = 'chromium'; // the engine of the open context, or the next one
 const ENGINES = ['chromium', 'firefox', 'webkit'];
-let shots = 0;
 const consoleLog = [];
 const network = [];
 const bodies = new Map(); // seq -> Response, the most recent MAX_BODIES
@@ -549,11 +549,13 @@ async function screenshot(input) {
   }
   const png = await target.screenshot({ ...options, type: 'png' });
   mkdirSync(settings.shotsDir, { recursive: true, mode: 0o700 });
-  const path = join(settings.shotsDir, `${String(++shots).padStart(4, '0')}-${Date.now()}.png`);
-  writeFileSync(path, png, { mode: 0o600 });
+  const sha256 = createHash('sha256').update(png).digest('hex');
+  const artifactId = `shot-${randomUUID()}-${sha256}`;
+  const path = join(settings.shotsDir, `${artifactId}.png`);
+  writeFileSync(path, png, { mode: 0o600, flag: 'wx' });
   const budget = Math.max(0, Number(input.maxImageBytes) || 0);
   const size = dimensions(png);
-  const shot = { path, width: size?.width, height: size?.height, bytes: png.length, truncatedAt: truncated ? FULL_PAGE_MAX_HEIGHT : undefined };
+  const shot = { path, artifactId, sha256, mimeType: 'image/png', width: size?.width, height: size?.height, bytes: png.length, truncatedAt: truncated ? FULL_PAGE_MAX_HEIGHT : undefined };
   let image = png.length <= budget && input.format !== 'jpeg' ? { mimeType: 'image/png', buffer: png } : null;
   for (const quality of [85, 70, 55, 40]) {
     if (image || input.format === 'png') break;
@@ -573,6 +575,54 @@ async function screenshot(input) {
   shot.imageBytes = image.buffer.length;
   shot.image = { mimeType: image.mimeType, data: image.buffer.toString('base64') };
   return shot;
+}
+
+// Only original screenshots in this session may be exported. No caller-supplied paths,
+// no arbitrary files, no network or credentials. All bytes are checked against the
+// digest in the ID; the browser's existing retention/reaping policy applies.
+const ARTIFACT_MAX = 20 * 1024 * 1024;
+const ARTIFACT_CHUNK = 64 * 1024;
+export function readArtifact(input, shotsDir = settings.shotsDir) {
+  const id = input.artifactId;
+  if (typeof id !== 'string' || !/^shot-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{64}$/.test(id)) {
+    throw new Refusal('invalid_input', 'Use the artifactId returned by a screenshot in this workspace');
+  }
+  const offset = input.offset ?? 0;
+  const length = input.length ?? ARTIFACT_CHUNK;
+  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 1 || length > ARTIFACT_CHUNK) {
+    throw new Refusal('invalid_input', 'offset must be nonnegative and length must be 1..65536');
+  }
+  let fd;
+  try {
+    if (!lstatSync(shotsDir).isDirectory()) throw new Error('not a directory');
+    fd = openSync(join(shotsDir, id + '.png'), fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > ARTIFACT_MAX || stat.nlink !== 1) {
+      throw new Refusal('artifact_invalid', 'Not a regular screenshot of at most 20 MiB');
+    }
+    // Bounded reads even if a local process changes the file after fstat.
+    const data = Buffer.alloc(stat.size + 1);
+    let count = 0;
+    while (count < data.length) {
+      const n = readSync(fd, data, count, data.length - count, count);
+      if (n === 0) break;
+      count += n;
+    }
+    if (count !== stat.size) throw new Refusal('artifact_changed', 'Screenshot changed after capture');
+    const bytes = data.subarray(0, count);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    if (sha256 !== id.slice(-64)) throw new Refusal('artifact_changed', 'Screenshot changed after capture');
+    if (offset > bytes.length) throw new Refusal('invalid_input', 'Offset exceeds screenshot size');
+    const chunk = bytes.subarray(offset, offset + length);
+    return { artifactId: id, mimeType: 'image/png', sha256, bytes: bytes.length,
+      offset, nextOffset: offset + chunk.length, eof: offset + chunk.length === bytes.length,
+      encoding: 'base64', data: chunk.toString('base64') };
+  } catch (err) {
+    if (err instanceof Refusal) throw err;
+    throw new Refusal('artifact_not_found', 'Screenshot unavailable in this workspace or expired');
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 // ------------------------------------------------------------------ targets
@@ -896,6 +946,10 @@ const actions = {
     const p = await current();
     if (input.viewport) await settle(p);
     return { ...(await state()), screenshot: await screenshot(input) };
+  },
+
+  async artifact_read(input) {
+    return readArtifact(input);
   },
 
   async inspect(input) {

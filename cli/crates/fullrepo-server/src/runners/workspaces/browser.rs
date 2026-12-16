@@ -27,9 +27,10 @@ use axum::{
 };
 use fullrepo_runner::protocol::tool;
 use serde_json::{json, Map, Value};
+mod artifact;
 
 /// The operations and the arguments each takes.
-const OPERATIONS: [(&str, &[&str]); 9] = [
+const OPERATIONS: [(&str, &[&str]); 11] = [
     (
         "navigate",
         &[
@@ -105,9 +106,14 @@ const OPERATIONS: [(&str, &[&str]); 9] = [
     ("close", &[]),
     ("handoff", &["url", "reason", "timeoutSeconds"]),
     ("handoff_status", &["wait"]),
+    ("artifact_read", &["artifactId", "offset", "length"]),
+    (
+        "artifact_upload_notion",
+        &["artifactId", "uploadUrl", "authorization"],
+    ),
 ];
 /// What changes the browser's state is audited; reading it is not.
-const AUDITED: [&str; 4] = ["navigate", "interact", "close", "handoff"];
+const AUDITED: [&str; 5] = ["navigate", "interact", "close", "handoff", "artifact_read"];
 /// The longest wait of one `handoff_status`: the answer must come within the job's 25 seconds.
 const HANDOFF_WAIT_MAX: u64 = 20;
 const MAX_TEXT: usize = 64 * 1024;
@@ -127,7 +133,7 @@ pub(super) async fn operate(
             ApiError::new(
                 404,
                 "not_found",
-                "Browser operations: navigate, screenshot, inspect, interact, console, network, close, handoff, handoff_status",
+                "Browser operations: navigate, screenshot, inspect, interact, console, network, close, handoff, handoff_status, artifact_read, artifact_upload_notion",
             )
         })?;
     let fields = check(&op, allowed, body)?;
@@ -140,6 +146,12 @@ pub(super) async fn operate(
         ));
     }
     check_device(&state, &workspace, &op).await?;
+    if op == "artifact_upload_notion" {
+        let result = artifact::upload_notion(&state, &workspace, &fields).await;
+        audit::allowed(&state.pool, &user, Some(repo.id), "browser.artifact.upload", &workspace.id,
+            json!({"artifactId": fields["artifactId"], "provider":"notion", "success":result.is_ok()})).await;
+        return result.map(Json);
+    }
     let mut job = Value::Object(fields.clone());
     job["op"] = json!(op);
     job["worktree_id"] = json!(workspace.id);
@@ -172,6 +184,11 @@ pub(super) async fn operate(
             details["origin"] = answer["origin"].clone();
             details["expiresAt"] = answer["expiresAt"].clone();
         }
+        if op == "artifact_read" {
+            details["artifactId"] = answer["artifactId"].clone();
+            details["offset"] = answer["offset"].clone();
+            details["nextOffset"] = answer["nextOffset"].clone();
+        }
         if op == "interact" {
             details["action"] = fields.get("action").cloned().unwrap_or(Value::Null);
             details["valueBytes"] = json!(fields
@@ -189,7 +206,9 @@ pub(super) async fn operate(
         )
         .await;
     }
-    redact(&mut answer);
+    if op != "artifact_read" {
+        redact(&mut answer);
+    }
     Ok(Json(answer))
 }
 
@@ -301,6 +320,13 @@ async fn check_device(state: &AppState, workspace: &super::Workspace, op: &str) 
             409,
             "runner_unsupported",
             "The device's fr agent cannot hand the browser to a person yet (0.8.0 or later): its owner runs fr self-update. Nothing was sent to the device",
+        ));
+    }
+    if op.starts_with("artifact_") && !reports(&capabilities, tool::BROWSER_ARTIFACT) {
+        return Err(ApiError::new(
+            409,
+            "runner_unsupported",
+            "Update the agent to read screenshot artifacts",
         ));
     }
     let project = super::super::projects(&capabilities)

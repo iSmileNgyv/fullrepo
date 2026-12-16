@@ -89,6 +89,8 @@ pub mod tool {
     /// refuses a handoff on a runner that did not report it (an agent before 0.8.0), and sends it
     /// nothing.
     pub const BROWSER_HANDOFF: &str = "browser.handoff";
+    /// Native browser screenshot artifact retrieval; no arbitrary filesystem access.
+    pub const BROWSER_ARTIFACT: &str = "browser.artifact";
 }
 
 /// Capabilities of a native runner (S3.1): `backend:native` and one `project:` entry per shared

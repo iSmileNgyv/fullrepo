@@ -571,6 +571,24 @@ pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             json!({"wait":{"type":"integer","minimum":0,"maximum":20,"default":0}}),
         ),
         browser(
+            "browser_read_artifact",
+            "Read the original PNG of a screenshot in this native workspace, using its artifactId. Returns a bounded Base64 chunk, total bytes, SHA-256, nextOffset and eof. No shell, network, arbitrary path or other workspace access. Only while the workspace remains authorized and screenshot retained.",
+            "/browser/artifact_read",
+            &["artifactId", "offset", "length"],
+            json!({"artifactId":{"type":"string","minLength":106,"maxLength":106},
+                "offset":{"type":"integer","minimum":0,"default":0},
+                "length":{"type":"integer","minimum":1,"maximum":65536,"default":65536}}),
+        ),
+        browser(
+            "browser_upload_artifact_notion",
+            "Upload an original screenshot directly to a prepared Notion file upload. Requires explicit authorization to send this artifact to Notion, the short-lived upload_url and authorization header from Notion create_file_upload. Fixed HTTPS api.notion.com endpoint, no redirects. Returns provider receipt, not file bytes. Never place credentials in shell commands.",
+            "/browser/artifact_upload_notion",
+            &["artifactId", "uploadUrl", "authorization"],
+            json!({"artifactId":{"type":"string","minLength":106,"maxLength":106},
+                "uploadUrl":{"type":"string","maxLength":512},
+                "authorization":{"type":"string","maxLength":4096}}),
+        ),
+        browser(
             "browser_close",
             "Native sessions: close the session's browser (it also closes when the session ends, or after 30 idle minutes); during a handoff it cancels it and closes the person's window. Its profile, with cookies, stays on the device for the next time.",
             "/browser/close",
@@ -601,12 +619,23 @@ fn browser(
 ) -> Tool {
     properties["repo"] = json!({"type":"string","minLength":1});
     properties["workspaceId"] = json!({"type":"string","minLength":1});
+    let required: &[&str] = match suffix {
+        "/browser/artifact_read" => &["repo", "workspaceId", "artifactId"],
+        "/browser/artifact_upload_notion" => &[
+            "repo",
+            "workspaceId",
+            "artifactId",
+            "uploadUrl",
+            "authorization",
+        ],
+        _ => &["repo", "workspaceId"],
+    };
     let mut tool = write(
         read(
             name,
             description,
             ("/workspaces/", Some("workspaceId"), &[], Shape::Browser),
-            (&["repo", "workspaceId"], properties),
+            (required, properties),
             (&["url"], json!({"url":{"type":"string"}})),
         ),
         Access::Push,
@@ -623,6 +652,7 @@ fn browser(
             | "/browser/console"
             | "/browser/network"
             | "/browser/handoff_status"
+            | "/browser/artifact_read"
     );
     tool
 }
