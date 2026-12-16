@@ -39,3 +39,39 @@ test('the handoff control address is loopback, other origins need listing', () =
     true,
   );
 });
+
+import { mkdtempSync, writeFileSync, rmSync, symlinkSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+const { readArtifact } = await import('./driver.mjs');
+
+test('artifact chunks preserve bytes, digest, and workspace scope', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fr-artifact-'));
+  try {
+    const bytes = Buffer.from('original screenshot fixture');
+    const sha = createHash('sha256').update(bytes).digest('hex');
+    const artifactId = 'shot-' + randomUUID() + '-' + sha;
+    const path = join(dir, artifactId + '.png');
+    writeFileSync(path, bytes);
+    const a = readArtifact({ artifactId, length: 8 }, dir);
+    const b = readArtifact({ artifactId, offset: a.nextOffset }, dir);
+    assert.equal(a.sha256, sha);
+    assert.equal(a.eof, false);
+    assert.equal(b.eof, true);
+    assert.deepEqual(Buffer.concat([Buffer.from(a.data,'base64'), Buffer.from(b.data,'base64')]), bytes);
+    const other = join(dir, 'other');
+    mkdirSync(other);
+    assert.throws(() => readArtifact({ artifactId }, other), {code:'artifact_not_found'});
+    assert.throws(() => readArtifact({ artifactId:'../secret' }, dir), {code:'invalid_input'});
+    assert.throws(() => readArtifact({ artifactId, offset:-1 }, dir), {code:'invalid_input'});
+    assert.throws(() => readArtifact({ artifactId, length:65537 }, dir), {code:'invalid_input'});
+    writeFileSync(path, 'tampered');
+    assert.throws(() => readArtifact({ artifactId }, dir), {code:'artifact_changed'});
+    rmSync(path);
+    const target = join(dir,'target');
+    writeFileSync(target, bytes);
+    symlinkSync(target,path);
+    assert.throws(() => readArtifact({ artifactId }, dir), {code:'artifact_not_found'});
+  } finally { rmSync(dir,{recursive:true,force:true}); }
+});

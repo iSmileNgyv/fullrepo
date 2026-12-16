@@ -229,6 +229,7 @@ impl Native {
         ];
         list.extend(tool::NATIVE.map(String::from));
         list.push(tool::BROWSER_HANDOFF.to_owned());
+        list.push(tool::BROWSER_ARTIFACT.to_owned());
         for (name, project) in lock(&self.projects).iter() {
             list.push(
                 ProjectCapability {
